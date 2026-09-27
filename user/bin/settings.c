@@ -21,10 +21,11 @@ static int page_icons[PAGE_COUNT] = {
     ICON_MONITOR, ICON_SETTINGS, ICON_FOLDER, ICON_NETWORK, ICON_INFO
 };
 
-static const char *const wallpaper_names[3] = { "Night", "Sunset", "Forest" };
-static const uint32_t wallpaper_base_a[3] = { 0x0B1A3A, 0x2A1030, 0x0A2A20 };
-static const uint32_t wallpaper_base_b[3] = { 0x241C55, 0x60204A, 0x1E4E38 };
-static const uint32_t wallpaper_glow[3]   = { 0x3D8BFD, 0xFF7A45, 0x3FB950 };
+#define NUM_WALLPAPERS 5
+static const char *const wallpaper_names[NUM_WALLPAPERS] = { "Night", "Sunset", "Forest", "Aurora", "Modern Blue" };
+static const uint32_t wallpaper_base_a[NUM_WALLPAPERS] = { 0x0B1A3A, 0x2A1030, 0x0A2A20, 0x1A1533, 0x101827 };
+static const uint32_t wallpaper_base_b[NUM_WALLPAPERS] = { 0x241C55, 0x60204A, 0x1E4E38, 0x0A0818, 0x090D14 };
+static const uint32_t wallpaper_glow[NUM_WALLPAPERS]   = { 0x3D8BFD, 0xFF7A45, 0x3FB950, 0x6C5CE7, 0x2563EB };
 
 static int cur_page = PAGE_APPEARANCE;
 static int cur_wallpaper = 0;
@@ -47,7 +48,7 @@ static void load_settings(void)
     while (fgets(line, sizeof(line), f)) {
         if (strncmp(line, "wallpaper=", 10) == 0) {
             cur_wallpaper = atoi(line + 10);
-            if (cur_wallpaper < 0 || cur_wallpaper > 2)
+            if (cur_wallpaper < 0 || cur_wallpaper >= NUM_WALLPAPERS)
                 cur_wallpaper = 0;
         } else if (strncmp(line, "keymap=", 7) == 0) {
             const char *v = line + 7;
@@ -115,7 +116,7 @@ static int apply_only(void)
         }
         fclose(f);
     }
-    if (wallpaper >= 0 && wallpaper <= 2)
+    if (wallpaper >= 0 && wallpaper < NUM_WALLPAPERS)
         sys_win_ctl(0, WINCTL_WALLPAPER, (unsigned long)wallpaper);
     if (keymap >= 0)
         ioctl(0, TIOCSKEYMAP, (unsigned long)keymap);
@@ -179,14 +180,14 @@ static void draw_appearance(struct ui *ui, struct rect area)
 {
     struct surface *s = &ui->win->s;
     text_draw(s, area.x, area.y, &font_title, "Appearance", UI_TEXT);
-    struct rect card = { area.x, area.y + 48, 480, 90 };
+    struct rect card = { area.x, area.y + 48, 520, 90 };
     ui_panel(s, card);
-    int x = card.x + 20;
+    int x = card.x + 16;
     int y = card.y + 16;
-    for (int i = 0; i < 3; i++) {
-        struct rect r = { x, y, 130, 90 };
+    for (int i = 0; i < NUM_WALLPAPERS; i++) {
+        struct rect r = { x, y, 84, 70 };
         draw_wallpaper_card(ui, i, r);
-        x += 150;
+        x += 96;
     }
 }
 
