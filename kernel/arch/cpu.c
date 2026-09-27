@@ -56,6 +56,16 @@ void cpu_init(void)
     write_cr0(cr0);
     write_cr4(read_cr4() | (1ULL << 9) | (1ULL << 10));
     __asm__ volatile("fninit");
+
+    /* `syscall`/`sysret`: EFER.SCE, kernel CS 0x08 (SS 0x10) on entry, user base 0x10
+     * (sysret CS 0x23, SS 0x1B), entry point, and IF/DF/TF cleared on entry */
+    {
+        extern char syscall_entry[];
+        wrmsr(0xC0000080, rdmsr(0xC0000080) | 1);
+        wrmsr(0xC0000081, (0x10ULL << 48) | (0x08ULL << 32));
+        wrmsr(0xC0000082, (uint64_t)syscall_entry);
+        wrmsr(0xC0000084, 0x700);
+    }
     uint32_t mxcsr = 0x1F80;
     __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
     fpu_save(fpu_default_state);

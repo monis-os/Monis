@@ -29,6 +29,7 @@ struct task {
     struct tty *tty;                /* controlling terminal */
     void *wait_chan;
     uint64_t wake_tick;
+    uint64_t fs_base;           /* FS segment base (user TLS), swapped on context switch */
     int exit_code;
     bool killed;
     int kill_code;

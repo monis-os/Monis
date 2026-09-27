@@ -58,6 +58,29 @@ isr_return:
     add rsp, 16                     ; vector number + error code
     iretq
 
+; `syscall` instruction entry (Linux programs use it; Monis programs may too).
+; SFMASK clears IF, so nothing can interrupt us before we are on the kernel stack.
+; The frame built here is exactly what `int 0x80` would have pushed, so the rest
+; (isr_common -> isr_dispatch -> isr_return -> iretq) is shared.
+global syscall_entry
+global syscall_kstack_top
+syscall_entry:
+    mov [rel syscall_user_rsp], rsp
+    mov rsp, [rel syscall_kstack_top]
+    push qword 0x1B                 ; ss: user data | 3
+    push qword [rel syscall_user_rsp] ; rsp
+    push r11                        ; rflags (saved by syscall)
+    push qword 0x23                 ; cs: user code | 3
+    push rcx                        ; rip (saved by syscall)
+    push qword 0                    ; error code
+    push qword 0x80                 ; dispatched like int 0x80
+    jmp isr_common
+
+section .data
+align 8
+syscall_kstack_top: dq 0
+syscall_user_rsp:   dq 0
+
 section .rodata
 align 8
 isr_stub_table:

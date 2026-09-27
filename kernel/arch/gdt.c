@@ -59,7 +59,10 @@ void gdt_init(void)
     __asm__ volatile("ltr %w0" :: "r"((uint16_t)0x28));
 }
 
+extern uint64_t syscall_kstack_top;   /* isr.asm: the stack `syscall` switches to */
+
 void tss_set_rsp0(uint64_t rsp0)
 {
     tss.rsp[0] = rsp0;
+    syscall_kstack_top = rsp0;
 }

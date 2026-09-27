@@ -68,6 +68,8 @@ void schedule(void)
         write_cr3(cr3);
     fpu_save(prev->fpu);
     fpu_restore(next->fpu);
+    prev->fs_base = rdmsr(0xC0000100);   /* MSR_FS_BASE: user thread pointer */
+    wrmsr(0xC0000100, next->fs_base);
     context_switch(&prev->ksp, next->ksp);
 }
 
