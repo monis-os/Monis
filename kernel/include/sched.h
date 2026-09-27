@@ -52,6 +52,7 @@ struct task {
     void *wait_chan;
     uint64_t wake_tick;
     uint64_t fs_base;           /* FS segment base (user TLS), swapped on context switch */
+    uint64_t clear_child_tid;   /* set_tid_address()/CLONE_CHILD_CLEARTID; 0 = none (WP-195) */
     int personality;            /* PERS_MONIS / PERS_LINUX, from the ELF PT_NOTE; kept by fork */
     int exit_code;
     bool killed;
@@ -94,6 +95,7 @@ NORETURN void idle_loop(void);
 /* proc.c */
 int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, int ppid);
 int proc_fork(void);
+int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t child_tidptr, uint64_t tls);
 int proc_exec(const char *path, char *const kargv[], int argc);
 NORETURN void task_exit(int code);
 int proc_waitpid(int pid, int *ustatus, int options);

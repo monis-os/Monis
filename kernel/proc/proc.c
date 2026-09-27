@@ -440,6 +440,116 @@ int proc_fork(void)
     return c->pid;
 }
 
+/* clone(2): the glibc/musl pthread_create set (CLONE_VM|FS|FILES|SIGHAND|
+ * THREAD|SYSVSEM|SETTLS|PARENT_SETTID|CHILD_CLEARTID) and the fork/vfork-like
+ * case (only CSIGNAL, 0 or SIGCHLD). CLONE_VFORK|CLONE_VM (posix_spawn) makes
+ * the parent block until the child execs or exits - sharing an mm without
+ * that would let both run on it concurrently and corrupt it (WP-195). */
+#define CLONE_THREAD_MASK (LINUX_CLONE_VM | LINUX_CLONE_FS | LINUX_CLONE_FILES | \
+                            LINUX_CLONE_SIGHAND | LINUX_CLONE_THREAD | LINUX_CLONE_SYSVSEM)
+#define CLONE_SUPPORTED (LINUX_CSIGNAL | CLONE_THREAD_MASK | LINUX_CLONE_VFORK | \
+                          LINUX_CLONE_SETTLS | LINUX_CLONE_PARENT_SETTID | \
+                          LINUX_CLONE_CHILD_CLEARTID | LINUX_CLONE_CHILD_SETTID)
+
+static void log_bad_clone(uint64_t flags)
+{
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        kprintf("linux: clone(0x%llx) rejected: unsupported flag combination\n",
+                (unsigned long long)flags);
+    }
+}
+
+int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t child_tidptr, uint64_t tls)
+{
+    struct task *p = current;
+    bool is_thread = flags & LINUX_CLONE_THREAD;
+    int sig = (int)(flags & LINUX_CSIGNAL);
+
+    if (flags & ~(uint64_t)CLONE_SUPPORTED) {
+        log_bad_clone(flags);
+        return -EINVAL;
+    }
+    if (is_thread) {
+        if ((flags & CLONE_THREAD_MASK) != CLONE_THREAD_MASK) {
+            log_bad_clone(flags);
+            return -EINVAL;
+        }
+    } else {
+        if (flags & (LINUX_CLONE_VM | LINUX_CLONE_FS | LINUX_CLONE_FILES | LINUX_CLONE_SIGHAND)) {
+            log_bad_clone(flags);
+            return -EINVAL;         /* only the CLONE_THREAD combo may share these */
+        }
+        if (sig != 0 && sig != LINUX_SIGCHLD) {
+            log_bad_clone(flags);
+            return -EINVAL;
+        }
+    }
+
+    struct task *c = task_alloc(p->name);
+    if (!c)
+        return -ENOMEM;
+
+    if (flags & LINUX_CLONE_VM) {
+        c->mm = p->mm;
+        mm_ref(p->mm);
+    } else if (!mm_fork(c, p)) {
+        task_free(c);
+        return -ENOMEM;
+    }
+    if (flags & LINUX_CLONE_FILES) {
+        c->files = p->files;
+        files_ref(p->files);
+    } else {
+        c->files = files_fork(p->files);
+    }
+    if (flags & LINUX_CLONE_FS) {
+        c->fs = p->fs;
+        fs_ref(p->fs);
+    } else {
+        c->fs = fs_fork(p->fs);
+    }
+    if (!c->files || !c->fs) {
+        mm_unref(c);
+        files_unref(c->files);
+        fs_unref(c->fs);
+        task_free(c);
+        return -ENOMEM;
+    }
+
+    c->ppid = p->pid;
+    c->pgid = p->pgid;
+    c->tgid = is_thread ? p->tgid : c->pid;
+    c->tty = p->tty;
+    c->personality = p->personality;
+    c->fs_base = (flags & LINUX_CLONE_SETTLS) ? tls : p->fs_base;
+
+    fpu_save(c->fpu);                    /* the parent's live FPU state */
+    *c->tf = *p->tf;
+    c->tf->rax = 0;                      /* clone() returns 0 in the child */
+    if (newsp)
+        c->tf->rsp = newsp;
+
+    if ((flags & LINUX_CLONE_PARENT_SETTID) && vmm_user_ok(p->mm->pml4, parent_tidptr, 4, true))
+        *(int *)parent_tidptr = c->pid;
+    if ((flags & LINUX_CLONE_CHILD_SETTID) && (flags & LINUX_CLONE_VM) &&
+        vmm_user_ok(p->mm->pml4, child_tidptr, 4, true))
+        *(int *)child_tidptr = c->pid;
+    if (flags & LINUX_CLONE_CHILD_CLEARTID)
+        c->clear_child_tid = child_tidptr;
+
+    c->state = TASK_READY;
+    task_link(c);
+
+    /* CLONE_VFORK: block until the child wakes us (proc_exec on a successful
+     * execve, or task_exit) - see the wakeup(current) calls there. */
+    if (flags & LINUX_CLONE_VFORK)
+        sleep_on(c);
+
+    return c->pid;
+}
+
 int proc_exec(const char *path, char *const argv[], int argc)
 {
     struct image img;
@@ -457,6 +567,9 @@ int proc_exec(const char *path, char *const argv[], int argc)
     set_user_entry(current->tf, &img);
     memcpy(current->fpu, fpu_default_state, sizeof current->fpu);
     fpu_restore(current->fpu);
+    /* Wakes a CLONE_VFORK parent blocked in sleep_on(this task) (proc_clone);
+     * a no-op unless one actually is (WP-195). */
+    wakeup(current);
     return 0;
 }
 
@@ -465,6 +578,9 @@ void task_exit(int code)
     struct task *t = current;
     if (t->pid == 1)
         panic("init exited (status %d)", code);
+    /* Wakes a CLONE_VFORK parent blocked in sleep_on(this task) (proc_clone),
+     * in case this thread exits without ever exec'ing; a no-op otherwise. */
+    wakeup(t);
     tty_task_exit(t);
     gui_process_exit(t->pid);
 

@@ -228,6 +228,23 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_nanosleep       35
 #define LINUX_SYS_getpid          39
 #define LINUX_SYS_clone           56
+
+/* clone(2) flags (WP-195, Stage 3): the glibc/musl pthread_create set plus
+ * the CLONE_VFORK|CLONE_VM posix_spawn combo. CSIGNAL (low byte) is the exit
+ * signal for a fork-like clone (0 or SIGCHLD accepted). */
+#define LINUX_CSIGNAL                0x000000ff
+#define LINUX_SIGCHLD                17
+#define LINUX_CLONE_VM               0x00000100
+#define LINUX_CLONE_FS               0x00000200
+#define LINUX_CLONE_FILES            0x00000400
+#define LINUX_CLONE_SIGHAND          0x00000800
+#define LINUX_CLONE_VFORK            0x00004000
+#define LINUX_CLONE_THREAD           0x00010000
+#define LINUX_CLONE_SYSVSEM          0x00040000
+#define LINUX_CLONE_SETTLS           0x00080000
+#define LINUX_CLONE_PARENT_SETTID    0x00100000
+#define LINUX_CLONE_CHILD_CLEARTID   0x00200000
+#define LINUX_CLONE_CHILD_SETTID     0x01000000
 #define LINUX_SYS_fork            57
 #define LINUX_SYS_vfork           58
 #define LINUX_SYS_execve          59

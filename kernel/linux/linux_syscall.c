@@ -436,6 +436,7 @@ void linux_syscall(struct regs *r)
         }
         break;
     case LINUX_SYS_set_tid_address:
+        current->clear_child_tid = a1;
         ret = current->pid;
         break;
     case LINUX_SYS_exit:
@@ -508,7 +509,7 @@ void linux_syscall(struct regs *r)
         ret = proc_fork();
         break;
     case LINUX_SYS_clone:
-        ret = (a1 == 17 /* SIGCHLD, no other flags */) ? proc_fork() : -ENOSYS;
+        ret = proc_clone(a1, a2, a3, a4, a5);
         break;
     case LINUX_SYS_execve: {
         char path[PATH_MAX];
