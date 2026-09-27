@@ -1,0 +1,382 @@
+/* Monis user/kernel ABI, shared by the kernel and libc.
+ *
+ * System calls: `int 0x80`, rax = number, arguments in rdi, rsi, rdx, r10, r8.
+ * The result comes back in rax; values in [-4095, -1] are -errno.
+ */
+#ifndef MONIS_ABI_H
+#define MONIS_ABI_H
+
+#include <stdint.h>
+
+#define SYS_EXIT      0   /* exit(code)                                   */
+#define SYS_READ      1   /* read(fd, buf, n)                             */
+#define SYS_WRITE     2   /* write(fd, buf, n)                            */
+#define SYS_OPEN      3   /* open(path, flags)                            */
+#define SYS_CLOSE     4   /* close(fd)                                    */
+#define SYS_FORK      5   /* fork()                                       */
+#define SYS_EXEC      6   /* exec(path, argv)                             */
+#define SYS_WAITPID   7   /* waitpid(pid, int *status, options)           */
+#define SYS_GETPID    8
+#define SYS_GETPPID   9
+#define SYS_SBRK      10  /* sbrk(increment) -> old break                 */
+#define SYS_STAT      11  /* stat(path, struct stat *)                    */
+#define SYS_FSTAT     12  /* fstat(fd, struct stat *)                     */
+#define SYS_READDIR   13  /* readdir(fd, struct dirent *) -> 1, 0 at end  */
+#define SYS_CHDIR     14
+#define SYS_GETCWD    15  /* getcwd(buf, size) -> length                  */
+#define SYS_MKDIR     16
+#define SYS_UNLINK    17  /* removes files and empty directories          */
+#define SYS_SLEEP     18  /* sleep(milliseconds)                          */
+#define SYS_UPTIME    19  /* -> milliseconds since boot                   */
+#define SYS_PIPE      20  /* pipe(int fds[2])                             */
+#define SYS_DUP2      21
+#define SYS_KILL      22  /* kill(pid, sig) -> target exits with 128+sig  */
+#define SYS_YIELD     23
+#define SYS_SYSINFO   24  /* sysinfo(struct sysinfo *)                    */
+#define SYS_POWER     25  /* power(POWER_REBOOT | POWER_OFF)              */
+#define SYS_PROCLIST  26  /* proclist(struct procinfo *, max) -> count    */
+#define SYS_GETTIME   27  /* gettime(struct rtc_time * or 0) -> epoch s   */
+#define SYS_LSEEK     28
+#define SYS_IOCTL     29  /* ioctl(fd, request, arg)                      */
+#define SYS_DUP       30
+#define SYS_UNAME     31  /* uname(struct utsname *)                      */
+#define SYS_RENAME    32
+#define SYS_KLOG      33  /* klog(buf, offset, n) -> bytes (kernel log)   */
+#define SYS_SETPGID   34  /* setpgid(pid, pgid); 0 means "self"           */
+#define SYS_SYNC      35  /* save /home to the USB stick now           */
+#define SYS_STORAGE   36  /* storage(struct storage_info *)            */
+#define SYS_WIN_CREATE  37  /* win_create(const struct win_desc *) -> window id */
+#define SYS_WIN_PRESENT 38  /* win_present(id, const struct win_blit *)         */
+#define SYS_WIN_EVENT   39  /* win_event(id, struct win_event *, timeout_ms)    */
+#define SYS_WIN_CTL     40  /* win_ctl(id, op, arg)                             */
+#define SYS_SOCKET      41  /* socket(domain, type, protocol) -> fd                  */
+#define SYS_CONNECT     42  /* connect(fd, const struct sockaddr_in *, len)           */
+#define SYS_BIND        43  /* bind(fd, const struct sockaddr_in *, len)              */
+#define SYS_SENDTO      44  /* sendto(fd, buf, n, flags, const struct sockaddr_in *)  */
+#define SYS_RECVFROM    45  /* recvfrom(fd, buf, n, flags, struct sockaddr_in *)      */
+#define SYS_NETINFO     46  /* netinfo(struct netinfo *)                              */
+#define SYS_SOCKOPT     47  /* sockopt(fd, SO_*, value)                               */
+#define SYS_WIFI        48  /* wifi(op, arg, count)                                */
+#define NR_SYSCALLS   49
+
+/* errno values (Linux numbering) */
+#define EPERM         1
+#define ENOENT        2
+#define ESRCH         3
+#define EINTR         4
+#define EIO           5
+#define E2BIG         7
+#define ENOEXEC       8
+#define EBADF         9
+#define ECHILD        10
+#define EAGAIN        11
+#define ENOMEM        12
+#define EACCES        13
+#define EFAULT        14
+#define EBUSY         16
+#define EEXIST        17
+#define EXDEV         18
+#define ENODEV        19
+#define ENOTSOCK        88
+#define EDESTADDRREQ    89
+#define EMSGSIZE        90
+#define EPROTONOSUPPORT 93
+#define EAFNOSUPPORT    97
+#define EADDRINUSE      98
+#define ENETDOWN        100
+#define ENETUNREACH     101
+#define ECONNRESET      104
+#define EISCONN         106
+#define ENOTCONN        107
+#define ETIMEDOUT       110
+#define ECONNREFUSED    111
+#define EHOSTUNREACH    113
+#define EALREADY        114
+#define EINPROGRESS     115
+#define ENOTDIR       20
+#define EISDIR        21
+#define EINVAL        22
+#define EMFILE        24
+#define ENOTTY        25
+#define EFBIG         27
+#define ENOSPC        28
+#define ESPIPE        29
+#define EPIPE         32
+#define ERANGE        34
+#define ENAMETOOLONG  36
+#define ENOSYS        38
+#define ENOTEMPTY     39
+#define EILSEQ        84
+
+/* open() flags */
+#define O_RDONLY      0x0
+#define O_WRONLY      0x1
+#define O_RDWR        0x2
+#define O_ACCMODE     0x3
+#define O_CREAT       0x40
+#define O_EXCL        0x80
+#define O_TRUNC       0x200
+#define O_APPEND      0x400
+#define O_NONBLOCK    0x800
+#define O_DIRECTORY   0x10000
+
+#define SEEK_SET      0
+#define SEEK_CUR      1
+#define SEEK_END      2
+
+/* file types (st_mode) */
+#define S_IFMT        0xF000
+#define S_IFREG       0x8000
+#define S_IFDIR       0x4000
+#define S_IFCHR       0x2000
+#define S_IFIFO       0x1000
+#define S_IFSOCK      0140000
+#define S_ISREG(m)    (((m) & S_IFMT) == S_IFREG)
+#define S_ISDIR(m)    (((m) & S_IFMT) == S_IFDIR)
+#define S_ISCHR(m)    (((m) & S_IFMT) == S_IFCHR)
+#define S_ISFIFO(m)   (((m) & S_IFMT) == S_IFIFO)
+
+#define NAME_MAX      63
+#define PATH_MAX      256
+
+struct stat {
+    uint64_t st_ino;
+    uint32_t st_mode;
+    uint32_t st_nlink;
+    uint64_t st_size;
+    uint64_t st_mtime;      /* seconds since 1970-01-01 */
+};
+
+#define DT_UNKNOWN    0
+#define DT_FIFO       1
+#define DT_CHR        2
+#define DT_DIR        4
+#define DT_REG        8
+
+struct dirent {
+    uint64_t d_ino;
+    uint32_t d_type;
+    char     d_name[NAME_MAX + 1];
+};
+
+struct sysinfo {
+    uint64_t uptime_ms;
+    uint64_t total_ram;     /* bytes of usable RAM          */
+    uint64_t free_ram;      /* bytes currently free         */
+    uint64_t kernel_heap;   /* bytes used by kmalloc        */
+    uint32_t nprocs;
+    uint32_t cpu_mhz;
+    char     cpu_vendor[16];
+    char     cpu_brand[48];
+    char     cmdline[128];
+    char     keymap[8];
+    uint32_t flags;         /* SYSINFO_GUI while the desktop runs */
+    uint32_t screen_w, screen_h;
+};
+
+#define SYSINFO_GUI   0x1
+
+struct storage_info {
+    uint32_t state;         /* 1 when a Monis data partition is in use */
+    uint32_t files;         /* files in the last snapshot              */
+    uint64_t partition_bytes;
+    uint64_t capacity_bytes; /* room for one snapshot                  */
+    uint64_t used_bytes;    /* size of the last snapshot               */
+    uint64_t generation;
+    uint64_t saved_at;      /* seconds since 1970                      */
+    uint32_t dirty;         /* changes not saved yet                   */
+    uint32_t reserved;
+    char     device[48];
+};
+
+#define PROC_RUNNING  0
+#define PROC_READY    1
+#define PROC_SLEEPING 2
+#define PROC_ZOMBIE   3
+
+struct procinfo {
+    int32_t  pid;
+    int32_t  ppid;
+    int32_t  pgid;
+    uint32_t state;
+    uint64_t mem;           /* bytes of user memory mapped  */
+    uint64_t cpu_ms;        /* CPU time consumed            */
+    char     name[32];
+};
+
+struct rtc_time {
+    uint16_t year;
+    uint8_t  month;         /* 1-12 */
+    uint8_t  day;           /* 1-31 */
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+    uint8_t  weekday;       /* 0 = Sunday */
+};
+
+struct utsname {
+    char sysname[32];
+    char nodename[32];
+    char release[32];
+    char version[64];
+    char machine[16];
+};
+
+struct winsize {
+    uint16_t ws_row;
+    uint16_t ws_col;
+};
+
+#define POWER_REBOOT  1
+#define POWER_OFF     2
+
+/* terminal ioctls (fd must refer to /dev/tty) */
+#define TIOCGMODE     0x5401  /* -> current mode bits                   */
+#define TIOCSMODE     0x5402  /* arg = new mode bits (keeps full lines) */
+#define TIOCSPGRP     0x5410  /* arg = foreground process group         */
+#define FIONREAD      0x541B  /* arg = int *: bytes readable now (pipes) */
+#define TIOCGWINSZ    0x5413  /* arg = struct winsize *                 */
+#define TIOCSKEYMAP   0x5480  /* arg = KEYMAP_*                         */
+#define TIOCGKEYMAP   0x5481
+
+#define TTY_ECHO      0x1     /* echo typed characters                  */
+#define TTY_CANON     0x2     /* line editing; read returns whole lines */
+#define TTY_ISIG      0x4     /* Ctrl+C kills the foreground group      */
+#define TTY_NONBLOCK  0x8     /* raw reads return -EAGAIN when empty    */
+#define TTY_MODE_DEFAULT (TTY_ECHO | TTY_CANON | TTY_ISIG)
+
+#define KEYMAP_US     0
+#define KEYMAP_TR     1
+
+/* networking */
+#define AF_INET        2
+#define SOCK_STREAM    1
+#define SOCK_DGRAM     2
+#define SOCK_RAW       3
+#define IPPROTO_ICMP   1
+#define IPPROTO_TCP    6
+#define IPPROTO_UDP    17
+#define SO_RCVTIMEO_MS 1   /* receive/connect timeout in ms, 0 = wait forever */
+#define SO_NONBLOCK    2   /* 1 = calls return -EAGAIN / -EINPROGRESS instead of waiting */
+
+struct sockaddr_in {
+    uint16_t sin_family;
+    uint16_t sin_port;       /* network byte order */
+    uint32_t sin_addr;       /* network byte order */
+    uint8_t  sin_zero[8];
+};
+
+#define NET_PRESENT    0x1  /* a supported network card was found */
+#define NET_LINK       0x2  /* cable plugged in / link up */
+#define NET_CONFIGURED 0x4  /* has an IPv4 address from DHCP */
+
+struct netinfo {
+    uint32_t flags;
+    uint8_t  mac[6];
+    uint16_t mtu;
+    uint32_t ip, mask, gateway, dns;     /* network byte order */
+    uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
+    uint32_t lease_s;
+    char     driver[28];
+};
+
+/* Wi-Fi (SYS_WIFI) */
+#define WIFI_STATUS     1   /* arg: struct wifi_status *                         */
+#define WIFI_SCAN       2   /* start scanning; poll WIFI_STATUS until not scanning */
+#define WIFI_RESULTS    3   /* arg: struct wifi_bss[count]; returns how many       */
+#define WIFI_CONNECT    4   /* arg: struct wifi_connect *                         */
+#define WIFI_DISCONNECT 5
+
+#define WIFI_OPEN        0
+#define WIFI_WPA2        1
+#define WIFI_UNSUPPORTED 2  /* WEP, WPA1, WPA3-only, enterprise */
+
+#define WIFI_S_NONE       0 /* no supported Wi-Fi card */
+#define WIFI_S_IDLE       1
+#define WIFI_S_SCANNING   2
+#define WIFI_S_CONNECTING 3
+#define WIFI_S_CONNECTED  4
+
+struct wifi_bss {
+    char     ssid[33];
+    uint8_t  bssid[6];
+    uint8_t  channel;
+    int8_t   rssi;           /* dB above the noise floor */
+    uint8_t  security;       /* WIFI_OPEN / WIFI_WPA2 / WIFI_UNSUPPORTED */
+};
+
+struct wifi_status {
+    uint32_t state;          /* WIFI_S_* */
+    char     ssid[33];
+    uint8_t  bssid[6];
+    uint8_t  channel;
+    int8_t   rssi;
+    uint32_t rate_kbps;
+    char     message[80];    /* what happened last, for people */
+    char     chip[32];
+};
+
+struct wifi_connect {
+    char ssid[33];
+    char passphrase[64];     /* "" for open networks */
+};
+
+/* windows of GUI programs */
+#define WIN_RESIZABLE 0x1
+
+struct win_desc {
+    int32_t  w, h;           /* client area size */
+    uint32_t flags;
+    int32_t  icon;           /* ICON_* from monis/gfx.h */
+    char     title[48];
+};
+
+struct win_blit {
+    const uint32_t *pixels;   /* 0x00RRGGBB, origin of the program's surface */
+    int32_t  stride;         /* in pixels */
+    int32_t  x, y, w, h;     /* rectangle to copy */
+};
+
+struct win_event {
+    uint32_t type;
+    int32_t  x, y;           /* mouse position in the client area */
+    uint32_t buttons;
+    int32_t  key;
+    uint32_t mods;
+    int32_t  w, h;           /* WEV_RESIZE: new client size */
+};
+
+#define WEV_KEY        1
+#define WEV_MOUSE_MOVE 2
+#define WEV_MOUSE_DOWN 3
+#define WEV_MOUSE_UP   4
+#define WEV_WHEEL      5
+#define WEV_RESIZE     6
+#define WEV_CLOSE      7
+#define WEV_FOCUS      8
+
+#define WK_UP        0x101
+#define WK_DOWN      0x102
+#define WK_LEFT      0x103
+#define WK_RIGHT     0x104
+#define WK_HOME      0x105
+#define WK_END       0x106
+#define WK_PGUP      0x107
+#define WK_PGDN      0x108
+#define WK_DELETE    0x109
+#define WK_INSERT    0x10A
+
+#define MOD_SHIFT     0x1
+#define MOD_CTRL      0x2
+#define MOD_ALT       0x4
+
+#define WINCTL_SET_TITLE 1   /* arg = const char *                      */
+#define WINCTL_CLOSE     2
+#define WINCTL_SCREEN    3   /* -> (width << 16) | height               */
+#define WINCTL_WALLPAPER 4   /* id 0, arg = preset 0..2                 */
+
+#define WNOHANG       1
+#define WEXITSTATUS(s) (((s) >> 8) & 0xff)
+#define WIFEXITED(s)   1
+
+#endif

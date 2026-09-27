@@ -1,0 +1,1377 @@
+/*
+ * selftest.c - Comprehensive automated self-test suite for Monis OS.
+ * Run automatically by init at boot with the 'autotest' option.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <monis/abi.h>
+#include <monis.h>
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+static void test_pass(const char *name) {
+    g_pass++;
+    printf("[PASS] %s\n", name);
+    fflush(stdout);
+}
+
+static void test_fail(const char *name, const char *detail) {
+    g_fail++;
+    if (detail && detail[0]) {
+        printf("[FAIL] %s: %s\n", name, detail);
+    } else {
+        printf("[FAIL] %s\n", name);
+    }
+    fflush(stdout);
+}
+
+/*
+ * Wait for a child process with a timeout in milliseconds.
+ * If the child does not exit before timeout_ms, kills it with SIGKILL.
+ */
+static pid_t wait_timeout(pid_t pid, int *status, int timeout_ms) {
+    int elapsed = 0;
+    while (elapsed < timeout_ms) {
+        pid_t ret = waitpid(pid, status, WNOHANG);
+        if (ret == pid) {
+            return ret;
+        }
+        if (ret < 0 && errno == ECHILD) {
+            return ret;
+        }
+        msleep(10);
+        elapsed += 10;
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, status, 0);
+    return -1;
+}
+
+/*
+ * 1. string.h functions
+ */
+static void test_string(void) {
+    /* strlen, strnlen */
+    if (strlen("") != 0 || strlen("Monis") != 5) {
+        test_fail("string.h functions", "strlen failed");
+        return;
+    }
+    if (strnlen("Monis", 3) != 3 || strnlen("Monis", 10) != 5) {
+        test_fail("string.h functions", "strnlen failed");
+        return;
+    }
+
+    /* strcmp, strncmp, strcasecmp, strncasecmp */
+    if (strcmp("abc", "abc") != 0 || strcmp("abc", "abd") >= 0 || strcmp("abd", "abc") <= 0) {
+        test_fail("string.h functions", "strcmp failed");
+        return;
+    }
+    if (strncmp("abcX", "abcY", 3) != 0 || strncmp("abcX", "abcY", 4) == 0) {
+        test_fail("string.h functions", "strncmp failed");
+        return;
+    }
+    if (strcasecmp("MonisOS", "monisos") != 0 || strcasecmp("abc", "abd") >= 0) {
+        test_fail("string.h functions", "strcasecmp failed");
+        return;
+    }
+    if (strncasecmp("MonisOS", "monisXX", 5) != 0 || strncasecmp("MonisOS", "monisXX", 6) == 0) {
+        test_fail("string.h functions", "strncasecmp failed");
+        return;
+    }
+
+    /* strcpy, strncpy */
+    char buf[64];
+    memset(buf, 'X', sizeof(buf));
+    if (strcpy(buf, "hello") != buf || strcmp(buf, "hello") != 0) {
+        test_fail("string.h functions", "strcpy failed");
+        return;
+    }
+    memset(buf, 'Z', sizeof(buf));
+    if (strncpy(buf, "hi", 4) != buf || buf[0] != 'h' || buf[1] != 'i' || buf[2] != '\0' || buf[3] != '\0') {
+        test_fail("string.h functions", "strncpy failed");
+        return;
+    }
+
+    /* strcat, strncat */
+    strcpy(buf, "foo");
+    if (strcat(buf, "bar") != buf || strcmp(buf, "foobar") != 0) {
+        test_fail("string.h functions", "strcat failed");
+        return;
+    }
+    if (strncat(buf, "baz123", 3) != buf || strcmp(buf, "foobarbaz") != 0) {
+        test_fail("string.h functions", "strncat failed");
+        return;
+    }
+
+    /* strchr, strrchr, strstr */
+    const char *banana = "banana";
+    if (strchr(banana, 'a') != banana + 1 || strrchr(banana, 'a') != banana + 5 || strchr(banana, 'z') != NULL) {
+        test_fail("string.h functions", "strchr/strrchr failed");
+        return;
+    }
+    if (strstr(banana, "nan") != banana + 2 || strstr(banana, "xyz") != NULL) {
+        test_fail("string.h functions", "strstr failed");
+        return;
+    }
+
+    /* strdup, strndup */
+    char *dup = strdup("test_dup");
+    if (!dup || strcmp(dup, "test_dup") != 0) {
+        if (dup) free(dup);
+        test_fail("string.h functions", "strdup failed");
+        return;
+    }
+    free(dup);
+
+    char *ndup = strndup("test_ndup", 4);
+    if (!ndup || strcmp(ndup, "test") != 0) {
+        if (ndup) free(ndup);
+        test_fail("string.h functions", "strndup failed");
+        return;
+    }
+    free(ndup);
+
+    /* strspn, strcspn, strpbrk */
+    if (strspn("12345abc", "0123456789") != 5) {
+        test_fail("string.h functions", "strspn failed");
+        return;
+    }
+    if (strcspn("hello world", " \t") != 5) {
+        test_fail("string.h functions", "strcspn failed");
+        return;
+    }
+    if (strpbrk("hello", "aeiou") != "hello" + 1) {
+        test_fail("string.h functions", "strpbrk failed");
+        return;
+    }
+
+    /* strtok, strtok_r */
+    char tok_buf[] = "alpha,beta,gamma";
+    char *t1 = strtok(tok_buf, ",");
+    char *t2 = strtok(NULL, ",");
+    char *t3 = strtok(NULL, ",");
+    char *t4 = strtok(NULL, ",");
+    if (!t1 || strcmp(t1, "alpha") != 0 || !t2 || strcmp(t2, "beta") != 0 ||
+        !t3 || strcmp(t3, "gamma") != 0 || t4 != NULL) {
+        test_fail("string.h functions", "strtok failed");
+        return;
+    }
+
+    char tok_buf2[] = "one:two:three";
+    char *saveptr = NULL;
+    t1 = strtok_r(tok_buf2, ":", &saveptr);
+    t2 = strtok_r(NULL, ":", &saveptr);
+    t3 = strtok_r(NULL, ":", &saveptr);
+    t4 = strtok_r(NULL, ":", &saveptr);
+    if (!t1 || strcmp(t1, "one") != 0 || !t2 || strcmp(t2, "two") != 0 ||
+        !t3 || strcmp(t3, "three") != 0 || t4 != NULL) {
+        test_fail("string.h functions", "strtok_r failed");
+        return;
+    }
+
+    /* memset, memcpy, memmove, memcmp, memchr */
+    char m1[32];
+    memset(m1, 0x5a, 16);
+    if ((uint8_t)m1[0] != 0x5a || (uint8_t)m1[15] != 0x5a) {
+        test_fail("string.h functions", "memset failed");
+        return;
+    }
+    char m2[32];
+    memcpy(m2, m1, 16);
+    if (memcmp(m1, m2, 16) != 0) {
+        test_fail("string.h functions", "memcpy/memcmp failed");
+        return;
+    }
+
+    char mov[16] = "0123456789";
+    memmove(mov + 2, mov, 5); /* "0101234789" */
+    if (memcmp(mov, "0101234789", 10) != 0) {
+        test_fail("string.h functions", "memmove forward overlap failed");
+        return;
+    }
+    char mov2[16] = "0123456789";
+    memmove(mov2, mov2 + 2, 5); /* "2345656789" */
+    if (memcmp(mov2, "2345656789", 10) != 0) {
+        test_fail("string.h functions", "memmove backward overlap failed");
+        return;
+    }
+
+    if (memchr("abcdef", 'd', 6) != "abcdef" + 3 || memchr("abcdef", 'z', 6) != NULL) {
+        test_fail("string.h functions", "memchr failed");
+        return;
+    }
+
+    /* strerror */
+    char *err_str = strerror(ENOENT);
+    if (!err_str || strlen(err_str) == 0) {
+        test_fail("string.h functions", "strerror failed");
+        return;
+    }
+
+    test_pass("string.h functions");
+}
+
+/*
+ * 2. snprintf formats
+ * (%d %i %u %x %X %o %s %c %p %%, width, precision, -, 0, +, %5.2f -> ' 3.14', %e, %g, %ld, %lld, truncation)
+ */
+static void test_snprintf(void) {
+    char buf[128];
+    int n;
+
+    /* %d */
+    snprintf(buf, sizeof(buf), "%d", -12345);
+    if (strcmp(buf, "-12345") != 0) {
+        test_fail("snprintf formats", "%d failed");
+        return;
+    }
+
+    /* %i */
+    snprintf(buf, sizeof(buf), "%i", 6789);
+    if (strcmp(buf, "6789") != 0) {
+        test_fail("snprintf formats", "%i failed");
+        return;
+    }
+
+    /* %u */
+    snprintf(buf, sizeof(buf), "%u", 3000000000U);
+    if (strcmp(buf, "3000000000") != 0) {
+        test_fail("snprintf formats", "%u failed");
+        return;
+    }
+
+    /* %x */
+    snprintf(buf, sizeof(buf), "%x", 0x1a2b);
+    if (strcmp(buf, "1a2b") != 0) {
+        test_fail("snprintf formats", "%x failed");
+        return;
+    }
+
+    /* %X */
+    snprintf(buf, sizeof(buf), "%X", 0x1a2b);
+    if (strcmp(buf, "1A2B") != 0) {
+        test_fail("snprintf formats", "%X failed");
+        return;
+    }
+
+    /* %o */
+    snprintf(buf, sizeof(buf), "%o", 0755);
+    if (strcmp(buf, "755") != 0) {
+        test_fail("snprintf formats", "%o failed");
+        return;
+    }
+
+    /* %s */
+    snprintf(buf, sizeof(buf), "%s", "hello");
+    if (strcmp(buf, "hello") != 0) {
+        test_fail("snprintf formats", "%s failed");
+        return;
+    }
+
+    /* %c */
+    snprintf(buf, sizeof(buf), "%c", 'Q');
+    if (strcmp(buf, "Q") != 0) {
+        test_fail("snprintf formats", "%c failed");
+        return;
+    }
+
+    /* %p */
+    snprintf(buf, sizeof(buf), "%p", (void *)0x1234);
+    if (strstr(buf, "1234") == NULL) {
+        test_fail("snprintf formats", "%p failed");
+        return;
+    }
+
+    /* %% */
+    snprintf(buf, sizeof(buf), "%%");
+    if (strcmp(buf, "%") != 0) {
+        test_fail("snprintf formats", "%% failed");
+        return;
+    }
+
+    /* width */
+    snprintf(buf, sizeof(buf), "%6d", 42);
+    if (strcmp(buf, "    42") != 0) {
+        test_fail("snprintf formats", "width failed");
+        return;
+    }
+
+    /* precision (int) */
+    snprintf(buf, sizeof(buf), "%.4d", 42);
+    if (strcmp(buf, "0042") != 0) {
+        test_fail("snprintf formats", "precision int failed");
+        return;
+    }
+
+    /* precision (string) */
+    snprintf(buf, sizeof(buf), "%.3s", "abcdef");
+    if (strcmp(buf, "abc") != 0) {
+        test_fail("snprintf formats", "precision string failed");
+        return;
+    }
+
+    /* - (left align) */
+    snprintf(buf, sizeof(buf), "%-6d", 42);
+    if (strcmp(buf, "42    ") != 0) {
+        test_fail("snprintf formats", "'-' flag failed");
+        return;
+    }
+
+    /* 0 (zero pad) */
+    snprintf(buf, sizeof(buf), "%06d", 42);
+    if (strcmp(buf, "000042") != 0) {
+        test_fail("snprintf formats", "'0' flag failed");
+        return;
+    }
+
+    /* + (plus sign) */
+    snprintf(buf, sizeof(buf), "%+d", 42);
+    if (strcmp(buf, "+42") != 0) {
+        test_fail("snprintf formats", "'+' flag failed");
+        return;
+    }
+
+    /* %5.2f -> ' 3.14' */
+    snprintf(buf, sizeof(buf), "%5.2f", 3.14159);
+    if (strcmp(buf, " 3.14") != 0) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "%%5.2f produced '%s', expected ' 3.14'", buf);
+        test_fail("snprintf formats", detail);
+        return;
+    }
+
+    /* %e */
+    snprintf(buf, sizeof(buf), "%e", 1.25);
+    if (strchr(buf, 'e') == NULL && strchr(buf, 'E') == NULL) {
+        test_fail("snprintf formats", "%e failed");
+        return;
+    }
+
+    /* %g */
+    snprintf(buf, sizeof(buf), "%g", 1.25);
+    if (strstr(buf, "1.25") == NULL) {
+        test_fail("snprintf formats", "%g failed");
+        return;
+    }
+
+    /* %ld */
+    snprintf(buf, sizeof(buf), "%ld", -123456789L);
+    if (strcmp(buf, "-123456789") != 0) {
+        test_fail("snprintf formats", "%ld failed");
+        return;
+    }
+
+    /* %lld */
+    snprintf(buf, sizeof(buf), "%lld", 123456789012345LL);
+    if (strcmp(buf, "123456789012345") != 0) {
+        test_fail("snprintf formats", "%lld failed");
+        return;
+    }
+
+    /* snprintf truncation return value */
+    char small[5];
+    n = snprintf(small, sizeof(small), "Hello World");
+    if (n != 11) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "truncation return was %d, expected 11", n);
+        test_fail("snprintf formats", detail);
+        return;
+    }
+    if (strcmp(small, "Hell") != 0) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "truncated string was '%s', expected 'Hell'", small);
+        test_fail("snprintf formats", detail);
+        return;
+    }
+
+    test_pass("snprintf formats");
+}
+
+/*
+ * 3. malloc/free/realloc/calloc stress
+ * (1000 random sizes, pattern-check contents, free in random order)
+ */
+#define STRESS_COUNT 1000
+static void *g_stress_ptrs[STRESS_COUNT];
+static size_t g_stress_sizes[STRESS_COUNT];
+static uint8_t g_stress_patterns[STRESS_COUNT];
+static int g_stress_order[STRESS_COUNT];
+
+static void test_malloc_stress(void) {
+    srand(12345);
+
+    for (int i = 0; i < STRESS_COUNT; i++) {
+        g_stress_sizes[i] = (size_t)((rand() % 512) + 1);
+        g_stress_patterns[i] = (uint8_t)(rand() & 0xff);
+
+        if ((i % 3) == 0) {
+            g_stress_ptrs[i] = calloc(1, g_stress_sizes[i]);
+            if (!g_stress_ptrs[i]) {
+                test_fail("malloc/free/realloc/calloc stress", "calloc returned NULL");
+                for (int k = 0; k < i; k++) free(g_stress_ptrs[k]);
+                return;
+            }
+            uint8_t *p = (uint8_t *)g_stress_ptrs[i];
+            for (size_t j = 0; j < g_stress_sizes[i]; j++) {
+                if (p[j] != 0) {
+                    test_fail("malloc/free/realloc/calloc stress", "calloc memory was not zeroed");
+                    for (int k = 0; k <= i; k++) free(g_stress_ptrs[k]);
+                    return;
+                }
+            }
+            memset(g_stress_ptrs[i], g_stress_patterns[i], g_stress_sizes[i]);
+        } else {
+            g_stress_ptrs[i] = malloc(g_stress_sizes[i]);
+            if (!g_stress_ptrs[i]) {
+                test_fail("malloc/free/realloc/calloc stress", "malloc returned NULL");
+                for (int k = 0; k < i; k++) free(g_stress_ptrs[k]);
+                return;
+            }
+            memset(g_stress_ptrs[i], g_stress_patterns[i], g_stress_sizes[i]);
+        }
+    }
+
+    /* Realloc on every 5th allocation */
+    for (int i = 0; i < STRESS_COUNT; i += 5) {
+        size_t old_sz = g_stress_sizes[i];
+        size_t new_sz = old_sz + 64;
+        void *np = realloc(g_stress_ptrs[i], new_sz);
+        if (!np) {
+            test_fail("malloc/free/realloc/calloc stress", "realloc returned NULL");
+            for (int k = 0; k < STRESS_COUNT; k++) free(g_stress_ptrs[k]);
+            return;
+        }
+        g_stress_ptrs[i] = np;
+        uint8_t *p = (uint8_t *)np;
+        for (size_t j = 0; j < old_sz; j++) {
+            if (p[j] != g_stress_patterns[i]) {
+                test_fail("malloc/free/realloc/calloc stress", "realloc corrupted existing bytes");
+                for (int k = 0; k < STRESS_COUNT; k++) free(g_stress_ptrs[k]);
+                return;
+            }
+        }
+        memset(p + old_sz, g_stress_patterns[i], 64);
+        g_stress_sizes[i] = new_sz;
+    }
+
+    /* Pattern-check all allocations */
+    for (int i = 0; i < STRESS_COUNT; i++) {
+        uint8_t *p = (uint8_t *)g_stress_ptrs[i];
+        for (size_t j = 0; j < g_stress_sizes[i]; j++) {
+            if (p[j] != g_stress_patterns[i]) {
+                char detail[64];
+                snprintf(detail, sizeof(detail), "pattern mismatch at item %d byte %zu", i, j);
+                test_fail("malloc/free/realloc/calloc stress", detail);
+                for (int k = 0; k < STRESS_COUNT; k++) free(g_stress_ptrs[k]);
+                return;
+            }
+        }
+    }
+
+    /* Free in random order */
+    for (int i = 0; i < STRESS_COUNT; i++) {
+        g_stress_order[i] = i;
+    }
+    for (int i = STRESS_COUNT - 1; i > 0; i--) {
+        int j = rand() % (i + 1);
+        int tmp = g_stress_order[i];
+        g_stress_order[i] = g_stress_order[j];
+        g_stress_order[j] = tmp;
+    }
+    for (int i = 0; i < STRESS_COUNT; i++) {
+        free(g_stress_ptrs[g_stress_order[i]]);
+        g_stress_ptrs[g_stress_order[i]] = NULL;
+    }
+
+    test_pass("malloc/free/realloc/calloc stress");
+}
+
+/*
+ * 4. file I/O in /tmp
+ * (create, write, read back, lseek SEEK_SET/END, O_APPEND, O_TRUNC, fstat size, unlink then open fails with ENOENT)
+ */
+static void test_file_io(void) {
+    const char *path = "/tmp/selftest_io.tmp";
+    unlink(path);
+
+    /* create and write */
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0666);
+    if (fd < 0) {
+        test_fail("file I/O in /tmp", "open(O_CREAT|O_WRONLY|O_TRUNC) failed");
+        return;
+    }
+    const char *msg1 = "Hello, Monis OS!";
+    size_t len1 = strlen(msg1);
+    ssize_t nw = write(fd, msg1, len1);
+    close(fd);
+    if (nw != (ssize_t)len1) {
+        unlink(path);
+        test_fail("file I/O in /tmp", "write initial data failed");
+        return;
+    }
+
+    /* read back */
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        unlink(path);
+        test_fail("file I/O in /tmp", "open(O_RDONLY) failed");
+        return;
+    }
+    char buf[64];
+    memset(buf, 0, sizeof(buf));
+    ssize_t nr = read(fd, buf, sizeof(buf) - 1);
+    if (nr != (ssize_t)len1 || strcmp(buf, msg1) != 0) {
+        close(fd);
+        unlink(path);
+        test_fail("file I/O in /tmp", "read back content mismatch");
+        return;
+    }
+
+    /* lseek SEEK_SET */
+    off_t pos = lseek(fd, 7, SEEK_SET);
+    if (pos != 7) {
+        close(fd);
+        unlink(path);
+        test_fail("file I/O in /tmp", "lseek SEEK_SET failed");
+        return;
+    }
+    memset(buf, 0, sizeof(buf));
+    nr = read(fd, buf, 5);
+    if (nr != 5 || memcmp(buf, "Monis", 5) != 0) {
+        close(fd);
+        unlink(path);
+        test_fail("file I/O in /tmp", "read after SEEK_SET mismatch");
+        return;
+    }
+
+    /* lseek SEEK_END */
+    pos = lseek(fd, 0, SEEK_END);
+    close(fd);
+    if (pos != (off_t)len1) {
+        unlink(path);
+        test_fail("file I/O in /tmp", "lseek SEEK_END failed");
+        return;
+    }
+
+    /* O_APPEND */
+    fd = open(path, O_WRONLY | O_APPEND);
+    if (fd < 0) {
+        unlink(path);
+        test_fail("file I/O in /tmp", "open(O_WRONLY|O_APPEND) failed");
+        return;
+    }
+    const char *msg_app = " Append";
+    size_t len_app = strlen(msg_app);
+    nw = write(fd, msg_app, len_app);
+    close(fd);
+    if (nw != (ssize_t)len_app) {
+        unlink(path);
+        test_fail("file I/O in /tmp", "write with O_APPEND failed");
+        return;
+    }
+
+    /* fstat size */
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        unlink(path);
+        test_fail("file I/O in /tmp", "open for fstat failed");
+        return;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size != (uint64_t)(len1 + len_app)) {
+        close(fd);
+        unlink(path);
+        test_fail("file I/O in /tmp", "fstat size mismatch after append");
+        return;
+    }
+    close(fd);
+
+    /* O_TRUNC */
+    fd = open(path, O_WRONLY | O_TRUNC);
+    if (fd < 0) {
+        unlink(path);
+        test_fail("file I/O in /tmp", "open(O_WRONLY|O_TRUNC) failed");
+        return;
+    }
+    const char *msg_trunc = "Trunc";
+    size_t len_trunc = strlen(msg_trunc);
+    write(fd, msg_trunc, len_trunc);
+    close(fd);
+
+    fd = open(path, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size != (uint64_t)len_trunc) {
+        if (fd >= 0) close(fd);
+        unlink(path);
+        test_fail("file I/O in /tmp", "fstat size mismatch after O_TRUNC");
+        return;
+    }
+    close(fd);
+
+    /* unlink then open fails with ENOENT */
+    if (unlink(path) != 0) {
+        test_fail("file I/O in /tmp", "unlink() failed");
+        return;
+    }
+    errno = 0;
+    fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        test_fail("file I/O in /tmp", "open succeeded after unlink");
+        return;
+    }
+    if (errno != ENOENT) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "errno %d != ENOENT after unlink", errno);
+        test_fail("file I/O in /tmp", detail);
+        return;
+    }
+
+    test_pass("file I/O in /tmp");
+}
+
+/*
+ * 5. directories
+ * (mkdir, stat S_ISDIR, rename, readdir finds entries, rmdir, rmdir non-empty fails ENOTEMPTY)
+ */
+static void test_directories(void) {
+    const char *d1 = "/tmp/selftest_d1";
+    const char *d2 = "/tmp/selftest_d2";
+    const char *f = "/tmp/selftest_d2/entry.txt";
+
+    unlink(f);
+    rmdir(d1);
+    rmdir(d2);
+
+    /* mkdir */
+    if (mkdir(d1, 0755) != 0) {
+        test_fail("directories", "mkdir() failed");
+        return;
+    }
+
+    /* stat S_ISDIR */
+    struct stat st;
+    if (stat(d1, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        rmdir(d1);
+        test_fail("directories", "stat S_ISDIR failed on created directory");
+        return;
+    }
+
+    /* rename */
+    if (rename(d1, d2) != 0) {
+        rmdir(d1);
+        test_fail("directories", "rename() directory failed");
+        return;
+    }
+    if (stat(d1, &st) == 0) {
+        rmdir(d2);
+        test_fail("directories", "old directory path still exists after rename");
+        return;
+    }
+    if (stat(d2, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        rmdir(d2);
+        test_fail("directories", "renamed directory stat failed");
+        return;
+    }
+
+    /* create file inside d2 */
+    int fd = open(f, O_CREAT | O_WRONLY, 0666);
+    if (fd < 0) {
+        rmdir(d2);
+        test_fail("directories", "failed to create file inside directory");
+        return;
+    }
+    write(fd, "test", 4);
+    close(fd);
+
+    /* readdir finds entries */
+    DIR *dir = opendir(d2);
+    if (!dir) {
+        unlink(f);
+        rmdir(d2);
+        test_fail("directories", "opendir() failed");
+        return;
+    }
+    int found = 0;
+    struct dirent *de;
+    while ((de = readdir(dir)) != NULL) {
+        if (strcmp(de->d_name, "entry.txt") == 0) {
+            found = 1;
+        }
+    }
+    closedir(dir);
+    if (!found) {
+        unlink(f);
+        rmdir(d2);
+        test_fail("directories", "readdir did not find created entry");
+        return;
+    }
+
+    /* rmdir non-empty fails ENOTEMPTY */
+    errno = 0;
+    int r = rmdir(d2);
+    if (r == 0) {
+        test_fail("directories", "rmdir non-empty directory succeeded unexpectedly");
+        return;
+    }
+    if (errno != ENOTEMPTY) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "rmdir non-empty errno %d != ENOTEMPTY (%d)", errno, ENOTEMPTY);
+        unlink(f);
+        rmdir(d2);
+        test_fail("directories", detail);
+        return;
+    }
+
+    /* Cleanup and rmdir empty */
+    unlink(f);
+    if (rmdir(d2) != 0) {
+        test_fail("directories", "rmdir empty directory failed");
+        return;
+    }
+
+    test_pass("directories");
+}
+
+/*
+ * 6. getcwd/chdir
+ */
+static void test_getcwd_chdir(void) {
+    char orig[PATH_MAX];
+    memset(orig, 0, sizeof(orig));
+    if (getcwd(orig, sizeof(orig)) == NULL) {
+        test_fail("getcwd/chdir", "initial getcwd() failed");
+        return;
+    }
+
+    if (chdir("/tmp") != 0) {
+        test_fail("getcwd/chdir", "chdir(/tmp) failed");
+        return;
+    }
+
+    char cur[PATH_MAX];
+    memset(cur, 0, sizeof(cur));
+    if (getcwd(cur, sizeof(cur)) == NULL) {
+        chdir(orig);
+        test_fail("getcwd/chdir", "getcwd() in /tmp failed");
+        return;
+    }
+
+    if (strcmp(cur, "/tmp") != 0) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "cwd is '%s', expected '/tmp'", cur);
+        chdir(orig);
+        test_fail("getcwd/chdir", detail);
+        return;
+    }
+
+    if (chdir(orig) != 0) {
+        test_fail("getcwd/chdir", "restoring original directory failed");
+        return;
+    }
+
+    memset(cur, 0, sizeof(cur));
+    if (getcwd(cur, sizeof(cur)) == NULL || strcmp(cur, orig) != 0) {
+        test_fail("getcwd/chdir", "restored cwd does not match initial cwd");
+        return;
+    }
+
+    test_pass("getcwd/chdir");
+}
+
+/*
+ * 7. fork+waitpid exit status (child _exit(42) -> WEXITSTATUS 42)
+ */
+static void test_fork_waitpid(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        test_fail("fork+waitpid exit status", "fork() failed");
+        return;
+    }
+
+    if (pid == 0) {
+        _exit(42);
+    }
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 3000);
+    if (w != pid) {
+        test_fail("fork+waitpid exit status", "waitpid failed or timed out");
+    } else {
+        int code = WEXITSTATUS(status);
+        if (code != 42 && status != 42) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "status %d (WEXITSTATUS %d) != 42", status, code);
+            test_fail("fork+waitpid exit status", detail);
+        } else {
+            test_pass("fork+waitpid exit status");
+        }
+    }
+}
+
+/*
+ * 8. pipe: child writes 64 KiB, parent reads and checksums
+ */
+static void test_pipe(void) {
+    int pfd[2];
+    if (pipe(pfd) < 0) {
+        test_fail("pipe 64 KiB transfer", "pipe() failed");
+        return;
+    }
+
+    uint32_t expected_csum = 0;
+    for (int i = 0; i < 65536; i++) {
+        expected_csum += (uint8_t)(i * 37 + 11);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        test_fail("pipe 64 KiB transfer", "fork() failed");
+        return;
+    }
+
+    if (pid == 0) {
+        close(pfd[0]);
+        uint8_t wbuf[4096];
+        size_t total = 0;
+        while (total < 65536) {
+            size_t chunk_size = 65536 - total;
+            if (chunk_size > sizeof(wbuf)) {
+                chunk_size = sizeof(wbuf);
+            }
+            for (size_t i = 0; i < chunk_size; i++) {
+                size_t idx = total + i;
+                wbuf[i] = (uint8_t)(idx * 37 + 11);
+            }
+            size_t written = 0;
+            while (written < chunk_size) {
+                ssize_t nw = write(pfd[1], wbuf + written, chunk_size - written);
+                if (nw <= 0) {
+                    close(pfd[1]);
+                    _exit(1);
+                }
+                written += nw;
+            }
+            total += chunk_size;
+        }
+        close(pfd[1]);
+        _exit(0);
+    }
+
+    close(pfd[1]);
+    uint8_t rbuf[4096];
+    size_t total_read = 0;
+    uint32_t actual_csum = 0;
+
+    while (1) {
+        ssize_t nr = read(pfd[0], rbuf, sizeof(rbuf));
+        if (nr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (nr == 0) break;
+        for (ssize_t i = 0; i < nr; i++) {
+            actual_csum += rbuf[i];
+        }
+        total_read += nr;
+    }
+    close(pfd[0]);
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 5000);
+    if (w != pid || (WEXITSTATUS(status) != 0 && status != 0)) {
+        test_fail("pipe 64 KiB transfer", "child process failed or timed out");
+    } else if (total_read != 65536) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "read %zu bytes, expected 65536", total_read);
+        test_fail("pipe 64 KiB transfer", detail);
+    } else if (actual_csum != expected_csum) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "checksum %u != expected %u", actual_csum, expected_csum);
+        test_fail("pipe 64 KiB transfer", detail);
+    } else {
+        test_pass("pipe 64 KiB transfer");
+    }
+}
+
+/*
+ * 9. dup2 redirection of stdout into a file
+ */
+static void test_dup2(void) {
+    const char *tmp_path = "/tmp/selftest_dup2.tmp";
+    unlink(tmp_path);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        test_fail("dup2 redirection", "fork failed");
+        return;
+    }
+
+    if (pid == 0) {
+        int fd = open(tmp_path, O_CREAT | O_WRONLY | O_TRUNC, 0666);
+        if (fd < 0) _exit(1);
+        if (dup2(fd, STDOUT_FILENO) < 0) _exit(2);
+        close(fd);
+        printf("selftest_dup2_redirected_output_string\n");
+        fflush(stdout);
+        _exit(0);
+    }
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 3000);
+    if (w != pid || (WEXITSTATUS(status) != 0 && status != 0)) {
+        unlink(tmp_path);
+        test_fail("dup2 redirection", "child failed or timed out");
+        return;
+    }
+
+    int rfd = open(tmp_path, O_RDONLY);
+    if (rfd < 0) {
+        unlink(tmp_path);
+        test_fail("dup2 redirection", "could not open redirected output file");
+        return;
+    }
+
+    char buf[64];
+    memset(buf, 0, sizeof(buf));
+    ssize_t nr = read(rfd, buf, sizeof(buf) - 1);
+    close(rfd);
+    unlink(tmp_path);
+
+    if (nr <= 0 || strcmp(buf, "selftest_dup2_redirected_output_string\n") != 0) {
+        test_fail("dup2 redirection", "redirected content mismatch");
+    } else {
+        test_pass("dup2 redirection");
+    }
+}
+
+/*
+ * 10. execv /bin/true and /bin/false in children -> statuses 0 and 1
+ */
+static void test_execv_true_false(void) {
+    /* /bin/true */
+    pid_t p1 = fork();
+    if (p1 < 0) {
+        test_fail("execv /bin/true and /bin/false", "fork failed for /bin/true");
+        return;
+    }
+    if (p1 == 0) {
+        char *argv[] = { "/bin/true", NULL };
+        execv("/bin/true", argv);
+        _exit(127);
+    }
+    int s1 = 0;
+    pid_t w1 = wait_timeout(p1, &s1, 3000);
+    if (w1 != p1 || (WEXITSTATUS(s1) != 0 && s1 != 0)) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "/bin/true exit status was %d, expected 0", WEXITSTATUS(s1));
+        test_fail("execv /bin/true and /bin/false", detail);
+        return;
+    }
+
+    /* /bin/false */
+    pid_t p2 = fork();
+    if (p2 < 0) {
+        test_fail("execv /bin/true and /bin/false", "fork failed for /bin/false");
+        return;
+    }
+    if (p2 == 0) {
+        char *argv[] = { "/bin/false", NULL };
+        execv("/bin/false", argv);
+        _exit(127);
+    }
+    int s2 = 0;
+    pid_t w2 = wait_timeout(p2, &s2, 3000);
+    if (w2 != p2 || (WEXITSTATUS(s2) != 1 && s2 != 1)) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "/bin/false exit status was %d, expected 1", WEXITSTATUS(s2));
+        test_fail("execv /bin/true and /bin/false", detail);
+        return;
+    }
+
+    test_pass("execv /bin/true and /bin/false");
+}
+
+/*
+ * 11. exec of a missing file fails with ENOENT
+ */
+static void test_execv_enoent(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        test_fail("exec missing file ENOENT", "fork failed");
+        return;
+    }
+
+    if (pid == 0) {
+        char *argv[] = { "/bin/definitely_missing_exec_file_xyz", NULL };
+        errno = 0;
+        int r = execv("/bin/definitely_missing_exec_file_xyz", argv);
+        if (r == -1 && errno == ENOENT) {
+            _exit(77);
+        }
+        _exit(1);
+    }
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 3000);
+    if (w != pid) {
+        test_fail("exec missing file ENOENT", "waitpid failed or timed out");
+    } else {
+        int code = WEXITSTATUS(status);
+        if (code != 77 && status != 77) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "child exit code %d != 77", code);
+            test_fail("exec missing file ENOENT", detail);
+        } else {
+            test_pass("exec missing file ENOENT");
+        }
+    }
+}
+
+/*
+ * 12. kill(child, SIGKILL) of a sleeping child -> status 137
+ */
+static void test_kill_sigkill(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        test_fail("kill SIGKILL child", "fork failed");
+        return;
+    }
+
+    if (pid == 0) {
+        msleep(10000);
+        _exit(0);
+    }
+
+    msleep(50);
+    int k = kill(pid, SIGKILL);
+    if (k != 0) {
+        test_fail("kill SIGKILL child", "kill() failed");
+        return;
+    }
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 3000);
+    if (w != pid) {
+        test_fail("kill SIGKILL child", "waitpid failed or timed out");
+    } else {
+        int code = WEXITSTATUS(status);
+        if (code != 137 && status != 137) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "status was %d (WEXITSTATUS %d), expected 137", status, code);
+            test_fail("kill SIGKILL child", detail);
+        } else {
+            test_pass("kill SIGKILL child");
+        }
+    }
+}
+
+/*
+ * 13. child dividing by zero -> status 136
+ */
+static void test_divide_by_zero(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        test_fail("child divide by zero", "fork failed");
+        return;
+    }
+
+    if (pid == 0) {
+        volatile int zero = 0;
+        volatile int x = 42 / zero;
+        (void)x;
+        _exit(0);
+    }
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 3000);
+    if (w != pid) {
+        test_fail("child divide by zero", "waitpid failed or timed out");
+    } else {
+        int code = WEXITSTATUS(status);
+        if (code != 136 && status != 136) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "status was %d (WEXITSTATUS %d), expected 136", status, code);
+            test_fail("child divide by zero", detail);
+        } else {
+            test_pass("child divide by zero");
+        }
+    }
+}
+
+/*
+ * 14. child writing through a NULL pointer -> status 139
+ */
+static void test_null_pointer_write(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        test_fail("child null pointer write", "fork failed");
+        return;
+    }
+
+    if (pid == 0) {
+        volatile int *null_ptr = (volatile int *)0;
+        *null_ptr = 42;
+        _exit(0);
+    }
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 3000);
+    if (w != pid) {
+        test_fail("child null pointer write", "waitpid failed or timed out");
+    } else {
+        int code = WEXITSTATUS(status);
+        if (code != 139 && status != 139) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "status was %d (WEXITSTATUS %d), expected 139", status, code);
+            test_fail("child null pointer write", detail);
+        } else {
+            test_pass("child null pointer write");
+        }
+    }
+}
+
+/*
+ * 15. sbrk growth of 4 MiB and touching every page
+ */
+static void test_sbrk(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        test_fail("sbrk 4 MiB growth", "fork failed");
+        return;
+    }
+
+    if (pid == 0) {
+        void *base = sbrk(4 * 1024 * 1024);
+        if (base == (void *)-1) {
+            _exit(1);
+        }
+        volatile uint8_t *p = (volatile uint8_t *)base;
+        for (size_t i = 0; i < 4 * 1024 * 1024; i += 4096) {
+            p[i] = (uint8_t)(0xa5 + ((i >> 12) & 0xff));
+        }
+        for (size_t i = 0; i < 4 * 1024 * 1024; i += 4096) {
+            if (p[i] != (uint8_t)(0xa5 + ((i >> 12) & 0xff))) {
+                _exit(2);
+            }
+        }
+        _exit(0);
+    }
+
+    int status = 0;
+    pid_t w = wait_timeout(pid, &status, 5000);
+    if (w != pid) {
+        test_fail("sbrk 4 MiB growth", "waitpid failed or timed out");
+    } else if (WEXITSTATUS(status) != 0 && status != 0) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "child exited with code %d", WEXITSTATUS(status));
+        test_fail("sbrk 4 MiB growth", detail);
+    } else {
+        test_pass("sbrk 4 MiB growth");
+    }
+}
+
+/*
+ * 16. msleep(100) measured with uptime_ms() within 80..400 ms
+ */
+static void test_msleep(void) {
+    int64_t start = uptime_ms();
+    msleep(100);
+    int64_t end = uptime_ms();
+    int64_t elapsed = end - start;
+
+    if (elapsed >= 80 && elapsed <= 400) {
+        test_pass("msleep timing");
+    } else {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "msleep(100) took %lld ms, expected 80..400", (long long)elapsed);
+        test_fail("msleep timing", detail);
+    }
+}
+
+/*
+ * 17. sysinfo sanity (total_ram > free_ram > 0, nprocs >= 2)
+ */
+static void test_sysinfo(void) {
+    struct sysinfo si;
+    memset(&si, 0, sizeof(si));
+    if (sysinfo(&si) != 0) {
+        test_fail("sysinfo sanity", "sysinfo() failed");
+    } else if (!(si.total_ram > si.free_ram && si.free_ram > 0 && si.nprocs >= 2)) {
+        char detail[128];
+        snprintf(detail, sizeof(detail), "total_ram=%llu, free_ram=%llu, nprocs=%u",
+                 (unsigned long long)si.total_ram, (unsigned long long)si.free_ram, (unsigned int)si.nprocs);
+        test_fail("sysinfo sanity", detail);
+    } else {
+        test_pass("sysinfo sanity");
+    }
+}
+
+/*
+ * 18. proclist contains getpid()
+ */
+static void test_proclist(void) {
+    pid_t my_pid = getpid();
+    struct procinfo procs[128];
+    memset(procs, 0, sizeof(procs));
+    int count = proclist(procs, 128);
+    if (count <= 0) {
+        test_fail("proclist contains getpid", "proclist() returned <= 0");
+    } else {
+        int found = 0;
+        for (int i = 0; i < count; i++) {
+            if (procs[i].pid == my_pid) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            test_fail("proclist contains getpid", "getpid() not found in process table");
+        } else {
+            test_pass("proclist contains getpid");
+        }
+    }
+}
+
+/*
+ * 19. uname sysname == Monis
+ */
+static void test_uname(void) {
+    struct utsname uts;
+    memset(&uts, 0, sizeof(uts));
+    if (uname(&uts) != 0) {
+        test_fail("uname sysname == Monis", "uname() failed");
+    } else if (strcmp(uts.sysname, "Monis") != 0) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "sysname is '%s', expected 'Monis'", uts.sysname);
+        test_fail("uname sysname == Monis", detail);
+    } else {
+        test_pass("uname sysname == Monis");
+    }
+}
+
+/*
+ * 20. /dev/null read returns 0 and write succeeds
+ */
+static void test_dev_null(void) {
+    int fd = open("/dev/null", O_RDWR);
+    if (fd < 0) {
+        test_fail("/dev/null read and write", "open(/dev/null) failed");
+    } else {
+        char buf[32];
+        ssize_t nr = read(fd, buf, sizeof(buf));
+        ssize_t nw = write(fd, "test_null", 9);
+        close(fd);
+        if (nr != 0) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "read returned %zd, expected 0", nr);
+            test_fail("/dev/null read and write", detail);
+        } else if (nw != 9) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "write returned %zd, expected 9", nw);
+            test_fail("/dev/null read and write", detail);
+        } else {
+            test_pass("/dev/null read and write");
+        }
+    }
+}
+
+/*
+ * 21. /dev/zero fills zeros
+ */
+static void test_dev_zero(void) {
+    int fd = open("/dev/zero", O_RDONLY);
+    if (fd < 0) {
+        test_fail("/dev/zero fills zeros", "open(/dev/zero) failed");
+    } else {
+        char buf[256];
+        memset(buf, 0x5a, sizeof(buf));
+        ssize_t nr = read(fd, buf, sizeof(buf));
+        close(fd);
+        if (nr != (ssize_t)sizeof(buf)) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "read returned %zd, expected %zu", nr, sizeof(buf));
+            test_fail("/dev/zero fills zeros", detail);
+        } else {
+            int all_zeros = 1;
+            for (size_t i = 0; i < sizeof(buf); i++) {
+                if (buf[i] != 0) {
+                    all_zeros = 0;
+                    break;
+                }
+            }
+            if (!all_zeros) {
+                test_fail("/dev/zero fills zeros", "non-zero byte found in buffer");
+            } else {
+                test_pass("/dev/zero fills zeros");
+            }
+        }
+    }
+}
+
+/*
+ * 22. open of a missing file sets errno ENOENT
+ */
+static void test_open_enoent(void) {
+    errno = 0;
+    int fd = open("/tmp/nonexistent_file_selftest_xyz.tmp", O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        test_fail("open missing file sets ENOENT", "open succeeded unexpectedly");
+    } else if (errno != ENOENT) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "errno is %d, expected ENOENT (%d)", errno, ENOENT);
+        test_fail("open missing file sets ENOENT", detail);
+    } else {
+        test_pass("open missing file sets ENOENT");
+    }
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+
+    test_string();
+    test_snprintf();
+    test_malloc_stress();
+    test_file_io();
+    test_directories();
+    test_getcwd_chdir();
+    test_fork_waitpid();
+    test_pipe();
+    test_dup2();
+    test_execv_true_false();
+    test_execv_enoent();
+    test_kill_sigkill();
+    test_divide_by_zero();
+    test_null_pointer_write();
+    test_sbrk();
+    test_msleep();
+    test_sysinfo();
+    test_proclist();
+    test_uname();
+    test_dev_null();
+    test_dev_zero();
+    test_open_enoent();
+
+    if (g_fail == 0) {
+        printf("SELFTEST: ALL PASSED\n");
+        fflush(stdout);
+        return 0;
+    } else {
+        printf("SELFTEST: %d FAILED\n", g_fail);
+        fflush(stdout);
+        return 1;
+    }
+}

@@ -1,0 +1,122 @@
+/* Interrupt descriptor table and the common interrupt dispatcher. */
+#include "arch.h"
+#include "lib.h"
+#include "sched.h"
+
+struct idt_gate {
+    uint16_t off_lo;
+    uint16_t selector;
+    uint8_t ist;
+    uint8_t type;
+    uint16_t off_mid;
+    uint32_t off_hi;
+    uint32_t zero;
+} PACKED;
+
+struct idt_ptr {
+    uint16_t limit;
+    uint64_t base;
+} PACKED;
+
+extern uint64_t isr_stub_table[256];
+void syscall_dispatch(struct regs *r);
+
+static struct idt_gate idt[256];
+static irq_handler_t irq_handlers[16];
+
+static const char *const exc_names[32] = {
+    "Divide error", "Debug", "Non-maskable interrupt", "Breakpoint",
+    "Overflow", "Bound range exceeded", "Invalid opcode", "Device not available",
+    "Double fault", "Coprocessor segment overrun", "Invalid TSS", "Segment not present",
+    "Stack-segment fault", "General protection fault", "Page fault", "Reserved",
+    "x87 floating-point error", "Alignment check", "Machine check", "SIMD floating-point error",
+    "Virtualization exception", "Control protection", "Reserved", "Reserved",
+    "Reserved", "Reserved", "Reserved", "Reserved",
+    "Hypervisor injection", "VMM communication", "Security exception", "Reserved",
+};
+
+const char *exception_name(uint64_t v)
+{
+    return v < 32 ? exc_names[v] : "Interrupt";
+}
+
+static void set_gate(int v, uint64_t handler, uint8_t type, uint8_t ist)
+{
+    idt[v].off_lo = handler & 0xFFFF;
+    idt[v].selector = KERNEL_CS;
+    idt[v].ist = ist;
+    idt[v].type = type;
+    idt[v].off_mid = (handler >> 16) & 0xFFFF;
+    idt[v].off_hi = (uint32_t)(handler >> 32);
+    idt[v].zero = 0;
+}
+
+void idt_init(void)
+{
+    for (int i = 0; i < 256; i++)
+        set_gate(i, isr_stub_table[i], 0x8E, 0);      /* interrupt gate: IF cleared on entry */
+    set_gate(2, isr_stub_table[2], 0x8E, 2);          /* NMI on its own stack          */
+    set_gate(8, isr_stub_table[8], 0x8E, 1);          /* double fault on its own stack */
+    set_gate(0x80, isr_stub_table[0x80], 0xEE, 0);    /* system calls, DPL 3           */
+
+    struct idt_ptr p = { sizeof idt - 1, (uint64_t)idt };
+    __asm__ volatile("lidt %0" :: "m"(p));
+}
+
+void irq_register(int irq, irq_handler_t handler)
+{
+    irq_handlers[irq] = handler;
+}
+
+/* A user program crashed: report it like a Unix shell would and kill it. */
+static NORETURN void user_fault(struct regs *r)
+{
+    struct task *t = current;
+    kprintf("\x1b[1;31m%s[%d]: %s", t->name, t->pid, exception_name(r->int_no));
+    if (r->int_no == 14)
+        kprintf(" at %p (%s, %s)", (void *)read_cr2(),
+                (r->err & 2) ? "write" : "read",
+                (r->err & 1) ? "protection violation" : "page not mapped");
+    kprintf(", rip=%p\x1b[0m\n", (void *)r->rip);
+
+    int sig = 11;                                     /* SIGSEGV */
+    if (r->int_no == 0 || r->int_no == 16 || r->int_no == 19)
+        sig = 8;                                      /* SIGFPE  */
+    else if (r->int_no == 6)
+        sig = 4;                                      /* SIGILL  */
+    else if (r->int_no == 3 || r->int_no == 1)
+        sig = 5;                                      /* SIGTRAP */
+    task_exit(128 + sig);
+}
+
+void isr_dispatch(struct regs *r)
+{
+    uint64_t v = r->int_no;
+    bool from_user = (r->cs & 3) == 3;
+
+    if (v < 32) {
+        if (from_user && current->pid > 0)
+            user_fault(r);
+        panic_regs(r, "%s in kernel mode", exception_name(v));
+    } else if (v < 48) {
+        int irq = (int)(v - 32);
+        if (irq == 7 || irq == 15) {
+            /* Spurious IRQ? Only real ones are set in the in-service register. */
+            uint16_t port = irq == 7 ? 0x20 : 0xA0;
+            outb(port, 0x0B);
+            if (!(inb(port) & 0x80)) {
+                if (irq == 15)
+                    outb(0x20, 0x20);                 /* the master still saw the cascade */
+                goto out;
+            }
+        }
+        if (irq_handlers[irq])
+            irq_handlers[irq](r);
+        pic_eoi(irq);
+    } else if (v == 0x80) {
+        syscall_dispatch(r);
+    }
+out:
+    if (from_user)
+        sched_user_return(r);
+}

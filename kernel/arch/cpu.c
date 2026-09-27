@@ -1,0 +1,75 @@
+/* CPU identification and FPU/SSE enablement. */
+#include "arch.h"
+#include "lib.h"
+
+struct cpu_info cpu;
+uint8_t fpu_default_state[512] __attribute__((aligned(16)));
+
+void cpu_init(void)
+{
+    uint32_t a, b, c, d;
+
+    cpuid(0, 0, &a, &b, &c, &d);
+    uint32_t max_leaf = a;
+    memcpy(cpu.vendor, &b, 4);
+    memcpy(cpu.vendor + 4, &d, 4);
+    memcpy(cpu.vendor + 8, &c, 4);
+    cpu.vendor[12] = 0;
+
+    if (max_leaf >= 1) {
+        cpuid(1, 0, &a, &b, &c, &d);
+        cpu.stepping = a & 0xF;
+        cpu.model = (a >> 4) & 0xF;
+        cpu.family = (a >> 8) & 0xF;
+        if (cpu.family == 0xF)
+            cpu.family += (a >> 20) & 0xFF;
+        if (cpu.family == 0x6 || cpu.family >= 0xF)
+            cpu.model |= ((a >> 16) & 0xF) << 4;
+        cpu.fxsr = d & (1u << 24);
+        cpu.sse2 = d & (1u << 26);
+    }
+
+    cpuid(0x80000000, 0, &a, &b, &c, &d);
+    uint32_t max_ext = a;
+    if (max_ext >= 0x80000001) {
+        cpuid(0x80000001, 0, &a, &b, &c, &d);
+        cpu.nx = d & (1u << 20);
+    }
+    if (max_ext >= 0x80000004) {
+        uint32_t words[12];
+        for (uint32_t i = 0; i < 3; i++)
+            cpuid(0x80000002 + i, 0, &words[i * 4], &words[i * 4 + 1], &words[i * 4 + 2], &words[i * 4 + 3]);
+        memcpy(cpu.brand, words, 48);
+        cpu.brand[48] = 0;
+        char *s = cpu.brand;
+        while (*s == ' ')
+            s++;
+        memmove(cpu.brand, s, strlen(s) + 1);
+    } else {
+        strlcpy(cpu.brand, "Unknown x86_64 CPU", sizeof cpu.brand);
+    }
+
+    /* x87 + SSE: CR0.EM=0, CR0.TS=0, CR0.MP=1, CR0.NE=1; CR4.OSFXSR, CR4.OSXMMEXCPT */
+    uint64_t cr0 = read_cr0();
+    cr0 &= ~((1ULL << 2) | (1ULL << 3));
+    cr0 |= (1ULL << 1) | (1ULL << 5);
+    write_cr0(cr0);
+    write_cr4(read_cr4() | (1ULL << 9) | (1ULL << 10));
+    __asm__ volatile("fninit");
+    uint32_t mxcsr = 0x1F80;
+    __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
+    fpu_save(fpu_default_state);
+}
+
+/* Needs the PIT running and interrupts enabled. */
+void cpu_calibrate_tsc(void)
+{
+    uint64_t t0 = timer_ticks();
+    while (timer_ticks() == t0)
+        cpu_relax();
+    uint64_t start_tick = timer_ticks();
+    uint64_t start = rdtsc();
+    while (timer_ticks() - start_tick < 50)
+        cpu_relax();
+    cpu.tsc_mhz = (uint32_t)((rdtsc() - start) / 50000);
+}

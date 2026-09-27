@@ -1,0 +1,125 @@
+/* Monis graphics: 32-bit surfaces, anti-aliased shapes and text, icons.
+ * Shared by the kernel desktop and GUI programs. */
+#ifndef MONIS_GFX_H
+#define MONIS_GFX_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+struct rect {
+    int x, y, w, h;
+};
+
+/* 0x00RRGGBB pixels; all drawing is clipped to `clip` */
+struct surface {
+    uint32_t *px;
+    int w, h, stride;
+    struct rect clip;
+};
+
+/* 0xAARRGGBB pixels with straight alpha; (hx, hy) is a cursor's hotspot */
+struct image {
+    int w, h, hx, hy;
+    const uint32_t *px;
+};
+
+struct glyph {
+    uint32_t off;
+    uint8_t w, h;
+    int8_t bx, by;              /* offset from the pen position / line top */
+    uint8_t adv;
+};
+
+/* Anti-aliased font, indexed by code page 437 byte for glyphs 0..255.
+ * Extended (UTF-8 capable) fonts additionally carry `nglyphs` > 256 glyphs
+ * and a sorted `extra` table of the Unicode code points for glyph indices
+ * 256.. (see utf8_next / text_draw_utf8). CP437-only fonts have
+ * nglyphs == 256 and extra == NULL. */
+struct font {
+    int size, ascent, descent, line_h;
+    const struct glyph *glyphs;
+    const uint8_t *bits;
+    int nglyphs;
+    const uint32_t *extra;
+};
+
+enum {
+    ICON_TERMINAL, ICON_MONITOR, ICON_EDITOR, ICON_CALC, ICON_SNAKE, ICON_INFO, ICON_LOGO,
+    ICON_REBOOT, ICON_POWER, ICON_FILES, ICON_SETTINGS, ICON_BROWSER, ICON_FOLDER, ICON_FILE,
+    ICON_FILE_TEXT, ICON_APP, ICON_USER, ICON_NETWORK, ICON_COUNT
+};
+enum { ICON_48, ICON_32, ICON_16 };
+enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSOR_RESIZE_NESW,
+       CURSOR_TEXT, CURSOR_COUNT };
+
+#define CORNER_TL  1
+#define CORNER_TR  2
+#define CORNER_BL  4
+#define CORNER_BR  8
+#define CORNER_ALL 15
+
+extern const struct image icons[ICON_COUNT][3];
+extern const struct image cursors[CURSOR_COUNT];
+extern const struct font font_ui, font_ui_bold, font_title, font_large, font_mono;
+/* Extended UTF-8 web fonts (build/gen/webfonts.c, libgui.a only -- the
+ * kernel does not link them). */
+extern const struct font font_text, font_text_bold, font_text_italic, font_text_mono;
+extern const struct font font_h1, font_h2, font_h3;
+extern const uint8_t font8x16[256][16];
+
+/* rectangles and colors */
+struct rect rect_intersect(struct rect a, struct rect b);
+struct rect rect_union(struct rect a, struct rect b);
+struct rect rect_inset(struct rect r, int d);
+bool rect_empty(struct rect r);
+bool rect_contains(struct rect r, int x, int y);
+uint32_t rgb_mix(uint32_t a, uint32_t b, int t);            /* t = 0..255 */
+
+/* basic shapes (alpha = 0..255) */
+void gfx_pixel(struct surface *s, int x, int y, uint32_t c);
+void gfx_blend_pixel(struct surface *s, int x, int y, uint32_t c, int alpha);
+void gfx_fill(struct surface *s, int x, int y, int w, int h, uint32_t c);
+void gfx_blend(struct surface *s, int x, int y, int w, int h, uint32_t c, int alpha);
+void gfx_frame(struct surface *s, int x, int y, int w, int h, uint32_t c);
+void gfx_vgradient(struct surface *s, int x, int y, int w, int h, uint32_t top, uint32_t bottom);
+void gfx_round_rect(struct surface *s, int x, int y, int w, int h, int r, uint32_t c);
+void gfx_circle(struct surface *s, int cx, int cy, int r, uint32_t c);
+void gfx_copy(struct surface *dst, int dx, int dy, const struct surface *src);
+
+/* anti-aliased shapes */
+void gfx_rrect(struct surface *s, int x, int y, int w, int h, int r, uint32_t c, int alpha);
+void gfx_rrect_ex(struct surface *s, int x, int y, int w, int h, int r, uint32_t top, uint32_t bottom,
+                  int alpha, int corners);
+void gfx_rrect_outline(struct surface *s, int x, int y, int w, int h, int r, uint32_t c, int alpha);
+void gfx_circle_aa(struct surface *s, int cx, int cy, int r, uint32_t c, int alpha);
+void gfx_line_aa(struct surface *s, int x0, int y0, int x1, int y1, uint32_t c, int alpha);
+void gfx_shadow(struct surface *s, int x, int y, int w, int h, int r, int size, int alpha);
+void gfx_image(struct surface *s, int x, int y, const struct image *img, int alpha);
+void gfx_copy_rounded(struct surface *dst, int x, int y, const struct surface *src, int r, int corners);
+void gfx_blend_surface(struct surface *dst, int x, int y, const struct surface *src, int alpha, int r);
+
+/* anti-aliased text; y is the top of the line */
+int text_width(const struct font *f, const char *s);
+int text_draw(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c);
+int text_draw_a(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c, int alpha);
+int text_draw_fit(struct surface *s, int x, int y, int maxw, const struct font *f, const char *str, uint32_t c);
+void text_draw_center(struct surface *s, struct rect r, const struct font *f, const char *str, uint32_t c);
+void text_glyph(struct surface *s, int x, int y, const struct font *f, uint8_t ch, uint32_t c);
+
+/* UTF-8 text (extended fonts resolve non-CP437 code points via f->extra;
+ * any font can be used, but only extended fonts have glyphs past ASCII/CP437). */
+int utf8_next(const char *s, int n, uint32_t *cp);   /* one UTF-8 sequence from s (n >= 1 bytes
+                                                       * available); returns bytes consumed (>= 1);
+                                                       * invalid/truncated -> consumes 1 byte, yields U+FFFD */
+int text_width_utf8(const struct font *f, const char *s, int n);    /* n < 0: NUL-terminated */
+int text_draw_utf8(struct surface *s, int x, int y, const struct font *f, const char *str, int n,
+                    uint32_t c);                     /* y = line top; returns x after the text */
+
+/* the 8x16 VGA font (terminal box drawing, fallback text) */
+void gfx_char(struct surface *s, int x, int y, uint8_t ch, uint32_t fg, uint32_t bg);
+void gfx_char_t(struct surface *s, int x, int y, uint8_t ch, uint32_t fg, int scale, int alpha);
+int gfx_text(struct surface *s, int x, int y, const char *str, uint32_t fg);
+int gfx_text_shadow(struct surface *s, int x, int y, const char *str, uint32_t fg);
+
+#endif

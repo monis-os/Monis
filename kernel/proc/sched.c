@@ -1,0 +1,160 @@
+/* Preemptive round-robin scheduler. The kernel itself is not preemptible:
+ * it runs with interrupts disabled except in the idle loop and in user mode. */
+#include "sched.h"
+#include "net.h"
+#include "mm.h"
+#include "lib.h"
+#include "drivers.h"
+#include "gui.h"
+#include "persist.h"
+
+struct task *current;
+struct task *task_list;
+
+static struct task idle_task;
+static bool need_resched;
+static uint64_t slice_start;
+static uint64_t last_status;
+static char sleep_chan;               /* wait channel for timed sleeps */
+
+void sched_init(void)
+{
+    memset(&idle_task, 0, sizeof idle_task);
+    idle_task.pid = 0;
+    strlcpy(idle_task.name, "kernel", sizeof idle_task.name);
+    idle_task.state = TASK_RUNNING;
+    memcpy(idle_task.fpu, fpu_default_state, sizeof idle_task.fpu);
+    current = &idle_task;
+    task_list = &idle_task;
+}
+
+void sched_request(void)
+{
+    need_resched = true;
+}
+
+static struct task *pick_next(void)
+{
+    struct task *start = current->next ? current->next : task_list;
+    struct task *t = start;
+    do {
+        if (t != &idle_task && t->state == TASK_READY)
+            return t;
+        t = t->next ? t->next : task_list;
+    } while (t != start);
+    if (current != &idle_task && current->state == TASK_RUNNING)
+        return current;
+    return &idle_task;
+}
+
+void schedule(void)
+{
+    need_resched = false;
+    struct task *prev = current;
+    struct task *next = pick_next();
+    slice_start = timer_ticks();
+    if (next == prev)
+        return;
+
+    if (prev->state == TASK_RUNNING)
+        prev->state = TASK_READY;
+    next->state = TASK_RUNNING;
+    current = next;
+
+    if (next->kstack)
+        tss_set_rsp0((uint64_t)next->kstack + KSTACK_SIZE);
+    uint64_t cr3 = next->pml4 ? next->pml4 : kernel_pml4;
+    if (vmm_current() != cr3)
+        write_cr3(cr3);
+    fpu_save(prev->fpu);
+    fpu_restore(next->fpu);
+    context_switch(&prev->ksp, next->ksp);
+}
+
+void sched_tick(struct regs *r)
+{
+    uint64_t now = timer_ticks();
+    current->cpu_ticks++;
+    for (struct task *t = task_list; t; t = t->next) {
+        if (t->state == TASK_SLEEPING && t->wake_tick && t->wake_tick <= now) {
+            t->wake_tick = 0;
+            t->state = TASK_READY;
+            need_resched = true;
+        }
+    }
+    if (current != &idle_task && now - slice_start >= TIME_SLICE_MS)
+        need_resched = true;
+    gui_tick();
+    net_poll();
+    if (now - last_status >= 500) {
+        last_status = now;
+        tty_status_tick();
+    }
+}
+
+/* Called on every return to user mode. */
+void sched_user_return(struct regs *r)
+{
+    if (current->killed)
+        task_exit(current->kill_code);
+    if (need_resched)
+        schedule();
+    if (current->killed)
+        task_exit(current->kill_code);
+}
+
+void sleep_on(void *chan)
+{
+    current->wait_chan = chan;
+    current->state = TASK_SLEEPING;
+    schedule();
+    current->wait_chan = NULL;
+}
+
+void wakeup(void *chan)
+{
+    for (struct task *t = task_list; t; t = t->next) {
+        if (t->state == TASK_SLEEPING && t->wait_chan == chan) {
+            t->state = TASK_READY;
+            need_resched = true;
+        }
+    }
+}
+
+void sleep_ms(uint64_t ms)
+{
+    uint64_t until = timer_ticks() + ms;
+    while (timer_ticks() < until && !current->killed) {
+        current->wake_tick = until;
+        sleep_on(&sleep_chan);
+    }
+    current->wake_tick = 0;
+}
+
+struct task *task_find(int pid)
+{
+    for (struct task *t = task_list; t; t = t->next)
+        if (t->pid == pid)
+            return t;
+    return NULL;
+}
+
+int task_count(void)
+{
+    int n = 0;
+    for (struct task *t = task_list; t; t = t->next)
+        if (t != &idle_task && t->state != TASK_ZOMBIE)
+            n++;
+    return n;
+}
+
+void idle_loop(void)
+{
+    for (;;) {
+        persist_tick();
+        sti();
+        hlt();
+        cli();
+        schedule();
+    }
+}

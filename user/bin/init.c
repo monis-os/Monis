@@ -1,0 +1,76 @@
+/* /bin/init: the first user process. Runs the self-test when the kernel was
+ * booted with "autotest"; in text mode keeps a shell running on the console;
+ * on the desktop it just adopts and reaps orphaned processes. */
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <monis.h>
+
+static void cat(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return;
+    char buf[512];
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof buf)) > 0)
+        write(1, buf, (size_t)n);
+    close(fd);
+}
+
+/* Runs argv in a new process group and waits for it, reaping any orphans on the way. */
+static int run(char *const argv[])
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        printf("init: fork failed\n");
+        return -1;
+    }
+    if (pid == 0) {
+        setpgid(0, 0);
+        execv(argv[0], argv);
+        printf("init: cannot run %s\n", argv[0]);
+        _exit(127);
+    }
+    int status = 0;
+    for (;;) {
+        pid_t done = waitpid(-1, &status, 0);
+        if (done == pid || done < 0)
+            break;
+    }
+    return WEXITSTATUS(status);
+}
+
+int main(void)
+{
+    struct sysinfo si;
+    sysinfo(&si);
+
+    if (strstr(si.cmdline, "autotest")) {
+        printf("\x1b[1;36m[init]\x1b[0m autotest mode: running /bin/selftest\n");
+        char *args[] = { "/bin/selftest", NULL };
+        int st = run(args);
+        printf("\x1b[1;36m[init]\x1b[0m selftest finished with status %d, powering off\n", st);
+        fflush(stdout);
+        power(POWER_OFF);
+    }
+
+    if (si.flags & SYSINFO_GUI) {
+        /* The desktop starts programs itself; they are our children. */
+        for (;;)
+            if (wait(NULL) < 0)
+                msleep(1000);
+    }
+
+    for (;;) {
+        printf("\x1b[1;36mWelcome to Monis!\x1b[0m\n");
+        cat("/etc/motd");
+        char *args[] = { "/bin/sh", NULL };
+        int st = run(args);
+        printf("\n\x1b[1;33m[init]\x1b[0m the shell exited (status %d); starting a new one\n\n", st);
+        msleep(300);
+    }
+}

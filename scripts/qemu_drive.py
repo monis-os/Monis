@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Drive a headless QEMU running Monis: type text, press keys, move the mouse,
+take screenshots.
+
+usage: scripts/qemu_drive.py <iso> <outdir> <script-file>
+
+Script lines (one action per line, '#' starts a comment):
+    wait <seconds>        sleep
+    type <text>           type text (no Enter)
+    line <text>           type text and press Enter
+    key <qemu-key>        press one key, e.g. up, ret, ctrl-c, shift-pgup, alt-tab
+    mouse <dx> <dy>       move the mouse relatively (QEMU splits big moves)
+    click                 left click
+    down / up             press / release the left button (for dragging)
+    shot <name>           save <outdir>/<name>.png
+Serial output goes to <outdir>/serial.log.
+"""
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+SHIFTED = {
+    '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7',
+    '*': '8', '(': '9', ')': '0', '_': 'minus', '+': 'equal', '|': 'backslash',
+    '>': 'dot', '<': 'comma', '?': 'slash', ':': 'semicolon', '"': 'apostrophe',
+    '~': 'grave_accent', '{': 'bracket_left', '}': 'bracket_right',
+}
+PLAIN = {
+    ' ': 'spc', '-': 'minus', '=': 'equal', '/': 'slash', '.': 'dot', ',': 'comma',
+    ';': 'semicolon', "'": 'apostrophe', '[': 'bracket_left', ']': 'bracket_right',
+    '\\': 'backslash', '`': 'grave_accent', '\t': 'tab', '\n': 'ret',
+}
+
+
+def key_for(ch):
+    if ch.isalpha():
+        return ('shift-' + ch.lower()) if ch.isupper() else ch
+    if ch.isdigit():
+        return ch
+    if ch in PLAIN:
+        return PLAIN[ch]
+    if ch in SHIFTED:
+        return 'shift-' + SHIFTED[ch]
+    raise ValueError(f'no key for {ch!r}')
+
+
+def ppm_to_png(ppm_path, png_path):
+    data = open(ppm_path, 'rb').read()
+    parts = data.split(b'\n', 3)
+    if parts[0] != b'P6':
+        raise ValueError('not a P6 ppm')
+    w, h = map(int, parts[1].split())
+    pixels = parts[3]
+    raw = b''.join(b'\x00' + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
+
+    def chunk(tag, body):
+        return struct.pack('>I', len(body)) + tag + body + struct.pack('>I', zlib.crc32(tag + body) & 0xffffffff)
+
+    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+    png += chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b'')
+    open(png_path, 'wb').write(png)
+
+
+def main():
+    iso, outdir, script = sys.argv[1:4]
+    os.makedirs(outdir, exist_ok=True)
+    port = 45000 + os.getpid() % 5000
+    if iso.endswith('.img'):
+        media = ['-device', 'usb-ehci,id=ehci', '-drive', f'if=none,id=stick,format=raw,file={iso}',
+                 '-device', 'usb-storage,bus=ehci.0,drive=stick,bootindex=0']
+    else:
+        media = ['-cdrom', iso]
+    qemu = subprocess.Popen([
+        'qemu-system-x86_64', '-m', '512M', '-machine', 'pc', '-nic', 'user,model=e1000', *media,
+        '-display', 'none', '-serial', f'file:{outdir}/serial.log',
+        '-monitor', f'tcp:127.0.0.1:{port},server,nowait', '-no-reboot',
+    ])
+    sock = None
+    for _ in range(50):
+        try:
+            sock = socket.create_connection(('127.0.0.1', port))
+            break
+        except OSError:
+            time.sleep(0.1)
+    if sock is None:
+        qemu.kill()
+        sys.exit('cannot connect to the QEMU monitor')
+    sock.settimeout(0.2)
+
+    def monitor(cmd):
+        sock.sendall((cmd + '\n').encode())
+        time.sleep(0.04)
+        try:
+            while sock.recv(65536):
+                pass
+        except OSError:
+            pass
+
+    def press(k):
+        monitor('sendkey ' + k)
+        time.sleep(0.03)
+
+    def mouse(dx, dy):
+        while dx or dy:
+            sx = max(-4, min(4, dx))
+            sy = max(-4, min(4, dy))
+            monitor(f'mouse_move {sx} {sy}')
+            dx -= sx
+            dy -= sy
+            time.sleep(0.01)
+
+    def home():
+        for _ in range(12):
+            monitor('mouse_move -127 -127')
+
+    for raw in open(script):
+        line = raw.rstrip('\n')
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        op, _, arg = line.partition(' ')
+        if op == 'wait':
+            time.sleep(float(arg))
+        elif op == 'type':
+            for ch in arg:
+                press(key_for(ch))
+        elif op == 'line':
+            for ch in arg:
+                press(key_for(ch))
+            press('ret')
+        elif op == 'key':
+            press(arg)
+        elif op == 'mouse':
+            dx, dy = map(int, arg.split())
+            mouse(dx, dy)
+        elif op == 'home':
+            home()
+        elif op == 'click':
+            monitor('mouse_button 1')
+            time.sleep(0.08)
+            monitor('mouse_button 0')
+            time.sleep(0.08)
+        elif op == 'down':
+            monitor('mouse_button 1')
+            time.sleep(0.08)
+        elif op == 'up':
+            monitor('mouse_button 0')
+            time.sleep(0.08)
+        elif op == 'shot':
+            ppm = os.path.join(outdir, arg + '.ppm')
+            monitor('screendump ' + ppm)
+            time.sleep(0.6)
+            ppm_to_png(ppm, os.path.join(outdir, arg + '.png'))
+            os.remove(ppm)
+            print('shot', arg)
+        if qemu.poll() is not None:
+            print('QEMU exited')
+            break
+    try:
+        monitor('quit')
+    except OSError:
+        pass
+    qemu.wait(timeout=10)
+
+
+if __name__ == '__main__':
+    main()

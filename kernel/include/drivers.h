@@ -1,0 +1,53 @@
+#pragma once
+#include "types.h"
+#include <monis/abi.h>
+
+struct file;
+struct term;
+
+/* console.c: the boot console (VGA text mode, or text on the framebuffer);
+ * row 0 is a status bar, the rest is a terminal */
+void console_init(void);
+void console_putc(char c);
+void console_write(const char *s, size_t n);
+void console_set_status(const char *text, uint8_t attr);
+void console_scroll_view(int lines);
+bool console_scrolled_back(void);
+int console_rows(void);
+int console_cols(void);
+struct term *console_term(void);
+void console_suspend(void);                  /* the GUI owns the screen from now on */
+
+/* serial.c: COM1, used for logs when present */
+void serial_init(void);
+bool serial_present(void);
+void serial_write(const char *s, size_t n);
+
+/* keyboard.c: PS/2 keyboard, scancode set 1 */
+void keyboard_init(int keymap);
+void keyboard_set_keymap(int keymap);
+int keyboard_get_keymap(void);
+bool keyboard_caps_lock(void);
+void keyboard_byte(uint8_t scancode);
+int keyboard_mods(void);
+
+/* mouse.c: PS/2 mouse / touchpad on the auxiliary port */
+void mouse_init(void);
+void mouse_byte(uint8_t b);
+
+/* tty.c: see tty.h for the per-terminal API */
+void tty_init(void);
+ssize_t tty_read(struct file *f, void *buf, size_t n);
+ssize_t tty_write(struct file *f, const void *buf, size_t n);
+int tty_ioctl(struct file *f, uint64_t req, uint64_t arg);
+void tty_status_tick(void);
+
+/* rtc.c: CMOS real-time clock */
+void rtc_init(void);
+uint64_t rtc_now(void);
+void rtc_to_time(uint64_t epoch, struct rtc_time *t);
+uint64_t rtc_from_time(const struct rtc_time *t);
+
+/* power.c */
+NORETURN void power_reboot(void);
+void power_off(void);

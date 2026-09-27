@@ -1,0 +1,234 @@
+/* Virtual memory: 4-level page tables. The kernel half (PML4 entries 256-511)
+ * is created once and shared by every address space. */
+#include "mm.h"
+#include "lib.h"
+#include "arch.h"
+
+uint64_t kernel_pml4;
+static uint64_t hhdm_size;
+static uint64_t nx_bit;
+
+extern char _kernel_end[];
+
+static inline uint64_t *tbl(uint64_t phys)
+{
+    return (uint64_t *)P2V(phys & PTE_ADDR);
+}
+
+uint64_t vmm_nx(void) { return nx_bit; }
+uint64_t vmm_hhdm_size(void) { return hhdm_size; }
+
+static uint64_t *next_level(uint64_t *table, uint64_t idx, bool create, bool user)
+{
+    uint64_t e = table[idx];
+    if (e & PTE_P) {
+        if (e & PTE_PS)
+            return NULL;
+        if (user && !(e & PTE_U))
+            table[idx] = e | PTE_U;
+        return tbl(e);
+    }
+    if (!create)
+        return NULL;
+    uint64_t p = pmm_alloc_zero();
+    if (!p)
+        return NULL;
+    table[idx] = p | PTE_P | PTE_W | (user ? PTE_U : 0);
+    return tbl(p);
+}
+
+static uint64_t *walk(uint64_t pml4, uint64_t va, bool create)
+{
+    bool user = va < USER_TOP;
+    uint64_t *t = tbl(pml4);
+    if (!(t = next_level(t, (va >> 39) & 511, create, user))) return NULL;
+    if (!(t = next_level(t, (va >> 30) & 511, create, user))) return NULL;
+    if (!(t = next_level(t, (va >> 21) & 511, create, user))) return NULL;
+    return &t[(va >> 12) & 511];
+}
+
+static void map_huge(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
+{
+    uint64_t *t = tbl(pml4);
+    t = next_level(t, (va >> 39) & 511, true, false);
+    if (t)
+        t = next_level(t, (va >> 30) & 511, true, false);
+    if (!t)
+        panic("VMM: out of memory while building the direct map");
+    t[(va >> 21) & 511] = (pa & ~0x1FFFFFULL) | flags | PTE_P | PTE_PS;
+}
+
+void vmm_init(void)
+{
+    nx_bit = cpu.nx ? PTE_NX : 0;
+    kernel_pml4 = pmm_alloc_zero();
+    if (!kernel_pml4)
+        panic("VMM: cannot allocate the kernel PML4");
+    uint64_t *pml4 = tbl(kernel_pml4);
+    for (int i = 256; i < 512; i++) {
+        uint64_t p = pmm_alloc_zero();
+        if (!p)
+            panic("VMM: cannot allocate kernel page tables");
+        pml4[i] = p | PTE_P | PTE_W;
+    }
+
+    /* Direct map of all RAM (at least 4 GiB so firmware tables and MMIO are reachable). */
+    hhdm_size = ALIGN_UP(MAX(pmm_usable_top(), 0x100000000ULL), 0x200000ULL);
+    for (uint64_t pa = 0; pa < hhdm_size; pa += 0x200000)
+        map_huge(kernel_pml4, HHDM_BASE + pa, pa, PTE_W | nx_bit);
+
+    /* The kernel image at -2 GiB. */
+    uint64_t kend = ALIGN_UP((uint64_t)_kernel_end - KERNEL_VMA, 0x200000ULL);
+    for (uint64_t pa = 0; pa < kend; pa += 0x200000)
+        map_huge(kernel_pml4, KERNEL_VMA + pa, pa, PTE_W);
+
+    write_cr3(kernel_pml4);
+}
+
+int vmm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
+{
+    uint64_t *pte = walk(pml4, va, true);
+    if (!pte)
+        return -1;
+    *pte = (pa & PTE_ADDR) | flags | PTE_P;
+    if (vmm_current() == (pml4 & PTE_ADDR))
+        invlpg(va);
+    return 0;
+}
+
+uint64_t vmm_unmap(uint64_t pml4, uint64_t va)
+{
+    uint64_t *pte = walk(pml4, va, false);
+    if (!pte || !(*pte & PTE_P))
+        return 0;
+    uint64_t pa = *pte & PTE_ADDR;
+    *pte = 0;
+    if (vmm_current() == (pml4 & PTE_ADDR))
+        invlpg(va);
+    return pa;
+}
+
+uint64_t vmm_query(uint64_t pml4, uint64_t va)
+{
+    uint64_t *pte = walk(pml4, va, false);
+    return (pte && (*pte & PTE_P)) ? *pte : 0;
+}
+
+uint64_t vmm_new_space(void)
+{
+    uint64_t p = pmm_alloc_zero();
+    if (!p)
+        return 0;
+    uint64_t *n = tbl(p), *k = tbl(kernel_pml4);
+    for (int i = 256; i < 512; i++)
+        n[i] = k[i];
+    return p;
+}
+
+void vmm_free_space(uint64_t pml4)
+{
+    if (!pml4 || pml4 == kernel_pml4)
+        return;
+    uint64_t *t4 = tbl(pml4);
+    for (int i4 = 0; i4 < 256; i4++) {
+        if (!(t4[i4] & PTE_P))
+            continue;
+        uint64_t *t3 = tbl(t4[i4]);
+        for (int i3 = 0; i3 < 512; i3++) {
+            if (!(t3[i3] & PTE_P))
+                continue;
+            uint64_t *t2 = tbl(t3[i3]);
+            for (int i2 = 0; i2 < 512; i2++) {
+                if (!(t2[i2] & PTE_P) || (t2[i2] & PTE_PS))
+                    continue;
+                uint64_t *t1 = tbl(t2[i2]);
+                for (int i1 = 0; i1 < 512; i1++)
+                    if (t1[i1] & PTE_P)
+                        pmm_free(t1[i1] & PTE_ADDR);
+                pmm_free(t2[i2] & PTE_ADDR);
+            }
+            pmm_free(t3[i3] & PTE_ADDR);
+        }
+        pmm_free(t4[i4] & PTE_ADDR);
+    }
+    pmm_free(pml4);
+}
+
+uint64_t vmm_clone_space(uint64_t src)
+{
+    uint64_t dst = vmm_new_space();
+    if (!dst)
+        return 0;
+    uint64_t *s4 = tbl(src);
+    for (uint64_t i4 = 0; i4 < 256; i4++) {
+        if (!(s4[i4] & PTE_P))
+            continue;
+        uint64_t *s3 = tbl(s4[i4]);
+        for (uint64_t i3 = 0; i3 < 512; i3++) {
+            if (!(s3[i3] & PTE_P))
+                continue;
+            uint64_t *s2 = tbl(s3[i3]);
+            for (uint64_t i2 = 0; i2 < 512; i2++) {
+                if (!(s2[i2] & PTE_P) || (s2[i2] & PTE_PS))
+                    continue;
+                uint64_t *s1 = tbl(s2[i2]);
+                for (uint64_t i1 = 0; i1 < 512; i1++) {
+                    uint64_t e = s1[i1];
+                    if (!(e & PTE_P))
+                        continue;
+                    uint64_t va = (i4 << 39) | (i3 << 30) | (i2 << 21) | (i1 << 12);
+                    uint64_t np = pmm_alloc();
+                    if (!np || vmm_map(dst, va, np, e & (PTE_W | PTE_U | PTE_NX)) < 0) {
+                        if (np)
+                            pmm_free(np);
+                        vmm_free_space(dst);
+                        return 0;
+                    }
+                    memcpy(P2V(np), P2V(e & PTE_ADDR), PAGE_SIZE);
+                }
+            }
+        }
+    }
+    return dst;
+}
+
+uint64_t vmm_user_pages(uint64_t pml4)
+{
+    if (!pml4 || pml4 == kernel_pml4)
+        return 0;
+    uint64_t count = 0;
+    uint64_t *t4 = tbl(pml4);
+    for (int i4 = 0; i4 < 256; i4++) {
+        if (!(t4[i4] & PTE_P))
+            continue;
+        uint64_t *t3 = tbl(t4[i4]);
+        for (int i3 = 0; i3 < 512; i3++) {
+            if (!(t3[i3] & PTE_P))
+                continue;
+            uint64_t *t2 = tbl(t3[i3]);
+            for (int i2 = 0; i2 < 512; i2++) {
+                if (!(t2[i2] & PTE_P) || (t2[i2] & PTE_PS))
+                    continue;
+                uint64_t *t1 = tbl(t2[i2]);
+                for (int i1 = 0; i1 < 512; i1++)
+                    if (t1[i1] & PTE_P)
+                        count++;
+            }
+        }
+    }
+    return count;
+}
+
+bool vmm_user_ok(uint64_t pml4, uint64_t va, uint64_t len, bool write)
+{
+    if (len == 0)
+        return true;
+    if (va >= USER_TOP || len > USER_TOP - va)
+        return false;
+    for (uint64_t p = ALIGN_DOWN(va, PAGE_SIZE); p < va + len; p += PAGE_SIZE) {
+        uint64_t e = vmm_query(pml4, p);
+        if (!(e & PTE_P) || !(e & PTE_U) || (write && !(e & PTE_W)))
+            return false;
+    }
+    return true;
+}

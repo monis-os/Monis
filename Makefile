@@ -1,0 +1,545 @@
+# Monis build system. Run from WSL/Linux:
+#   make               build build/monis.iso (bootable hybrid ISO: QEMU, CD or USB stick)
+#   make run           boot the ISO in a QEMU window (serial log on this terminal)
+#   make run-headless  boot without a window, console mirrored to this terminal
+#   make test          headless self-test run, prints PASS/FAIL
+#   make clean
+.RECIPEPREFIX := >
+.DEFAULT_GOAL := all
+.SECONDARY:
+
+CC    := gcc
+LD    := ld
+AR    := ar
+NASM  := nasm
+QEMU  := qemu-system-x86_64
+B     := build
+
+GCC_INC     := $(shell $(CC) -print-file-name=include)
+WARN        := -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+BASE_CFLAGS := -std=gnu11 -O2 $(WARN) -ffreestanding -nostdinc -isystem $(GCC_INC) \
+               -fno-stack-protector -fno-stack-clash-protection -fno-pic -fno-pie \
+               -fno-asynchronous-unwind-tables -fno-unwind-tables \
+               -fcf-protection=none -fno-strict-aliasing \
+               -fno-tree-loop-distribute-patterns -MMD -MP -Iinclude
+KCFLAGS := $(BASE_CFLAGS) -Ikernel/include/kcompat -g -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse \
+           -mno-sse2 -mno-80387 -fno-omit-frame-pointer -Ikernel/include
+UCFLAGS := $(BASE_CFLAGS) -Iuser/libc/include
+LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack --build-id=none \
+           --no-warn-rwx-segments
+
+KERNEL_SRC := $(sort $(shell find kernel -name '*.c' -o -name '*.asm'))
+KERNEL_OBJ := $(KERNEL_SRC:%=$(B)/%.o)
+LIBC_SRC   := $(sort $(wildcard user/libc/*.c))
+GEN        := $(B)/gen
+SHARED_SRC := $(sort $(wildcard shared/*.c))
+KSHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/kshared/%.o) $(B)/kshared/gen_fonts.o $(B)/kshared/gen_icons.o
+USHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/ushared/%.o) $(B)/ushared/gen_fonts.o $(B)/ushared/gen_icons.o
+LIBGUI_SRC := $(sort $(wildcard user/libgui/*.c))
+# webfonts.c (extended UTF-8 fonts) is only for programs that link libgui;
+# the kernel must NOT link it.
+LIBGUI_OBJ := $(LIBGUI_SRC:%=$(B)/%.o) $(USHARED_OBJ) $(B)/ushared/gen_webfonts.o
+LIBC_OBJ   := $(LIBC_SRC:%=$(B)/%.o)
+CRT0       := $(B)/user/libc/crt0.asm.o
+PROGS      := $(sort $(basename $(notdir $(wildcard user/bin/*.c))))
+PROG_BIN   := $(PROGS:%=$(B)/bin/%)
+ROOTFS_SRC := $(shell find rootfs -type f 2>/dev/null)
+
+# Multi-call binaries: each applet is installed as /bin/<applet>, a copy of the binary
+# (the program looks at argv[0] to decide what to do).
+FILEUTILS := ls cat echo mkdir rmdir rm touch cp mv wc head tail grep hexdump yes seq true false
+SYSUTILS  := ps kill free uptime date uname clear sleep dmesg reboot poweroff keymap whoami
+
+ISO         := $(B)/monis.iso
+TEST_ISO    := $(B)/monis-test.iso
+USB_IMG     := $(B)/monis-usb.img
+RUN_IMG     := $(B)/usb-run.img
+QEMU_COMMON := -m 512M -machine pc -no-reboot -nic user,model=e1000
+QEMU_USB    := -device usb-ehci,id=ehci -drive if=none,id=stick,format=raw,file=$(RUN_IMG) \
+               -device usb-storage,bus=ehci.0,drive=stick,bootindex=0
+
+# ============================================================
+# NetSurf libraries (WP-151)
+# Vendored sources under third_party/: libwapcaplet, libparserutils,
+# libutf8proc, libnsutils, libnspsl, libhubbub, libcss, libnsgif, libnsbmp,
+# libdom (DOM core/events/html + the hubbub HTML-parser binding only; the
+# expat/libxml bindings are not vendored/compiled since Monis has no XML
+# parser). All objects are archived into a single $(B)/libnetsurf-deps.a.
+# Nothing links this archive yet (no consumer added in this package); `make`
+# only needs to build it. Warnings are silenced for this third-party code
+# only (-w) -- never for Monis's own code.
+# ============================================================
+NETSURF_LIBS   := libwapcaplet libparserutils libutf8proc libnsutils libnspsl \
+                  libhubbub libcss libnsgif libnsbmp libdom expat libsvgtiny
+# Public include/ dirs of every library, shared by all -- these are the
+# cross-library API headers (e.g. <libcss/libcss.h>, <hubbub/hubbub.h>).
+# expat (WP-169) has no include/ subdir of its own (its public expat.h and
+# its hand-written expat_config.h -- see third_party/expat/README.monis --
+# live in lib/ and in third_party/expat/ itself), so its two dirs are added
+# explicitly instead of via the $(l)/include pattern. netsurf-shim and -I.
+# are needed here (not just by NETSURF_CORE_INC below) because libsvgtiny's
+# svgtiny.c itself does `#include <dom/bindings/xml/xmlparser.h>`, which
+# only resolves through the netsurf-shim forwarder added for WP-169.
+NETSURF_INC    := $(foreach l,$(NETSURF_LIBS),-Ithird_party/$(l)/include) \
+                  -Ithird_party/libdom/bindings/hubbub \
+                  -Ithird_party/libutf8proc/include/libutf8proc \
+                  -Ithird_party/expat -Ithird_party/expat/lib \
+                  -I. -Ithird_party/netsurf-shim
+# libparserutils avoids iconv (Monis libc has no iconv.h); WITHOUT_ICONV_FILTER
+# disables the iconv-backed charset filter in libparserutils/src/input/filter.c.
+# _ALIGNED is normally supplied by netsurf's buildsystem/makefiles/Makefile.gcc
+# (-D_ALIGNED="__attribute__((aligned))"); libcss/src/stylesheet.h relies on
+# it being defined, else `_ALIGNED` parses as a global variable declarator.
+# NDEBUG: release build (hubbub's tree builder prints every insertion mode otherwise; asserts off)
+NETSURF_DEFS   := -DNDEBUG -DWITHOUT_ICONV_FILTER -D_ALIGNED="__attribute__((aligned))"
+NETSURF_CFLAGS := $(UCFLAGS) $(NETSURF_INC) $(NETSURF_DEFS) -w
+# utf8proc_data.c is #include'd textually by utf8proc.c; it must not be
+# compiled as a separate translation unit. third_party/netsurf/ belongs
+# solely to libnetsurf-core.a below (WP-161: without this exclusion, `find
+# third_party` also picks up third_party/netsurf/**/*.c here, and since no
+# per-library rule stem matches "netsurf" the NETSURF_CORE_SRC pattern
+# rule ends up building the same objects a second time into this archive
+# too -- linking both archives together then fails with "multiple
+# definition" for everything in third_party/netsurf/utils/*.c and friends).
+# Monis (WP-169): xmltok_impl.c, xmltok_ns.c and xcsinc.c are, like
+# utf8proc_data.c above, textually #include'd (by xmltok.c and xmlparse.c
+# respectively) rather than being their own translation units -- expat's
+# own build system never compiles them standalone either. Excluded here for
+# the same reason utf8proc_data.c is: without this, they'd be compiled
+# twice (once as bogus standalone objects with unresolved types/macros,
+# once textually inside xmltok.c/xmlparse.c) and the standalone copies
+# don't even compile (they assume the including file's headers/typedefs).
+NETSURF_SRC    := $(filter-out third_party/libutf8proc/src/utf8proc_data.c \
+                     third_party/expat/lib/xmltok_impl.c \
+                     third_party/expat/lib/xmltok_ns.c \
+                     third_party/expat/lib/xcsinc.c, \
+                     $(filter-out third_party/netsurf/% third_party/netsurf-shim/% third_party/ns311/%, \
+                       $(sort $(shell find third_party -name '*.c'))))
+NETSURF_OBJ    := $(NETSURF_SRC:%=$(B)/%.o)
+
+# Each library's own src/ tree is only added to ITS OWN compile commands
+# (as the first -I, ahead of the shared include dirs). Several libraries
+# have identically-named internal headers at the same relative path (e.g.
+# both libcss/src/utils/parserutilserror.h and
+# libhubbub/src/utils/parserutilserror.h), so a single global -I list for
+# all src/ dirs would let one library's private header silently shadow
+# another's; per-library rules keep each #include "..." resolving within
+# its own library first.
+define NETSURF_LIB_RULE
+$(B)/third_party/$(1)/%.c.o: third_party/$(1)/%.c
+> @mkdir -p $$(@D)
+> @echo "  CC      $$< (netsurf-deps)"
+> @$$(CC) $(UCFLAGS) -Ithird_party/$(1)/src $(NETSURF_INC) $(NETSURF_DEFS) -w -c $$< -o $$@
+endef
+$(foreach l,$(NETSURF_LIBS),$(eval $(call NETSURF_LIB_RULE,$(l))))
+
+$(B)/libnetsurf-deps.a: $(NETSURF_OBJ)
+> @echo "  AR      $@"
+> @rm -f $@
+> @$(AR) rcs $@ $^
+# ============================================================
+# end NetSurf libraries
+# ============================================================
+
+# ============================================================
+# NetSurf core (WP-158)
+# Vendored NetSurf 3.9 core under third_party/netsurf/: content/ (minus the
+# curl fetcher and fs_backing_store.c -- no_backing_store.c is used
+# instead), content/handlers/{html,css,image(bmp/gif/ico/image/image_cache)},
+# desktop/ and utils/ (minus save_complete.c/save_pdf.c/font_haru.c -- regex
+# and libharu are not vendored), include/, and javascript/none. Built into
+# a single $(B)/libnetsurf-core.a. Nothing links it yet (no consumer added
+# in this package); `make` only needs to build it. Warnings are silenced
+# for this third-party code only (-w), same as the NetSurf libraries above.
+# third_party/netsurf-shim/ holds real forwarding headers (not probe
+# scratch shims): dom/bindings/hubbub/{parser,errors}.h forward to the
+# vendored libdom install location, and testament.h stands in for the
+# build-generated git-testament.pl output.
+# ============================================================
+# -I. lets the netsurf-shim forwarders' own quoted
+# #include "third_party/libdom/..." resolve from the project root.
+NETSURF_CORE_INC  := -I. -Ithird_party/netsurf -Ithird_party/netsurf/include \
+                     -Ithird_party/netsurf/content -Ithird_party/netsurf/content/handlers \
+                     -Ithird_party/netsurf-shim \
+                     $(NETSURF_INC)
+# NO_IPV6 skips urldb.c's IPv6-literal-host detection (struct in6_addr /
+# AF_INET6 are not in Monis's libc; the vendored source already guards this
+# code path behind #ifndef NO_IPV6). NETSURF_BUILTIN_LOG_FILTER/
+# VERBOSE_FILTER are normally supplied by netsurf's own buildsystem.
+# _GNU_SOURCE: utils/config.h auto-detects HAVE_STRNDUP/HAVE_SCANDIR/
+# HAVE_MMAP/etc from feature-test macros, unconditionally #undef'ing (and
+# then locally implementing) any of them that isn't detected -- a plain
+# command-line -DHAVE_STRNDUP gets clobbered by that #undef. Defining
+# _GNU_SOURCE takes the same "glibc-like" detection path Monis's libc
+# actually matches (Monis provides strndup and scandir), so utils/utils.c
+# does not compile its own copies that would conflict with libc.a's at
+# link time (duplicate symbol). Functions this still detects as available
+# that Monis's libc does NOT provide (e.g. strcasestr) surface as
+# link-time undefined symbols instead -- see CORE_UNDEF.txt.
+NETSURF_CORE_DEFS := $(NETSURF_DEFS) -DNO_IPV6 -D_GNU_SOURCE \
+                     -DNETSURF_BUILTIN_LOG_FILTER=\"\" \
+                     -DNETSURF_BUILTIN_VERBOSE_FILTER=\"\" \
+                     -DWITH_NS_SVG -DWITH_BMP -DWITH_GIF
+NETSURF_CORE_SRC  := $(sort $(shell find third_party/netsurf -name '*.c'))
+NETSURF_CORE_OBJ  := $(NETSURF_CORE_SRC:%=$(B)/%.o)
+
+# Flags stamp: make does not track command-line flag changes across runs, so
+# a NETSURF_CORE_DEFS edit (e.g. adding -DWITH_BMP) silently leaves stale
+# .o files in place. Every netsurf core/frontend object depends on this
+# stamp file, which is only rewritten (touching its mtime) when the flag
+# string actually changes, forcing exactly the objects that need it to
+# rebuild.
+$(B)/netsurf.flags: FORCE
+> @mkdir -p $(@D)
+> @echo '$(NETSURF_CORE_DEFS)' | cmp -s - $@ 2>/dev/null || echo '$(NETSURF_CORE_DEFS)' > $@
+
+.PHONY: FORCE
+FORCE:
+
+$(B)/third_party/netsurf/%.c.o: third_party/netsurf/%.c $(B)/netsurf.flags
+> @mkdir -p $(@D)
+> @echo "  CC      $< (netsurf-core)"
+> @$(CC) $(UCFLAGS) $(NETSURF_CORE_INC) $(NETSURF_CORE_DEFS) -w -c $< -o $@
+
+$(B)/libnetsurf-core.a: $(NETSURF_CORE_OBJ)
+> @echo "  AR      $@"
+> @rm -f $@
+> @$(AR) rcs $@ $^
+# utils/utf8.c's utf8_next(s, l, o) (byte-offset based) and Monis's own
+# utf8_next(s, n, cp) (monis/gfx.h, used throughout libgui/libc) share a
+# name by coincidence but have incompatible signatures -- a hard link
+# error once anything links both libnetsurf-core.a and libgui.a (our
+# frontend is the only thing that does, so far; nothing else links
+# libnetsurf-core.a). Renamed here, inside the archive only, right after
+# it is built, so no vendored source needs editing and no other program's
+# link is affected.
+> @objcopy --redefine-sym utf8_next=nscore_utf8_next $@
+# ============================================================
+# end NetSurf core
+# ============================================================
+
+# ============================================================
+# NetSurf frontend (WP-161)
+# The Monis GUI frontend for NetSurf: user/nsbrowser/*.c -> /bin/browser,
+# linked against libnetsurf-core.a, libnetsurf-deps.a, libgui.a and libc.a.
+# Not a PROGS entry (those are one .c file -> one binary); this frontend has
+# several source files that must be compiled and linked together.
+# ============================================================
+NSBROWSER_SRC := $(sort $(wildcard user/nsbrowser/*.c))
+NSBROWSER_OBJ := $(NSBROWSER_SRC:%=$(B)/%.o)
+# WP-182 stage 2: built against the NetSurf 3.11 archives/headers, not the
+# 3.9 ones. Recursively expanded (=, not :=): NS311_CORE_INC/NS311_CORE_DEFS
+# are only defined later, in the "NetSurf 3.11" section below.
+NSBROWSER_CFLAGS = $(UCFLAGS) $(NS311_CORE_INC) $(NS311_CORE_DEFS)
+
+$(B)/user/nsbrowser/%.c.o: user/nsbrowser/%.c $(B)/ns311/netsurf.flags
+> @mkdir -p $(@D)
+> @echo "  CC      $< (nsbrowser)"
+> @$(CC) $(NSBROWSER_CFLAGS) -c $< -o $@
+
+$(B)/bin/browser: $(NSBROWSER_OBJ) $(CRT0) $(B)/ns311/libnetsurf-core.a $(B)/ns311/libnetsurf-deps.a $(B)/libgui.a $(B)/libc.a user/linker.ld
+> @mkdir -p $(@D)
+> @echo "  LD      $@"
+> @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $(NSBROWSER_OBJ) \
+>     $(B)/ns311/libnetsurf-core.a $(B)/ns311/libnetsurf-deps.a $(B)/libgui.a $(B)/libc.a \
+>     $(B)/ns311/libnetsurf-core.a $(B)/ns311/libnetsurf-deps.a
+> @strip --strip-all $@
+
+# NetSurf 3.11's own resources (default.css, quirks.css, adblock.css,
+# welcome.html) plus our own custom pages (test.html, newtab.html, svgimg.html,
+# test-*.svg) that 3.11's resources/ doesn't ship, installed at
+# /usr/share/netsurf/. resources/en is the Messages file gzip-compressed in
+# the repo to save space; it is decompressed once here. Prefer 3.11's own
+# resources/%, falling back to our WP-161 third_party/netsurf/resources/% copy
+# for the files that only we ship (a plain prerequisite list, since both
+# candidate directories are checked in and neither is a build product).
+$(B)/rootfs-netsurf/usr/share/netsurf/Messages: third_party/ns311/netsurf/resources/en
+> @mkdir -p $(@D)
+> @gunzip -c $< > $@
+
+$(B)/rootfs-netsurf/usr/share/netsurf/%: third_party/ns311/netsurf/resources/%
+> @mkdir -p $(@D)
+> @cp $< $@
+
+$(B)/rootfs-netsurf/usr/share/netsurf/%: third_party/netsurf/resources/%
+> @mkdir -p $(@D)
+> @cp $< $@
+
+NETSURF_RES_FILES := default.css quirks.css adblock.css welcome.html test.html newtab.html \
+                     test-logo.svg test-wordmark.svg test-w3c.svg svgimg.html
+NETSURF_RES_OUT := $(B)/rootfs-netsurf/usr/share/netsurf/Messages \
+                   $(NETSURF_RES_FILES:%=$(B)/rootfs-netsurf/usr/share/netsurf/%)
+
+# DejaVu TTF files for user/libgui/ttf.c's scalable-text engine, installed
+# at /usr/share/fonts/ (font.c's face_path()/ TTF_FALLBACK_PATH expect them
+# there).
+$(B)/rootfs-netsurf/usr/share/fonts/%: third_party/fonts/dejavu/%
+> @mkdir -p $(@D)
+> @cp $< $@
+
+NETSURF_FONT_FILES := DejaVuSans.ttf DejaVuSans-Bold.ttf DejaVuSans-Oblique.ttf DejaVuSans-BoldOblique.ttf \
+                      DejaVuSerif.ttf DejaVuSerif-Bold.ttf DejaVuSerif-Italic.ttf DejaVuSerif-BoldItalic.ttf \
+                      DejaVuSansMono.ttf DejaVuSansMono-Bold.ttf
+NETSURF_FONT_OUT := $(NETSURF_FONT_FILES:%=$(B)/rootfs-netsurf/usr/share/fonts/%)
+# ============================================================
+# end NetSurf frontend
+# ============================================================
+
+# ============================================================
+# svgtest (WP-172 bisection tool): user/bin/svgtest.c linked like
+# /bin/browser against the NetSurf deps (libsvgtiny/libdom/expat via
+# libnetsurf-deps.a), so it exercises the exact same svgtiny_parse() path
+# as the browser's svg handler, but standalone and diagnosable. Explicit
+# rules here override the generic $(B)/bin/%% / $(B)/user/%%.c.o pattern
+# rules (which lack the NetSurf include/-D flags svgtiny.h etc need).
+# ============================================================
+$(B)/user/bin/svgtest.c.o: user/bin/svgtest.c $(B)/ns311/netsurf.flags
+> @mkdir -p $(@D)
+> @echo "  CC      $< (svgtest)"
+> @$(CC) $(UCFLAGS) $(NS311_CORE_INC) $(NS311_CORE_DEFS) -c $< -o $@
+
+$(B)/bin/svgtest: $(B)/user/bin/svgtest.c.o $(CRT0) $(B)/ns311/libnetsurf-core.a $(B)/ns311/libnetsurf-deps.a $(B)/libgui.a $(B)/libc.a user/linker.ld
+> @mkdir -p $(@D)
+> @echo "  LD      $@"
+> @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $(B)/user/bin/svgtest.c.o \
+>     $(B)/ns311/libnetsurf-core.a $(B)/ns311/libnetsurf-deps.a $(B)/libgui.a $(B)/libc.a \
+>     $(B)/ns311/libnetsurf-core.a $(B)/ns311/libnetsurf-deps.a
+> @strip --strip-all $@
+# ============================================================
+# end svgtest
+# ============================================================
+
+# ============================================================
+# NetSurf 3.11 (WP-181, stage 1) -- side-by-side upgrade vendoring.
+# Vendored under third_party/ns311/: the same library/core selection as the
+# 3.9 tree above (see third_party/ns311/netsurf/MONIS_CHANGES.md), built into
+# SEPARATE archives $(B)/ns311/libnetsurf-deps.a and
+# $(B)/ns311/libnetsurf-core.a. expat and netsurf-shim are reused unmodified
+# from their existing 3.9 locations (version-independent). Nothing in this
+# section links against the 3.9 archives or vice versa, and nothing here is
+# linked into /bin/browser yet -- stage 2 does that. This is intentionally
+# NOT part of `all` (compiling ~600 extra third-party translation units would
+# noticeably slow every normal build); use `make ns311` to build it.
+# ============================================================
+NS311_LIBS   := libwapcaplet libparserutils libutf8proc libnsutils libnspsl \
+                libhubbub libcss libnsgif libnsbmp libdom libsvgtiny
+NS311_INC    := $(foreach l,$(NS311_LIBS),-Ithird_party/ns311/$(l)/include) \
+                -Ithird_party/ns311/libdom/bindings/hubbub \
+                -Ithird_party/ns311/libutf8proc/include/libutf8proc \
+                -Ithird_party/ns311/expat -Ithird_party/ns311/expat/lib \
+                -I. -Ithird_party/netsurf-shim
+NS311_DEFS   := -DNDEBUG -DWITHOUT_ICONV_FILTER -D_ALIGNED="__attribute__((aligned))"
+
+# expat is duplicated read-only under third_party/ns311/expat/ (copied
+# verbatim from third_party/expat, itself version-independent) rather than
+# shared object-for-object with the 3.9 build, so this section never depends
+# on 3.9 build output. Same textual-#include exclusions as the 3.9 section's
+# NETSURF_SRC (utf8proc_data.c, expat's xmltok_impl.c/xmltok_ns.c/xcsinc.c).
+NS311_SRC    := $(filter-out third_party/ns311/libutf8proc/src/utf8proc_data.c \
+                   third_party/ns311/expat/lib/xmltok_impl.c \
+                   third_party/ns311/expat/lib/xmltok_ns.c \
+                   third_party/ns311/expat/lib/xcsinc.c \
+                   third_party/ns311/libhubbub/src/treebuilder/autogenerated-element-type.c, \
+                   $(sort $(shell find third_party/ns311 -name '*.c' -not -path 'third_party/ns311/netsurf/*')))
+NS311_OBJ    := $(NS311_SRC:%=$(B)/ns311/%.o)
+
+define NS311_LIB_RULE
+$(B)/ns311/third_party/ns311/$(1)/%.c.o: third_party/ns311/$(1)/%.c
+> @mkdir -p $$(@D)
+> @echo "  CC      $$< (ns311-deps)"
+> @$$(CC) $(UCFLAGS) -Ithird_party/ns311/$(1)/src $(NS311_INC) $(NS311_DEFS) -w -c $$< -o $$@
+endef
+$(foreach l,$(NS311_LIBS) expat,$(eval $(call NS311_LIB_RULE,$(l))))
+
+$(B)/ns311/libnetsurf-deps.a: $(NS311_OBJ)
+> @mkdir -p $(@D)
+> @echo "  AR      $@"
+> @rm -f $@
+> @$(AR) rcs $@ $^
+
+NS311_CORE_INC  := -I. -Ithird_party/ns311/netsurf -Ithird_party/ns311/netsurf/include \
+                    -Ithird_party/ns311/netsurf/content -Ithird_party/ns311/netsurf/content/handlers \
+                    -Ithird_party/netsurf-shim \
+                    $(NS311_INC)
+NS311_CORE_DEFS := $(NS311_DEFS) -DNO_IPV6 -D_GNU_SOURCE \
+                    -DNETSURF_BUILTIN_LOG_FILTER=\"\" \
+                    -DNETSURF_BUILTIN_VERBOSE_FILTER=\"\" \
+                    -DWITH_NS_SVG -DWITH_BMP -DWITH_GIF
+NS311_CORE_SRC  := $(sort $(shell find third_party/ns311/netsurf -name '*.c'))
+NS311_CORE_OBJ  := $(NS311_CORE_SRC:%=$(B)/ns311/%.o)
+
+# Same flags-stamp mechanism as the 3.9 core section (netsurf.flags), kept
+# as a separate stamp file so a 3.9-only or 3.11-only flag change doesn't
+# force the other tree's objects to rebuild.
+$(B)/ns311/netsurf.flags: FORCE
+> @mkdir -p $(@D)
+> @echo '$(NS311_CORE_DEFS)' | cmp -s - $@ 2>/dev/null || echo '$(NS311_CORE_DEFS)' > $@
+
+$(B)/ns311/third_party/ns311/netsurf/%.c.o: third_party/ns311/netsurf/%.c $(B)/ns311/netsurf.flags
+> @mkdir -p $(@D)
+> @echo "  CC      $< (ns311-core)"
+> @$(CC) $(UCFLAGS) $(NS311_CORE_INC) $(NS311_CORE_DEFS) -w -c $< -o $@
+
+$(B)/ns311/libnetsurf-core.a: $(NS311_CORE_OBJ)
+> @mkdir -p $(@D)
+> @echo "  AR      $@"
+> @rm -f $@
+> @$(AR) rcs $@ $^
+> @objcopy --redefine-sym utf8_next=nscore_utf8_next $@
+
+.PHONY: ns311
+ns311: $(B)/ns311/libnetsurf-deps.a $(B)/ns311/libnetsurf-core.a
+# ============================================================
+# end NetSurf 3.11
+# ============================================================
+
+.PHONY: all run run-cd run-headless test clean
+# WP-182 stage 2: `all` now builds the 3.11 archives (browser/svgtest link
+# against them, via $(B)/bin/browser's and $(B)/bin/svgtest's own
+# prerequisites, pulled in through $(ISO)/$(USB_IMG)); the 3.9 archives are
+# no longer part of the default build (still buildable directly, e.g.
+# `make build/libnetsurf-core.a`, or via their own rules above).
+all: $(ISO) $(USB_IMG) $(B)/ns311/libnetsurf-deps.a $(B)/ns311/libnetsurf-core.a
+
+$(B)/kernel/%.c.o: kernel/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $<"
+> @$(CC) $(KCFLAGS) -c $< -o $@
+
+$(B)/kernel/%.asm.o: kernel/%.asm
+> @mkdir -p $(@D)
+> @echo "  AS      $<"
+> @$(NASM) -f elf64 -g -F dwarf $< -o $@
+
+$(GEN)/fonts.c: scripts/gen_fonts.py
+> @mkdir -p $(@D)
+> @echo "  GEN     $@"
+> @python3 $< ui $@ > /dev/null
+
+$(GEN)/webfonts.c: scripts/gen_fonts.py
+> @mkdir -p $(@D)
+> @echo "  GEN     $@"
+> @python3 $< web $@ > /dev/null
+
+$(GEN)/icons.c: scripts/gen_icons.py
+> @mkdir -p $(@D)
+> @echo "  GEN     $@"
+> @python3 $< $@ $(GEN)/icons_preview.png > /dev/null
+
+$(B)/kshared/gen_%.o: $(GEN)/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $<"
+> @$(CC) $(KCFLAGS) -DMONIS_KERNEL -c $< -o $@
+
+$(B)/kshared/%.o: shared/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $<"
+> @$(CC) $(KCFLAGS) -DMONIS_KERNEL -c $< -o $@
+
+$(B)/ushared/gen_%.o: $(GEN)/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $< (user)"
+> @$(CC) $(UCFLAGS) -c $< -o $@
+
+$(B)/ushared/%.o: shared/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $< (user)"
+> @$(CC) $(UCFLAGS) -c $< -o $@
+
+# the WPA2 cryptography is shared with libc and also built into the kernel
+KCRYPTO_OBJ := $(B)/kcrypto/crypto_wpa.o $(B)/kcrypto/crypto_aesgcm.o $(B)/kcrypto/crypto_sha256.o
+$(B)/kcrypto/%.o: user/libc/%.c
+> @mkdir -p $(dir $@)
+> @echo "  CC      $< (kernel)"
+> @$(CC) $(KCFLAGS) -c $< -o $@
+
+$(B)/monis.elf: $(KERNEL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ) kernel/linker.ld
+> @echo "  LD      $@"
+> @$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ)
+
+$(B)/user/%.c.o: user/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $<"
+> @$(CC) $(UCFLAGS) -c $< -o $@
+
+$(B)/user/%.asm.o: user/%.asm
+> @mkdir -p $(@D)
+> @echo "  AS      $<"
+> @$(NASM) -f elf64 $< -o $@
+
+$(B)/libc.a: $(LIBC_OBJ)
+> @echo "  AR      $@"
+> @rm -f $@
+> @$(AR) rcs $@ $^
+
+$(B)/libgui.a: $(LIBGUI_OBJ)
+> @echo "  AR      $@"
+> @rm -f $@
+> @$(AR) rcs $@ $^
+
+$(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
+> @mkdir -p $(@D)
+> @echo "  LD      $@"
+> @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
+> @strip --strip-all $@
+
+$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT)
+> @echo "  INITRD  $@"
+> @rm -rf $(B)/rootfs
+> @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/netsurf $(B)/rootfs/usr/share/fonts
+> @cp -r rootfs/. $(B)/rootfs/
+> @cp $(PROG_BIN) $(B)/rootfs/bin/
+> @cp $(B)/bin/browser $(B)/rootfs/bin/
+> @cp -r $(B)/rootfs-netsurf/usr/share/netsurf/. $(B)/rootfs/usr/share/netsurf/
+> @cp -r $(B)/rootfs-netsurf/usr/share/fonts/. $(B)/rootfs/usr/share/fonts/
+> @if [ -f $(B)/bin/fileutils ]; then for a in $(FILEUTILS); do cp $(B)/bin/fileutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/fileutils; fi
+> @if [ -f $(B)/bin/sysutils ]; then for a in $(SYSUTILS); do cp $(B)/bin/sysutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/sysutils; fi
+> @chmod 755 $(B)/rootfs/bin/*
+> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0644 --exclude=./bin -cf $@ -C $(B)/rootfs .
+> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./bin
+
+$(ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
+> @echo "  ISO     $@"
+> @rm -rf $(B)/iso && mkdir -p $(B)/iso/boot/grub
+> @objcopy --strip-debug $(B)/monis.elf $(B)/iso/boot/monis.elf
+> @cp $(B)/initrd.tar $(B)/iso/boot/initrd.tar
+> @cp boot/grub.cfg $(B)/iso/boot/grub/grub.cfg
+> @grub-mkrescue -o $@ $(B)/iso > $(B)/grub-mkrescue.log 2>&1 || (cat $(B)/grub-mkrescue.log; exit 1)
+> @echo "  ==> $@ ($$(du -h $@ | cut -f1))"
+
+$(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
+> @echo "  ISO     $@"
+> @rm -rf $(B)/iso-test && mkdir -p $(B)/iso-test/boot/grub
+> @objcopy --strip-debug $(B)/monis.elf $(B)/iso-test/boot/monis.elf
+> @cp $(B)/initrd.tar $(B)/iso-test/boot/initrd.tar
+> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
+> @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
+
+$(USB_IMG): $(ISO) scripts/mkusbimg.py
+> @echo "  USBIMG  $@"
+> @python3 scripts/mkusbimg.py $(ISO) $@
+
+# The emulated USB stick keeps its saved files until the image is rebuilt.
+$(RUN_IMG): $(USB_IMG)
+> @cp $(USB_IMG) $(RUN_IMG)
+
+run: $(RUN_IMG)
+> $(QEMU) $(QEMU_COMMON) $(QEMU_USB) -serial stdio
+
+run-cd: $(ISO)
+> $(QEMU) $(QEMU_COMMON) -cdrom $(ISO) -serial stdio
+
+run-headless: $(RUN_IMG)
+> $(QEMU) $(QEMU_COMMON) $(QEMU_USB) -display none -serial stdio
+
+test: $(TEST_ISO)
+> @echo "  TEST    self-test boot in QEMU (headless, up to 180s)"
+> @rm -f $(B)/test.log
+> @timeout 180 $(QEMU) $(QEMU_COMMON) -cdrom $(TEST_ISO) -display none -serial file:$(B)/test.log || true
+> @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test.log | tail -n 60
+> @grep -q "SELFTEST: ALL PASSED" $(B)/test.log && echo "  ==> PASS" || (echo "  ==> FAIL"; exit 1)
+
+clean:
+> rm -rf $(B)
+
+-include $(KERNEL_OBJ:.o=.d) $(LIBC_OBJ:.o=.d) $(PROGS:%=$(B)/user/bin/%.c.d) $(KSHARED_OBJ:.o=.d) $(LIBGUI_OBJ:.o=.d) $(NETSURF_OBJ:.o=.d) $(NETSURF_CORE_OBJ:.o=.d) $(NSBROWSER_OBJ:.o=.d) $(NS311_OBJ:.o=.d) $(NS311_CORE_OBJ:.o=.d)

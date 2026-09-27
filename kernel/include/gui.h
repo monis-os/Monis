@@ -1,0 +1,34 @@
+#pragma once
+#include "types.h"
+#include <monis/gfx.h>
+
+struct tty;
+
+enum { APP_TERMINAL, APP_BROWSER, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, APP_SNAKE, APP_INFO, APP_COUNT };
+enum { MENU_KEY_UP = 1, MENU_KEY_DOWN, MENU_KEY_ENTER, MENU_KEY_ESC, MENU_KEY_LEFT, MENU_KEY_RIGHT };
+
+/* gui.c: the desktop (compositor, window manager, taskbar, start menu) */
+void gui_init(void);
+bool gui_active(void);
+void gui_tick(void);
+void gui_mouse(int dx, int dy, uint8_t buttons);
+void gui_wheel(int dz);              /* dz > 0: wheel turned towards the user */
+struct tty *gui_focus_tty(void);
+void gui_cycle_focus(void);
+void gui_close_focused(void);
+void gui_toggle_menu(void);
+bool gui_menu_open(void);
+void gui_menu_key(int key);
+void gui_menu_char(char c);
+int gui_launch(int app);
+void gui_owner_exited(void *win);
+
+/* windows of GUI programs (see win_* system calls) */
+#include <monis/abi.h>
+int gui_app_create(const struct win_desc *d);
+int gui_app_present(int id, const struct win_blit *b);
+int gui_app_event(int id, struct win_event *ev, int timeout_ms);
+int gui_app_ctl(int id, int op, uint64_t arg);
+void gui_app_key(int key, uint32_t mods);
+void gui_app_seq(const char *seq, uint32_t mods);
+void gui_process_exit(int pid);

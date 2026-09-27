@@ -1,0 +1,265 @@
+/* kmain: bring the machine up, start init and the desktop, then become the idle task. */
+#include "types.h"
+#include "arch.h"
+#include "lib.h"
+#include "mm.h"
+#include "sched.h"
+#include "fs.h"
+#include "drivers.h"
+#include "multiboot2.h"
+#include "acpi.h"
+#include "gfx.h"
+#include "gui.h"
+#include "tty.h"
+#include "usb.h"
+#include "persist.h"
+#include "net.h"
+
+struct bootinfo bootinfo;
+
+static void parse_multiboot(uint64_t mbi_phys)
+{
+    uint8_t *mbi = P2V(mbi_phys);
+    uint32_t total = *(uint32_t *)mbi;
+    bootinfo.mbi_start = mbi_phys;
+    bootinfo.mbi_end = mbi_phys + total;
+
+    for (uint8_t *p = mbi + 8; p + sizeof(struct mb2_tag) <= mbi + total;) {
+        struct mb2_tag *tag = (struct mb2_tag *)p;
+        if (tag->type == MB2_TAG_END || tag->size < 8)
+            break;
+        switch (tag->type) {
+        case MB2_TAG_CMDLINE:
+            strlcpy(bootinfo.cmdline, ((struct mb2_tag_string *)tag)->str, sizeof bootinfo.cmdline);
+            break;
+        case MB2_TAG_BOOTLOADER:
+            strlcpy(bootinfo.loader, ((struct mb2_tag_string *)tag)->str, sizeof bootinfo.loader);
+            break;
+        case MB2_TAG_MODULE:
+            if (bootinfo.mod_count < BOOT_MAX_MODS) {
+                struct mb2_tag_module *m = (struct mb2_tag_module *)tag;
+                struct boot_module *bm = &bootinfo.mods[bootinfo.mod_count++];
+                bm->start = m->mod_start;
+                bm->end = m->mod_end;
+                strlcpy(bm->cmdline, m->cmdline, sizeof bm->cmdline);
+            }
+            break;
+        case MB2_TAG_MEMINFO: {
+            struct mb2_tag_meminfo *m = (struct mb2_tag_meminfo *)tag;
+            bootinfo.mem_lower_kb = m->mem_lower;
+            bootinfo.mem_upper_kb = m->mem_upper;
+            break;
+        }
+        case MB2_TAG_MMAP: {
+            struct mb2_tag_mmap *m = (struct mb2_tag_mmap *)tag;
+            if (m->entry_size < sizeof(struct mb2_mmap_entry))
+                break;
+            for (uint8_t *e = m->entries; e + m->entry_size <= p + tag->size &&
+                 bootinfo.mmap_count < BOOT_MAX_MMAP; e += m->entry_size)
+                memcpy(&bootinfo.mmap[bootinfo.mmap_count++], e, sizeof(struct mb2_mmap_entry));
+            break;
+        }
+        case MB2_TAG_FRAMEBUFFER: {
+            struct mb2_tag_framebuffer *f = (struct mb2_tag_framebuffer *)tag;
+            struct boot_fb *fb = &bootinfo.fb;
+            fb->present = true;
+            fb->addr = f->addr;
+            fb->pitch = f->pitch;
+            fb->width = f->width;
+            fb->height = f->height;
+            fb->bpp = f->bpp;
+            fb->type = f->fb_type;
+            if (f->fb_type == MB2_FB_RGB && tag->size >= 38) {
+                fb->red_pos = f->red_pos;
+                fb->red_size = f->red_size;
+                fb->green_pos = f->green_pos;
+                fb->green_size = f->green_size;
+                fb->blue_pos = f->blue_pos;
+                fb->blue_size = f->blue_size;
+            }
+            break;
+        }
+        case MB2_TAG_ACPI_NEW:
+        case MB2_TAG_ACPI_OLD:
+            if (tag->type == MB2_TAG_ACPI_NEW || !bootinfo.has_rsdp) {
+                size_t n = MIN(tag->size - 8, sizeof bootinfo.rsdp);
+                memset(bootinfo.rsdp, 0, sizeof bootinfo.rsdp);
+                memcpy(bootinfo.rsdp, ((struct mb2_tag_acpi *)tag)->rsdp, n);
+                bootinfo.has_rsdp = true;
+            }
+            break;
+        }
+        p += ALIGN_UP(tag->size, 8);
+    }
+}
+
+static const char *cmdline_find(const char *key, size_t klen)
+{
+    const char *s = bootinfo.cmdline;
+    while (*s) {
+        while (*s == ' ')
+            s++;
+        const char *tok = s;
+        while (*s && *s != ' ')
+            s++;
+        if ((size_t)(s - tok) >= klen && !strncmp(tok, key, klen) &&
+            (tok[klen] == ' ' || tok[klen] == 0 || tok[klen] == '='))
+            return tok;
+    }
+    return NULL;
+}
+
+bool cmdline_has(const char *word)
+{
+    return cmdline_find(word, strlen(word)) != NULL;
+}
+
+bool cmdline_get(const char *key, char *out, size_t n)
+{
+    size_t klen = strlen(key);
+    const char *tok = cmdline_find(key, klen);
+    if (!tok || tok[klen] != '=')
+        return false;
+    const char *v = tok + klen + 1;
+    size_t len = 0;
+    while (v[len] && v[len] != ' ')
+        len++;
+    if (n) {
+        size_t c = MIN(len, n - 1);
+        memcpy(out, v, c);
+        out[c] = 0;
+    }
+    return true;
+}
+
+static void print_logo(void)
+{
+    kputs("\x1b[1;36m"
+          "   __  __             _\n"
+          "  |  \\/  | ___  _ __ (_)___\n"
+          "  | |\\/| |/ _ \\| '_ \\| / __|\n"
+          "  | |  | | (_) | | | | \\__ \\\n"
+          "  |_|  |_|\\___/|_| |_|_|___/\x1b[0m\n");
+    kprintf("  \x1b[1;37mMonis %s\x1b[0m - a small Unix-like operating system for x86_64\n\n",
+            MONIS_VERSION);
+}
+
+static void make_proc_files(void)
+{
+    char buf[512];
+    vfs_mkdir_p("/proc");
+    vfs_write_file("/proc/cmdline", buf, (size_t)ksnprintf(buf, sizeof buf, "%s\n", bootinfo.cmdline));
+    vfs_write_file("/proc/version", buf, (size_t)ksnprintf(buf, sizeof buf,
+                   "Monis %s (gcc, built " __DATE__ " " __TIME__ ")\n", MONIS_VERSION));
+    vfs_write_file("/proc/cpuinfo", buf, (size_t)ksnprintf(buf, sizeof buf,
+                   "vendor     : %s\nmodel name : %s\nfamily     : %u\nmodel      : %u\n"
+                   "stepping   : %u\nnx         : %s\ntsc MHz    : %u\n",
+                   cpu.vendor, cpu.brand, cpu.family, cpu.model, cpu.stepping,
+                   cpu.nx ? "yes" : "no", cpu.tsc_mhz));
+    vfs_mkdir_p("/tmp");
+    vfs_mkdir_p("/home");
+}
+
+static void wait_ms(uint64_t ms)
+{
+    uint64_t t0 = timer_ticks();
+    sti();
+    while (timer_ticks() - t0 < ms)
+        hlt();
+    cli();
+}
+
+void kmain(uint32_t magic, uint64_t mbi_phys)
+{
+    serial_init();
+    if (magic == MB2_BOOTLOADER_MAGIC)
+        parse_multiboot(mbi_phys);
+    console_init();
+    print_logo();
+    if (magic != MB2_BOOTLOADER_MAGIC)
+        panic("Monis must be started by a Multiboot2 boot loader (magic %#x)", magic);
+    boot_ok("Booted by %s%s%s", bootinfo.loader[0] ? bootinfo.loader : "an unknown loader",
+            bootinfo.cmdline[0] ? ", options: " : "", bootinfo.cmdline);
+    if (fb_present())
+        boot_ok("Display: %dx%d, %d-bit framebuffer", fb_width(), fb_height(), fb_bpp());
+    else
+        boot_ok("Display: VGA text mode, 80x25");
+
+    gdt_init();
+    idt_init();
+    boot_ok("GDT, TSS and IDT loaded");
+
+    cpu_init();
+    boot_ok("CPU: %s, NX %s, SSE enabled", cpu.brand, cpu.nx ? "on" : "off");
+
+    pmm_init();
+    boot_ok("Memory: %lu MiB usable, %lu MiB free",
+            (unsigned long)((pmm_total_pages() * PAGE_SIZE) >> 20),
+            (unsigned long)((pmm_free_pages() * PAGE_SIZE) >> 20));
+
+    vmm_init();
+    boot_ok("Paging: higher-half kernel, %lu MiB direct map",
+            (unsigned long)(vmm_hhdm_size() >> 20));
+    fb_init();
+
+    pic_init();
+    pit_init(1000);
+    boot_ok("Interrupts: 8259 PIC remapped, PIT at 1000 Hz");
+
+    rtc_init();
+    struct rtc_time tm;
+    rtc_to_time(rtc_now(), &tm);
+    boot_ok("Clock: %04u-%02u-%02u %02u:%02u:%02u", tm.year, tm.month, tm.day,
+            tm.hour, tm.minute, tm.second);
+
+    char km[8] = "us";
+    cmdline_get("keymap", km, sizeof km);
+    int keymap = !strcmp(km, "tr") ? KEYMAP_TR : KEYMAP_US;
+    keyboard_init(keymap);
+    boot_ok("Keyboard: PS/2, %s layout", keymap == KEYMAP_TR ? "Turkish Q" : "US");
+
+    acpi_init(bootinfo.has_rsdp ? bootinfo.rsdp : NULL);
+
+    vfs_init();
+    dev_init();
+    if (bootinfo.mod_count) {
+        uint32_t nf, nd;
+        initrd_load(P2V(bootinfo.mods[0].start), bootinfo.mods[0].end - bootinfo.mods[0].start, &nf, &nd);
+        boot_ok("Root file system: %u files, %u directories unpacked from the initrd", nf, nd);
+    } else {
+        boot_fail("No initrd was loaded: the system has no programs");
+    }
+    make_proc_files();
+
+    sched_init();
+    tty_init();
+    sti();
+    cpu_calibrate_tsc();
+    cli();
+    boot_ok("Scheduler: preemptive, %d ms time slices, TSC at %u MHz", TIME_SLICE_MS, cpu.tsc_mhz);
+
+    ehci_init_all();
+    persist_init();
+    net_init();
+
+    char *init_argv[] = { "/bin/init", NULL };
+    int pid = proc_spawn("/bin/init", init_argv, 1, tty_console(), 0);
+    if (pid < 0)
+        panic("Cannot start /bin/init (error %d)", pid);
+    boot_ok("Started /bin/init (pid %d)", pid);
+
+    if (fb_backbuffer() && !cmdline_has("text")) {
+        mouse_init();
+        boot_ok("Starting the desktop...");
+        wait_ms(1200);
+        gui_init();
+        {
+            char *argv[3] = { "/bin/settings", "--apply", NULL };   /* saved wallpaper + keyboard */
+            proc_spawn("/bin/settings", argv, 2, tty_console(), 1);
+        }
+        gui_launch(APP_TERMINAL);
+    } else {
+        kputs("\n");
+    }
+    idle_loop();
+}

@@ -1,0 +1,13 @@
+Welcome to the Monis text editor!
+
+Move around with the arrow keys, Home/End and PgUp/PgDn.
+Type to insert text, Backspace and Delete remove it.
+
+  Ctrl+S  save          Ctrl+Q  quit
+  Ctrl+K  cut a line    Ctrl+U  paste it
+  Ctrl+F  find          Ctrl+G  go to a line
+
+Ideas for things to write down:
+  - what to build next in Monis
+  - a shopping list
+  - a poem about page tables

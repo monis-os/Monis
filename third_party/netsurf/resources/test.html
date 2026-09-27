@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>NetSurf test page</title>
+<style>
+body { font-family: sans-serif; margin: 16px; }
+.box {
+  border: 3px solid #3355aa;
+  background: #dde6ff;
+  padding: 10px;
+  margin: 12px 0;
+}
+.floater {
+  float: left;
+  width: 120px;
+  height: 60px;
+  background: #ffcc66;
+  border: 1px solid #886600;
+  margin-right: 12px;
+}
+table { border-collapse: collapse; margin: 12px 0; }
+table, th, td { border: 1px solid #333; }
+th, td { padding: 4px 8px; }
+pre { background: #eee; padding: 8px; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<h1>Heading one</h1>
+<h2>Heading two</h2>
+<h3>Heading three</h3>
+
+<p>This is a plain paragraph with <b>bold text</b>, <i>italic text</i>,
+and <b><i>bold italic</i></b> mixed in. It also has a
+<a href="welcome.html">link back to the welcome page</a> to test navigation.</p>
+
+<div class="box">
+  <span class="floater">Floated box</span>
+  A styled div with a border and background colour, containing a floated
+  element to its left and this paragraph of text wrapping around it to
+  check that CSS float layout works.
+</div>
+
+<h3>An ordered list</h3>
+<ol>
+  <li>First item</li>
+  <li>Second item</li>
+  <li>Third item with <b>bold</b> inside</li>
+</ol>
+
+<h3>A table</h3>
+<table>
+<tr><th>Name</th><th>Value</th></tr>
+<tr><td>Alpha</td><td>1</td></tr>
+<tr><td>Beta</td><td>2</td></tr>
+<tr><td>Gamma</td><td>3</td></tr>
+</table>
+
+<h3>Preformatted text</h3>
+<pre>
+    function add(a, b) {
+        return a + b;
+    }
+</pre>
+
+</body>
+</html>

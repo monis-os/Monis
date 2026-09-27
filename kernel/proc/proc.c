@@ -1,0 +1,411 @@
+/* Processes: creation, fork, exec (ELF loader), exit, wait, kill, sbrk. */
+#include "sched.h"
+#include "mm.h"
+#include "fs.h"
+#include "lib.h"
+#include "elf.h"
+#include "drivers.h"
+#include "tty.h"
+
+void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image) */
+
+#define MAX_ARGS 32
+
+static int next_pid = 1;
+
+struct image {
+    uint64_t pml4, entry, sp, brk;
+};
+
+static const char *base_name(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+static struct task *task_alloc(const char *name)
+{
+    struct task *t = kzalloc(sizeof *t);
+    if (!t)
+        return NULL;
+    t->kstack = kmalloc(KSTACK_SIZE);
+    if (!t->kstack) {
+        kfree(t);
+        return NULL;
+    }
+    t->pid = next_pid++;
+    t->pgid = t->pid;
+    strlcpy(t->name, name, sizeof t->name);
+    memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
+    t->start_tick = timer_ticks();
+
+    /* A fresh kernel stack: trap frame on top, below it a context_switch frame
+     * whose return address is isr_return, so the first switch "returns" to user mode. */
+    t->tf = (struct regs *)(t->kstack + KSTACK_SIZE - sizeof(struct regs));
+    memset(t->tf, 0, sizeof *t->tf);
+    uint64_t *sp = (uint64_t *)t->tf;
+    *--sp = (uint64_t)isr_return;
+    for (int i = 0; i < 6; i++)
+        *--sp = 0;
+    t->ksp = (uint64_t)sp;
+    t->state = TASK_SLEEPING;
+    return t;
+}
+
+static void task_free(struct task *t)
+{
+    kfree(t->kstack);
+    kfree(t);
+}
+
+static void task_link(struct task *t)
+{
+    struct task **pp = &task_list;
+    while (*pp)
+        pp = &(*pp)->next;
+    t->next = NULL;
+    *pp = t;
+}
+
+static void task_unlink(struct task *t)
+{
+    for (struct task **pp = &task_list; *pp; pp = &(*pp)->next) {
+        if (*pp == t) {
+            *pp = t->next;
+            return;
+        }
+    }
+}
+
+/* Build a new address space containing the ELF program at `path` with argv on its stack. */
+static int load_image(const char *path, char *const argv[], int argc, struct image *img)
+{
+    int err = 0;
+    struct inode *ino = vfs_lookup(path, &err);
+    if (!ino)
+        return err;
+    if (S_ISDIR(ino->mode))
+        return -EISDIR;
+    if (!S_ISREG(ino->mode))
+        return -EACCES;
+
+    const uint8_t *data = ino->data;
+    uint64_t size = ino->size;
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)data;
+    if (size < sizeof *eh || memcmp(eh->e_ident, "\x7f" "ELF", 4) != 0 ||
+        eh->e_ident[4] != ELFCLASS64 || eh->e_ident[5] != ELFDATA2LSB ||
+        eh->e_type != ET_EXEC || eh->e_machine != EM_X86_64 ||
+        eh->e_phentsize != sizeof(Elf64_Phdr) || eh->e_phnum == 0 || eh->e_phnum > 32 ||
+        eh->e_phoff > size || (uint64_t)eh->e_phnum * sizeof(Elf64_Phdr) > size - eh->e_phoff)
+        return -ENOEXEC;
+
+    uint64_t pml4 = vmm_new_space();
+    if (!pml4)
+        return -ENOMEM;
+    uint64_t saved_cr3 = vmm_current();
+    write_cr3(pml4);                     /* copy straight into the new space */
+
+    const uint64_t limit = USER_STACK_TOP - USER_STACK_SIZE;
+    uint64_t nx = vmm_nx(), top = 0;
+    const Elf64_Phdr *phdrs = (const Elf64_Phdr *)(data + eh->e_phoff);
+    for (int i = 0; i < eh->e_phnum; i++) {
+        const Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+            continue;
+        if (ph->p_vaddr < 0x1000 || ph->p_vaddr >= limit || ph->p_memsz > limit - ph->p_vaddr ||
+            ph->p_filesz > ph->p_memsz || ph->p_offset > size || ph->p_filesz > size - ph->p_offset) {
+            err = -ENOEXEC;
+            goto fail;
+        }
+        uint64_t flags = PTE_U | PTE_W | ((ph->p_flags & PF_X) ? 0 : nx);
+        for (uint64_t va = ALIGN_DOWN(ph->p_vaddr, PAGE_SIZE); va < ph->p_vaddr + ph->p_memsz; va += PAGE_SIZE) {
+            uint64_t e = vmm_query(pml4, va);
+            if (e) {
+                if (!(flags & PTE_NX) && (e & PTE_NX))
+                    vmm_map(pml4, va, e & PTE_ADDR, PTE_U | PTE_W);   /* shared page needs exec */
+                continue;
+            }
+            uint64_t pa = pmm_alloc_zero();
+            if (!pa || vmm_map(pml4, va, pa, flags) < 0) {
+                if (pa)
+                    pmm_free(pa);
+                err = -ENOMEM;
+                goto fail;
+            }
+        }
+        memcpy((void *)ph->p_vaddr, data + ph->p_offset, ph->p_filesz);
+        memset((void *)(ph->p_vaddr + ph->p_filesz), 0, ph->p_memsz - ph->p_filesz);
+        top = MAX(top, ph->p_vaddr + ph->p_memsz);
+    }
+    if (!top || eh->e_entry < 0x1000 || eh->e_entry >= top) {
+        err = -ENOEXEC;
+        goto fail;
+    }
+
+    for (uint64_t va = limit; va < USER_STACK_TOP; va += PAGE_SIZE) {
+        uint64_t pa = pmm_alloc_zero();
+        if (!pa || vmm_map(pml4, va, pa, PTE_U | PTE_W | nx) < 0) {
+            if (pa)
+                pmm_free(pa);
+            err = -ENOMEM;
+            goto fail;
+        }
+    }
+
+    /* Stack at entry: argc, argv[0..argc-1], NULL, envp NULL; rsp 16-byte aligned. */
+    uint64_t sp = USER_STACK_TOP;
+    uint64_t uargv[MAX_ARGS + 1];
+    for (int i = argc - 1; i >= 0; i--) {
+        size_t len = strlen(argv[i]) + 1;
+        sp -= len;
+        memcpy((void *)sp, argv[i], len);
+        uargv[i] = sp;
+    }
+    uargv[argc] = 0;
+    sp = ALIGN_DOWN(sp, 16);
+    if ((argc + 3) & 1)
+        sp -= 8;
+    sp -= 8;
+    *(uint64_t *)sp = 0;
+    sp -= (uint64_t)(argc + 1) * 8;
+    memcpy((void *)sp, uargv, (size_t)(argc + 1) * 8);
+    sp -= 8;
+    *(uint64_t *)sp = (uint64_t)argc;
+
+    write_cr3(saved_cr3);
+    img->pml4 = pml4;
+    img->entry = eh->e_entry;
+    img->sp = sp;
+    img->brk = ALIGN_UP(top, PAGE_SIZE);
+    return 0;
+
+fail:
+    write_cr3(saved_cr3);
+    vmm_free_space(pml4);
+    return err;
+}
+
+static void set_user_entry(struct regs *tf, const struct image *img)
+{
+    memset(tf, 0, sizeof *tf);
+    tf->rip = img->entry;
+    tf->rsp = img->sp;
+    tf->cs = USER_CS;
+    tf->ss = USER_DS;
+    tf->rflags = 0x202;                  /* IF set */
+}
+
+/* Start a brand-new process on a terminal (init and the programs of GUI windows). */
+int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, int ppid)
+{
+    struct task *t = task_alloc(base_name(path));
+    if (!t)
+        return -ENOMEM;
+    struct image img;
+    int err = load_image(path, argv, argc, &img);
+    if (err) {
+        task_free(t);
+        return err;
+    }
+    t->pml4 = img.pml4;
+    t->brk_start = t->brk = img.brk;
+    t->ppid = ppid;
+    t->tty = tty;
+    t->cwd = vfs_root();
+    struct file *con = vfs_open("/dev/tty", O_RDWR, &err);
+    if (con) {
+        t->fds[0] = con;
+        t->fds[1] = file_dup(con);
+        t->fds[2] = file_dup(con);
+    }
+    set_user_entry(t->tf, &img);
+    t->state = TASK_READY;
+    task_link(t);
+    return t->pid;
+}
+
+int proc_fork(void)
+{
+    struct task *p = current;
+    struct task *c = task_alloc(p->name);
+    if (!c)
+        return -ENOMEM;
+    c->pml4 = vmm_clone_space(p->pml4);
+    if (!c->pml4) {
+        task_free(c);
+        return -ENOMEM;
+    }
+    c->ppid = p->pid;
+    c->pgid = p->pgid;
+    c->brk_start = p->brk_start;
+    c->brk = p->brk;
+    c->cwd = p->cwd;
+    c->tty = p->tty;
+    for (int i = 0; i < MAX_FDS; i++)
+        if (p->fds[i])
+            c->fds[i] = file_dup(p->fds[i]);
+    fpu_save(c->fpu);                    /* the parent's live FPU state */
+    *c->tf = *p->tf;
+    c->tf->rax = 0;                      /* fork() returns 0 in the child */
+    c->state = TASK_READY;
+    task_link(c);
+    return c->pid;
+}
+
+int proc_exec(const char *path, char *const argv[], int argc)
+{
+    struct image img;
+    int err = load_image(path, argv, argc, &img);
+    if (err)
+        return err;
+    uint64_t old = current->pml4;
+    current->pml4 = img.pml4;
+    write_cr3(img.pml4);
+    vmm_free_space(old);
+    current->brk_start = current->brk = img.brk;
+    strlcpy(current->name, base_name(path), sizeof current->name);
+    set_user_entry(current->tf, &img);
+    memcpy(current->fpu, fpu_default_state, sizeof current->fpu);
+    fpu_restore(current->fpu);
+    return 0;
+}
+
+void task_exit(int code)
+{
+    struct task *t = current;
+    if (t->pid == 1)
+        panic("init exited (status %d)", code);
+    tty_task_exit(t);
+    gui_process_exit(t->pid);
+
+    for (int i = 0; i < MAX_FDS; i++) {
+        if (t->fds[i]) {
+            file_close(t->fds[i]);
+            t->fds[i] = NULL;
+        }
+    }
+    t->cwd = NULL;
+    if (t->pml4) {
+        write_cr3(kernel_pml4);
+        vmm_free_space(t->pml4);
+        t->pml4 = 0;
+    }
+
+    struct task *init = task_find(1);
+    for (struct task *c = task_list; c; c = c->next) {
+        if (c->ppid == t->pid && c != t) {
+            c->ppid = 1;
+            if (c->state == TASK_ZOMBIE && init)
+                wakeup(init);
+        }
+    }
+
+    t->exit_code = code & 0xFF;
+    t->state = TASK_ZOMBIE;
+    struct task *parent = task_find(t->ppid);
+    if (parent)
+        wakeup(parent);
+    schedule();
+    panic("zombie task %d was scheduled", t->pid);
+}
+
+int proc_waitpid(int pid, int *ustatus, int options)
+{
+    for (;;) {
+        bool have_child = false;
+        for (struct task *t = task_list; t; t = t->next) {
+            if (t->ppid != current->pid || t == current || t->pid == 0)
+                continue;
+            if (pid > 0 && t->pid != pid)
+                continue;
+            have_child = true;
+            if (t->state == TASK_ZOMBIE) {
+                int cpid = t->pid, code = t->exit_code;
+                task_unlink(t);
+                task_free(t);
+                if (ustatus)
+                    *ustatus = code << 8;
+                return cpid;
+            }
+        }
+        if (!have_child)
+            return -ECHILD;
+        if (options & WNOHANG)
+            return 0;
+        if (current->killed)
+            return -EINTR;
+        sleep_on(current);
+    }
+}
+
+int proc_kill(int pid, int code)
+{
+    struct task *t = task_find(pid);
+    if (!t || t->pid == 0 || t->state == TASK_ZOMBIE)
+        return -ESRCH;
+    if (t->pid == 1)
+        return -EPERM;
+    t->killed = true;
+    t->kill_code = code;
+    if (t->state == TASK_SLEEPING)
+        t->state = TASK_READY;
+    sched_request();
+    return 0;
+}
+
+int proc_kill_group(int pgid, int code)
+{
+    int n = 0;
+    for (struct task *t = task_list; t; t = t->next) {
+        if (t->pgid == pgid && t->pid > 1 && t->state != TASK_ZOMBIE) {
+            proc_kill(t->pid, code);
+            n++;
+        }
+    }
+    return n ? 0 : -ESRCH;
+}
+
+int64_t proc_sbrk(int64_t incr)
+{
+    uint64_t old = current->brk;
+    uint64_t newbrk = old + (uint64_t)incr;
+    if (incr > 0) {
+        if (newbrk < old || newbrk > USER_STACK_TOP - USER_STACK_SIZE - (16ULL << 20))
+            return -ENOMEM;
+        uint64_t va;
+        for (va = ALIGN_UP(old, PAGE_SIZE); va < ALIGN_UP(newbrk, PAGE_SIZE); va += PAGE_SIZE) {
+            uint64_t pa = pmm_alloc_zero();
+            if (!pa || vmm_map(current->pml4, va, pa, PTE_U | PTE_W | vmm_nx()) < 0) {
+                if (pa)
+                    pmm_free(pa);
+                for (uint64_t u = ALIGN_UP(old, PAGE_SIZE); u < va; u += PAGE_SIZE) {
+                    uint64_t f = vmm_unmap(current->pml4, u);
+                    if (f)
+                        pmm_free(f);
+                }
+                return -ENOMEM;
+            }
+        }
+    } else if (incr < 0) {
+        if (newbrk < current->brk_start || newbrk > old)
+            return -EINVAL;
+        for (uint64_t va = ALIGN_UP(newbrk, PAGE_SIZE); va < ALIGN_UP(old, PAGE_SIZE); va += PAGE_SIZE) {
+            uint64_t f = vmm_unmap(current->pml4, va);
+            if (f)
+                pmm_free(f);
+        }
+    }
+    current->brk = newbrk;
+    return (int64_t)old;
+}
+
+int fd_alloc(struct task *t, struct file *f)
+{
+    for (int i = 0; i < MAX_FDS; i++) {
+        if (!t->fds[i]) {
+            t->fds[i] = f;
+            return i;
+        }
+    }
+    return -EMFILE;
+}

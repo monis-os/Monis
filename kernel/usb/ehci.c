@@ -1,0 +1,404 @@
+/* EHCI (USB 2.0) host controller driver. Polling only, asynchronous schedule
+ * only: enough for control and bulk transfers to high-speed devices such as
+ * USB sticks and the rate-matching hubs inside Intel chipsets. */
+#include "usb.h"
+#include "pci.h"
+#include "hw.h"
+#include "mm.h"
+#include "lib.h"
+#include "arch.h"
+
+#define MAX_HC      4
+#define NQH         42          /* 96-byte queue heads in one page */
+
+/* operational registers, as 32-bit indices */
+#define R_USBCMD      0
+#define R_USBSTS      1
+#define R_USBINTR     2
+#define R_CTRLDSSEG   4
+#define R_PERIODIC    5
+#define R_ASYNC       6
+#define R_CONFIGFLAG  16
+#define R_PORTSC      17
+
+#define CMD_RUN       (1u << 0)
+#define CMD_HCRESET   (1u << 1)
+#define CMD_ASE       (1u << 5)
+#define STS_HALTED    (1u << 12)
+
+#define PORT_CCS      (1u << 0)
+#define PORT_CSC      (1u << 1)
+#define PORT_PE       (1u << 2)
+#define PORT_PEC      (1u << 3)
+#define PORT_OCC      (1u << 5)
+#define PORT_RESET    (1u << 8)
+#define PORT_LS_MASK  (3u << 10)
+#define PORT_LS_K     (1u << 10)
+#define PORT_POWER    (1u << 12)
+#define PORT_OWNER    (1u << 13)
+#define PORT_RWC      (PORT_CSC | PORT_PEC | PORT_OCC)
+
+#define PTR_T         1u
+#define PTR_QH        (1u << 1)
+
+#define TOK_ACTIVE    (1u << 7)
+#define TOK_HALTED    (1u << 6)
+#define TOK_BUFERR    (1u << 5)
+#define TOK_BABBLE    (1u << 4)
+#define TOK_XACT      (1u << 3)
+#define TOK_IOC       (1u << 15)
+#define PID_OUT       0u
+#define PID_IN        1u
+#define PID_SETUP     2u
+
+/* 64-bit capable layout; 32-bit controllers simply ignore the extra dwords. */
+struct qtd {
+    volatile uint32_t next, alt_next, token;
+    volatile uint32_t buf[5];
+    volatile uint32_t buf_hi[5];
+    uint32_t pad[3];
+};
+
+struct qh {
+    volatile uint32_t horiz, ep_char, ep_caps, cur;
+    volatile uint32_t next, alt_next, token;
+    volatile uint32_t buf[5];
+    volatile uint32_t buf_hi[5];
+    uint32_t pad[7];
+};
+
+_Static_assert(sizeof(struct qtd) == 64, "qtd must be 64 bytes");
+_Static_assert(sizeof(struct qh) == 96, "qh must be 96 bytes");
+
+struct usb_ep {
+    struct ehci *hc;
+    struct qh *qh;
+};
+
+struct ehci {
+    struct pci_dev pci;
+    volatile uint8_t *cap;
+    volatile uint32_t *op;
+    int nports;
+    struct qh *qhs;
+    uint32_t qhs_phys;
+    int qh_used;
+    struct usb_ep eps[NQH];
+    struct qtd *qtds;
+    uint32_t qtds_phys;
+    uint8_t *dma;
+    uint32_t dma_phys;
+    struct usb_ep *ep_default;
+    uint8_t next_addr;
+    bool dead;
+};
+
+static struct ehci hcs[MAX_HC];
+static int nhc;
+
+static uint32_t qh_phys(struct ehci *h, struct qh *q)
+{
+    return h->qhs_phys + (uint32_t)((uint8_t *)q - (uint8_t *)h->qhs);
+}
+
+static uint32_t qtd_phys(struct ehci *h, struct qtd *t)
+{
+    return h->qtds_phys + (uint32_t)((uint8_t *)t - (uint8_t *)h->qtds);
+}
+
+static bool wait_reg(volatile uint32_t *reg, uint32_t mask, uint32_t want, uint64_t timeout_us)
+{
+    uint64_t end = tsc_now_us() + timeout_us;
+    while ((*reg & mask) != want) {
+        if (tsc_now_us() > end)
+            return false;
+        cpu_relax();
+    }
+    return true;
+}
+
+/* Take the controller away from the BIOS (which drives it for USB boot). */
+static void bios_handoff(struct ehci *h)
+{
+    uint32_t hcc = *(volatile uint32_t *)(h->cap + 8);
+    uint8_t eecp = (uint8_t)(hcc >> 8);
+    for (int guard = 0; eecp >= 0x40 && guard < 16; guard++) {
+        uint32_t v = pci_read32(&h->pci, eecp);
+        if ((v & 0xFF) == 1) {                          /* USBLEGSUP */
+            if (v & (1u << 16)) {
+                pci_write8(&h->pci, (uint8_t)(eecp + 3), 1);
+                uint64_t end = tsc_now_us() + 1000000;
+                while ((pci_read32(&h->pci, eecp) & (1u << 16)) && tsc_now_us() < end)
+                    mdelay(1);
+                if (pci_read32(&h->pci, eecp) & (1u << 16))
+                    pci_write8(&h->pci, (uint8_t)(eecp + 2), 0);   /* the BIOS did not answer: take it */
+            }
+            pci_write32(&h->pci, (uint8_t)(eecp + 4), 0);         /* no more legacy SMIs */
+        }
+        eecp = (uint8_t)(v >> 8);
+    }
+}
+
+struct usb_ep *ehci_ep_open(struct ehci *h, uint8_t addr, uint8_t num, uint16_t mps, bool control)
+{
+    if (h->qh_used >= NQH)
+        return NULL;
+    int i = h->qh_used++;
+    struct qh *q = &h->qhs[i];
+    memset((void *)q, 0, sizeof *q);
+    q->ep_char = (uint32_t)addr | ((uint32_t)(num & 0xF) << 8) | (2u << 12) |
+                 (control ? (1u << 14) : 0) | ((uint32_t)mps << 16);
+    q->ep_caps = 1u << 30;
+    q->next = PTR_T;
+    q->alt_next = PTR_T;
+    q->token = 0;
+    struct qh *head = &h->qhs[0];
+    q->horiz = head->horiz;
+    __sync_synchronize();
+    head->horiz = qh_phys(h, q) | PTR_QH;
+    __sync_synchronize();
+    h->eps[i].hc = h;
+    h->eps[i].qh = q;
+    return &h->eps[i];
+}
+
+struct usb_ep *ehci_default_ep(struct ehci *h)
+{
+    return h->ep_default;
+}
+
+uint8_t ehci_next_address(struct ehci *h)
+{
+    return h->next_addr < 127 ? h->next_addr++ : 0;
+}
+
+void ehci_ep_reset_toggle(struct usb_ep *ep)
+{
+    ep->qh->token &= ~(1u << 31);
+}
+
+static void td_fill(struct ehci *h, struct qtd *t, struct qtd *next, uint32_t pid, uint32_t toggle,
+                    uint32_t phys, size_t len, bool ioc)
+{
+    memset((void *)t, 0, sizeof *t);
+    t->next = next ? qtd_phys(h, next) : PTR_T;
+    t->alt_next = PTR_T;
+    t->buf[0] = phys;
+    for (int i = 1; i < 5; i++)
+        t->buf[i] = (phys & ~0xFFFu) + (uint32_t)i * 0x1000u;
+    __sync_synchronize();
+    t->token = (toggle << 31) | ((uint32_t)len << 16) | (ioc ? TOK_IOC : 0) | (3u << 10) |
+               (pid << 8) | TOK_ACTIVE;
+}
+
+/* Runs the qTD chain first..last (consecutive in the qTD page) on an endpoint. */
+static int run(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint64_t timeout_us)
+{
+    struct ehci *h = ep->hc;
+    struct qh *q = ep->qh;
+    if (h->dead)
+        return USB_ERROR;
+    q->alt_next = PTR_T;
+    q->next = qtd_phys(h, first);
+    __sync_synchronize();
+    q->token &= (1u << 31);                     /* keep the toggle, clear any halt */
+    __sync_synchronize();
+
+    uint64_t end = tsc_now_us() + timeout_us;
+    for (;;) {
+        __sync_synchronize();
+        for (struct qtd *t = first; t <= last; t++) {
+            uint32_t tok = t->token;
+            if (tok & TOK_HALTED) {
+                q->next = PTR_T;
+                return (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
+            }
+        }
+        if (!(last->token & TOK_ACTIVE))
+            return USB_OK;
+        if (tsc_now_us() > end) {
+            /* A transfer that never finishes: stop the controller for good. */
+            h->op[R_USBCMD] &= ~CMD_RUN;
+            h->dead = true;
+            kprintf("USB: transfer timed out, controller stopped\n");
+            return USB_TIMEOUT;
+        }
+        cpu_relax();
+    }
+}
+
+int ehci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index,
+                 void *data, uint16_t len)
+{
+    struct ehci *h = d->hc;
+    if (len > 2048)
+        return USB_ERROR;
+    bool in = reqtype & 0x80;
+    uint8_t *setup = h->dma;
+    setup[0] = reqtype;
+    setup[1] = req;
+    setup[2] = (uint8_t)value;
+    setup[3] = (uint8_t)(value >> 8);
+    setup[4] = (uint8_t)index;
+    setup[5] = (uint8_t)(index >> 8);
+    setup[6] = (uint8_t)len;
+    setup[7] = (uint8_t)(len >> 8);
+    uint8_t *buf = h->dma + 1024;
+    uint32_t buf_phys = h->dma_phys + 1024;
+    if (!in && len)
+        memcpy(buf, data, len);
+
+    struct qtd *s = &h->qtds[0], *dt = &h->qtds[1], *st = &h->qtds[2];
+    td_fill(h, st, NULL, (in && len) ? PID_OUT : PID_IN, 1, buf_phys, 0, true);
+    if (len) {
+        td_fill(h, dt, st, in ? PID_IN : PID_OUT, 1, buf_phys, len, false);
+        dt->alt_next = qtd_phys(h, st);         /* a short IN goes straight to the status stage */
+    }
+    td_fill(h, s, len ? dt : st, PID_SETUP, 0, h->dma_phys, 8, false);
+
+    int r = run(d->ep0, s, st, 3000000);
+    if (r != USB_OK)
+        return r;
+    int got = 0;
+    if (len)
+        got = (int)len - (int)((dt->token >> 16) & 0x7FFF);
+    if (in && got > 0)
+        memcpy(data, buf, (size_t)got);
+    return got;
+}
+
+int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len)
+{
+    struct ehci *h = ep->hc;
+    size_t npages = (offset + len + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (!len || npages > 5 || len > 0x5000)
+        return USB_ERROR;
+    struct qtd *t = &h->qtds[3];
+    memset((void *)t, 0, sizeof *t);
+    t->next = PTR_T;
+    t->alt_next = PTR_T;
+    t->buf[0] = (uint32_t)(pages[0] + offset);
+    for (size_t i = 1; i < npages; i++)
+        t->buf[i] = (uint32_t)pages[i];
+    __sync_synchronize();
+    t->token = ((uint32_t)len << 16) | TOK_IOC | (3u << 10) | ((in ? PID_IN : PID_OUT) << 8) | TOK_ACTIVE;
+    int r = run(ep, t, t, 5000000);
+    if (r != USB_OK)
+        return r;
+    return (int)len - (int)((t->token >> 16) & 0x7FFF);
+}
+
+/* Resets a root port; true if a high-speed device is now enabled on it. */
+static bool reset_root_port(struct ehci *h, int i)
+{
+    volatile uint32_t *p = &h->op[R_PORTSC + i];
+    uint32_t v = *p;
+    if (!(v & PORT_CCS))
+        return false;
+    if ((v & PORT_LS_MASK) == PORT_LS_K) {      /* low-speed: belongs to a companion controller */
+        *p = (v & ~PORT_RWC) | PORT_OWNER;
+        return false;
+    }
+    *p = (v & ~(PORT_RWC | PORT_PE)) | PORT_RESET;
+    mdelay(50);
+    *p = *p & ~(PORT_RWC | PORT_RESET);
+    wait_reg(p, PORT_RESET, 0, 5000);
+    mdelay(5);
+    v = *p;
+    if (!(v & PORT_PE)) {                       /* full-speed: companion controller */
+        *p = (v & ~PORT_RWC) | PORT_OWNER;
+        return false;
+    }
+    *p = v;                                     /* writing the change bits back clears them */
+    return true;
+}
+
+static bool hc_setup(struct ehci *h)
+{
+    uint64_t bar = pci_bar(&h->pci, 0);
+    if (!bar || (bar & 1) || bar >= 0x100000000ULL)
+        return false;
+    h->cap = mmio_map(bar, 0x1000);
+    if (!h->cap)
+        return false;
+    h->op = (volatile uint32_t *)(h->cap + h->cap[0]);
+    uint32_t hcs = *(volatile uint32_t *)(h->cap + 4);
+    uint32_t hcc = *(volatile uint32_t *)(h->cap + 8);
+    h->nports = (int)(hcs & 0xF);
+    pci_enable_dma(&h->pci);
+    bios_handoff(h);
+
+    h->op[R_USBINTR] = 0;
+    h->op[R_USBCMD] &= ~CMD_RUN;
+    wait_reg(&h->op[R_USBSTS], STS_HALTED, STS_HALTED, 20000);
+    h->op[R_USBCMD] |= CMD_HCRESET;
+    if (!wait_reg(&h->op[R_USBCMD], CMD_HCRESET, 0, 500000))
+        return false;
+
+    uint64_t p1 = dma_alloc_page(), p2 = dma_alloc_page(), p3 = dma_alloc_page();
+    if (!p1 || !p2 || !p3)
+        return false;
+    h->qhs = P2V(p1);
+    h->qhs_phys = (uint32_t)p1;
+    h->qtds = P2V(p2);
+    h->qtds_phys = (uint32_t)p2;
+    h->dma = P2V(p3);
+    h->dma_phys = (uint32_t)p3;
+
+    /* The async list head: a queue head that points to itself. */
+    struct qh *head = &h->qhs[0];
+    h->qh_used = 1;
+    head->horiz = qh_phys(h, head) | PTR_QH;
+    head->ep_char = (1u << 15) | (2u << 12) | (64u << 16);
+    head->ep_caps = 1u << 30;
+    head->next = PTR_T;
+    head->alt_next = PTR_T;
+    head->token = TOK_HALTED;
+
+    h->op[R_USBINTR] = 0;
+    if (hcc & 1)
+        h->op[R_CTRLDSSEG] = 0;
+    h->op[R_PERIODIC] = 0;
+    h->op[R_ASYNC] = qh_phys(h, head);
+    h->op[R_USBCMD] = (8u << 16) | CMD_ASE | CMD_RUN;
+    if (!wait_reg(&h->op[R_USBSTS], STS_HALTED, 0, 20000))
+        return false;
+    h->op[R_CONFIGFLAG] = 1;                    /* route every port to this controller */
+    mdelay(5);
+    if (hcs & (1u << 4)) {
+        for (int i = 0; i < h->nports; i++)
+            h->op[R_PORTSC + i] = (h->op[R_PORTSC + i] & ~PORT_RWC) | PORT_POWER;
+        mdelay(20);
+    }
+    h->next_addr = 1;
+    h->ep_default = ehci_ep_open(h, 0, 0, 64, true);
+    return h->ep_default != NULL;
+}
+
+void ehci_init_all(void)
+{
+    struct pci_dev found[MAX_HC];
+    int n = pci_find_class(0x0C, 0x03, 0x20, found, MAX_HC);
+    if (n == 0) {
+        boot_warn("USB: no USB 2.0 (EHCI) controller found");
+        return;
+    }
+    for (int i = 0; i < n && nhc < MAX_HC; i++) {
+        struct ehci *h = &hcs[nhc];
+        memset(h, 0, sizeof *h);
+        h->pci = found[i];
+        if (!hc_setup(h)) {
+            boot_warn("USB: EHCI controller %02x:%02x.%x did not start", found[i].bus, found[i].slot, found[i].func);
+            continue;
+        }
+        nhc++;
+        boot_ok("USB: EHCI controller %02x:%02x.%x, %d ports", found[i].bus, found[i].slot,
+                found[i].func, h->nports);
+        for (int p = 0; p < h->nports; p++) {
+            if (reset_root_port(h, p)) {
+                mdelay(10);
+                usb_enumerate(h, 0);
+            }
+        }
+    }
+}

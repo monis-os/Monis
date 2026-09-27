@@ -1,0 +1,1085 @@
+/* 802.11 station on top of the AR9285 hardware layer: scanning, open-system
+ * authentication, association, the WPA2-PSK 4-way handshake (and group key
+ * updates) and CCMP in software. Frames move through polled DMA rings; all
+ * of it runs from net_poll() on the timer tick and from the wifi system call,
+ * both with interrupts off. Data frames become Ethernet frames for net.c. */
+#include "net.h"
+#include "pci.h"
+#include "hw.h"
+#include "lib.h"
+#include "arch.h"
+#include "ar9285.h"
+#include <crypto.h>
+
+#define NRX     40                  /* 40 descriptors of 96 bytes fit in one page */
+#define NTX     40
+#define BUFSZ   2048
+#define MAX_BSS 32
+#define SCAN_DWELL 120              /* ms per channel */
+
+#define FC_MGMT       0x0000
+#define FC_DATA       0x0008
+#define ST_ASSOC_REQ  0x0000
+#define ST_ASSOC_RESP 0x0010
+#define ST_PROBE_REQ  0x0040
+#define ST_PROBE_RESP 0x0050
+#define ST_BEACON     0x0080
+#define ST_DISASSOC   0x00A0
+#define ST_AUTH       0x00B0
+#define ST_DEAUTH     0x00C0
+#define FC_TODS       0x0100
+#define FC_FROMDS     0x0200
+#define FC_PROTECTED  0x4000
+
+/* EAPOL-Key key information bits */
+#define KI_VERSION    0x0007
+#define KI_PAIRWISE   0x0008
+#define KI_INSTALL    0x0040
+#define KI_ACK        0x0080
+#define KI_MIC        0x0100
+#define KI_SECURE     0x0200
+#define KI_ENCDATA    0x1000
+
+struct hdr80211 {
+    uint16_t fc, dur;
+    uint8_t a1[6], a2[6], a3[6];
+    uint16_t seq;
+} __attribute__((packed));
+
+struct eapol_key {
+    uint8_t ver, type;
+    uint8_t len[2];
+    uint8_t desc;
+    uint8_t info[2], keylen[2];
+    uint8_t replay[8], nonce[32], iv[16], rsc[8], id[8], mic[16];
+    uint8_t datalen[2];
+} __attribute__((packed));
+
+struct bss {
+    uint8_t bssid[6];
+    char ssid[33];
+    uint8_t channel;
+    int8_t rssi;
+    uint8_t security;
+    uint64_t seen;
+    uint8_t rates[16];
+    int nrates;
+};
+
+enum { S_IDLE, S_SCAN, S_AUTH, S_ASSOC, S_KEYS, S_UP };
+
+static struct ar9285 hw;
+static bool present;
+static struct ar_desc *rxd, *txd;
+static uint64_t rxd_phys, txd_phys;
+static uint8_t *rxbuf[NRX], *txbuf[NTX];
+static uint64_t rxbuf_phys[NRX], txbuf_phys[NTX];
+static unsigned rx_next;
+static unsigned tx_head, tx_hw_end, tx_tail;   /* [head, hw_end) with the chip, [hw_end, tail) waiting */
+static uint64_t last_rx_tick;
+
+static struct bss bsses[MAX_BSS];
+static int nbss;
+
+static int state, scan_ch, scan_return;        /* scan_return: go on connecting afterwards */
+static uint64_t deadline, last_beacon;
+static int tries;
+static char want_ssid[33];
+static uint8_t pmk[32];
+static bool secure;
+static struct bss cur;
+static uint16_t aid, seqno;
+static char message[80];
+
+/* keys */
+static uint8_t anonce[32], snonce[32], kck[16], kek[16], tk[16], gtk[16];
+static int gtk_id;
+static bool have_ptk, have_gtk;
+static uint8_t last_replay[8];
+static bool replay_seen;
+static uint64_t tx_pn, rx_pn, rx_gpn;
+static uint8_t rsn_ie[22];
+
+/* rate control over the rates both sides support */
+static const struct { uint8_t code, ieee; uint16_t kbps; } rates[] = {
+    { AR_RATE_1M, 2, 1000 }, { AR_RATE_2M, 4, 2000 }, { AR_RATE_5_5M, 11, 5500 },
+    { AR_RATE_6M, 12, 6000 }, { AR_RATE_11M, 22, 11000 }, { AR_RATE_12M, 24, 12000 },
+    { AR_RATE_18M, 36, 18000 }, { AR_RATE_24M, 48, 24000 }, { AR_RATE_36M, 72, 36000 },
+    { AR_RATE_48M, 96, 48000 }, { AR_RATE_54M, 108, 54000 },
+};
+static bool rate_ok[ARRAY_SIZE(rates)];
+static int rate_idx, rate_fail, rate_good;
+
+static struct netdev wdev;
+
+static void set_state(int s, const char *msg)
+{
+    state = s;
+    if (msg) {
+        strlcpy(message, msg, sizeof message);
+        kprintf("wifi: %s\n", msg);
+    }
+}
+
+static int freq_of(int ch)
+{
+    return ch == 14 ? 2484 : 2407 + 5 * ch;
+}
+
+static uint16_t be16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] << 8 | p[1]);
+}
+
+static void put_be16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void random_bytes(uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        p[i] = (uint8_t)(net_random() >> 8);
+}
+
+/* ---- DMA rings ---- */
+
+static uint32_t rxd_addr(unsigned i) { return (uint32_t)(rxd_phys + i * sizeof(struct ar_desc)); }
+static uint32_t txd_addr(unsigned i) { return (uint32_t)(txd_phys + i * sizeof(struct ar_desc)); }
+
+/* after every chip reset: all receive descriptors armed in a circle, transmit ring empty */
+static void rings_start(void)
+{
+    for (unsigned i = 0; i < NRX; i++)
+        ar9285_rx_desc_init(&rxd[i], rxd_addr((i + 1) % NRX), (uint32_t)rxbuf_phys[i], BUFSZ);
+    rx_next = 0;
+    tx_head = tx_hw_end = tx_tail = 0;
+    ar9285_rx_start(&hw, rxd_addr(0));
+    last_rx_tick = timer_ticks();
+}
+
+static bool tune(int ch)
+{
+    if (ar9285_reset(&hw, freq_of(ch)) < 0) {
+        kprintf("wifi: reset to channel %d failed: %s\n", ch, hw.err);
+        return false;
+    }
+    rings_start();
+    return true;
+}
+
+static void tx_kick(void)
+{
+    if (tx_head != tx_hw_end || tx_hw_end == tx_tail || ar9285_tx_busy(&hw))
+        return;
+    unsigned first = tx_hw_end;
+    for (unsigned i = tx_hw_end; i != tx_tail; i = (i + 1) % NTX) {
+        unsigned next = (i + 1) % NTX;
+        txd[i].link = next == tx_tail ? 0 : txd_addr(next);
+    }
+    tx_hw_end = tx_tail;
+    __asm__ volatile("" ::: "memory");
+    ar9285_tx_start(&hw, txd_addr(first));
+}
+
+static void rate_feedback(bool acked)
+{
+    if (acked) {
+        rate_fail = 0;
+        if (++rate_good >= 30) {
+            rate_good = 0;
+            for (int i = rate_idx + 1; i < (int)ARRAY_SIZE(rates); i++)
+                if (rate_ok[i]) {
+                    rate_idx = i;
+                    break;
+                }
+        }
+    } else {
+        rate_good = 0;
+        if (++rate_fail >= 3) {
+            rate_fail = 0;
+            for (int i = rate_idx - 1; i >= 0; i--)
+                if (rate_ok[i]) {
+                    rate_idx = i;
+                    break;
+                }
+        }
+    }
+}
+
+static void tx_reap(void)
+{
+    while (tx_head != tx_hw_end) {
+        int acked;
+        if (!ar9285_tx_desc_done(&txd[tx_head], &acked))
+            break;
+        if (state == S_UP)
+            rate_feedback(acked);
+        tx_head = (tx_head + 1) % NTX;
+    }
+    tx_kick();
+}
+
+static int tx_frame(const void *frame, size_t len, int rate, bool noack)
+{
+    if (len > BUFSZ)
+        return -EMSGSIZE;
+    tx_reap();
+    unsigned next = (tx_tail + 1) % NTX;
+    if (next == tx_head)
+        return -EAGAIN;
+    memcpy(txbuf[tx_tail], frame, len);
+    ar9285_tx_desc_fill(&txd[tx_tail], (uint32_t)txbuf_phys[tx_tail], (uint32_t)len, rate, noack);
+    tx_tail = next;
+    tx_kick();
+    return 0;
+}
+
+/* ---- management frames ---- */
+
+static size_t mgmt_header(uint8_t *f, uint16_t subtype, const uint8_t *da, const uint8_t *bssid)
+{
+    struct hdr80211 *h = (struct hdr80211 *)f;
+    h->fc = FC_MGMT | subtype;
+    h->dur = 0;
+    memcpy(h->a1, da, 6);
+    memcpy(h->a2, hw.mac, 6);
+    memcpy(h->a3, bssid, 6);
+    h->seq = (uint16_t)((seqno++ & 0xFFF) << 4);
+    return sizeof *h;
+}
+
+static size_t put_rates(uint8_t *p)
+{
+    static const uint8_t supp[] = { 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24 };
+    static const uint8_t ext[] = { 0x30, 0x48, 0x60, 0x6C };
+    size_t n = 0;
+    p[n++] = 1;
+    p[n++] = sizeof supp;
+    memcpy(p + n, supp, sizeof supp);
+    n += sizeof supp;
+    p[n++] = 50;
+    p[n++] = sizeof ext;
+    memcpy(p + n, ext, sizeof ext);
+    return n + sizeof ext;
+}
+
+static void send_probe(void)
+{
+    static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    uint8_t f[128];
+    size_t n = mgmt_header(f, ST_PROBE_REQ, bcast, bcast);
+    f[n++] = 0;                                /* wildcard SSID */
+    f[n++] = 0;
+    n += put_rates(f + n);
+    tx_frame(f, n, AR_RATE_1M, true);
+}
+
+static void send_auth(void)
+{
+    uint8_t f[64];
+    size_t n = mgmt_header(f, ST_AUTH, cur.bssid, cur.bssid);
+    memset(f + n, 0, 6);                       /* open system, sequence 1, status 0 */
+    f[n + 2] = 1;
+    tx_frame(f, n + 6, AR_RATE_1M, false);
+}
+
+static void build_rsn_ie(void)
+{
+    static const uint8_t ie[22] = {
+        48, 20, 1, 0,
+        0x00, 0x0F, 0xAC, 4,                   /* group cipher: CCMP */
+        1, 0, 0x00, 0x0F, 0xAC, 4,             /* pairwise: CCMP */
+        1, 0, 0x00, 0x0F, 0xAC, 2,             /* AKM: PSK */
+        0, 0,                                  /* capabilities */
+    };
+    memcpy(rsn_ie, ie, sizeof ie);
+}
+
+static void send_assoc(void)
+{
+    uint8_t f[256];
+    size_t n = mgmt_header(f, ST_ASSOC_REQ, cur.bssid, cur.bssid);
+    uint16_t cap = 0x0001 | 0x0020 | 0x0400 | (secure ? 0x0010 : 0);   /* ESS, short preamble/slot, privacy */
+    f[n++] = (uint8_t)cap;
+    f[n++] = (uint8_t)(cap >> 8);
+    f[n++] = 10;                               /* listen interval */
+    f[n++] = 0;
+    size_t sl = strlen(cur.ssid);
+    f[n++] = 0;
+    f[n++] = (uint8_t)sl;
+    memcpy(f + n, cur.ssid, sl);
+    n += sl;
+    n += put_rates(f + n);
+    if (secure) {
+        memcpy(f + n, rsn_ie, sizeof rsn_ie);
+        n += sizeof rsn_ie;
+    }
+    tx_frame(f, n, AR_RATE_1M, false);
+}
+
+static void send_deauth(void)
+{
+    uint8_t f[40];
+    size_t n = mgmt_header(f, ST_DEAUTH, cur.bssid, cur.bssid);
+    f[n++] = 3;                                /* reason: leaving */
+    f[n++] = 0;
+    tx_frame(f, n, AR_RATE_1M, false);
+}
+
+/* ---- scanning ---- */
+
+static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t len, int rssi, int ch_heard)
+{
+    if (len < 12)
+        return;
+    uint16_t cap = (uint16_t)(body[10] | body[11] << 8);
+    struct bss b;
+    memset(&b, 0, sizeof b);
+    memcpy(b.bssid, h->a3, 6);
+    b.channel = (uint8_t)ch_heard;
+    b.rssi = (int8_t)(rssi > 127 ? 127 : rssi);
+    bool rsn = false, wpa1 = false, rsn_ok = false;
+    for (size_t i = 12; i + 2 <= len;) {
+        uint8_t id = body[i], l = body[i + 1];
+        const uint8_t *v = body + i + 2;
+        if (i + 2 + l > len)
+            break;
+        if (id == 0 && l <= 32) {
+            memcpy(b.ssid, v, l);
+            b.ssid[l] = 0;
+        } else if ((id == 1 || id == 50) && b.nrates + l <= 16) {
+            memcpy(b.rates + b.nrates, v, l);
+            b.nrates += l;
+        } else if (id == 3 && l >= 1) {
+            b.channel = v[0];
+        } else if (id == 48 && l >= 2) {
+            rsn = true;
+            /* group CCMP, a CCMP pairwise suite and a PSK AKM are what we speak */
+            bool group_ccmp = l >= 6 && !memcmp(v + 2, "\x00\x0F\xAC\x04", 4);
+            bool pair_ccmp = false, psk = false;
+            size_t p = 6;
+            if (l >= p + 2) {
+                size_t n = (size_t)(v[p] | v[p + 1] << 8);
+                p += 2;
+                for (size_t k = 0; k < n && p + 4 <= l; k++, p += 4)
+                    if (!memcmp(v + p, "\x00\x0F\xAC\x04", 4))
+                        pair_ccmp = true;
+            }
+            if (l >= p + 2) {
+                size_t n = (size_t)(v[p] | v[p + 1] << 8);
+                p += 2;
+                for (size_t k = 0; k < n && p + 4 <= l; k++, p += 4)
+                    if (!memcmp(v + p, "\x00\x0F\xAC\x02", 4))
+                        psk = true;
+            }
+            rsn_ok = group_ccmp && pair_ccmp && psk;
+        } else if (id == 221 && l >= 4 && !memcmp(v, "\x00\x50\xF2\x01", 4)) {
+            wpa1 = true;
+        }
+        i += 2u + l;
+    }
+    if (!(cap & 0x0010))
+        b.security = WIFI_OPEN;
+    else if (rsn && rsn_ok)
+        b.security = WIFI_WPA2;
+    else
+        b.security = WIFI_UNSUPPORTED;
+    (void)wpa1;
+    b.seen = timer_ticks();
+    if (!b.ssid[0])
+        return;                                /* hidden networks are not supported */
+    int slot = -1;
+    for (int i = 0; i < nbss; i++)
+        if (!memcmp(bsses[i].bssid, b.bssid, 6))
+            slot = i;
+    if (slot < 0) {
+        if (nbss < MAX_BSS) {
+            slot = nbss++;
+        } else {                               /* replace the oldest */
+            slot = 0;
+            for (int i = 1; i < nbss; i++)
+                if (bsses[i].seen < bsses[slot].seen)
+                    slot = i;
+        }
+    }
+    bsses[slot] = b;
+    if (state >= S_AUTH && !memcmp(b.bssid, cur.bssid, 6))
+        last_beacon = b.seen;
+}
+
+static void scan_next(uint64_t now)
+{
+    if (++scan_ch > 13) {
+        scan_ch = 0;
+        char msg[48];
+        ksnprintf(msg, sizeof msg, "scan finished, %d networks", nbss);
+        set_state(S_IDLE, msg);
+        if (scan_return)
+            deadline = now;                    /* connect() picks it up below */
+        return;
+    }
+    if (tune(scan_ch)) {
+        ar9285_set_rx_filter(&hw, AR_FILTER_UCAST | AR_FILTER_BCAST | AR_FILTER_BEACON);
+        send_probe();
+    }
+    deadline = now + SCAN_DWELL;
+}
+
+static void start_scan(void)
+{
+    for (int i = 0; i < nbss; i++)             /* forget networks not heard for a minute */
+        if (timer_ticks() - bsses[i].seen > 60000)
+            bsses[i--] = bsses[--nbss];
+    set_state(S_SCAN, "scanning");
+    scan_ch = 0;
+    scan_next(timer_ticks());
+}
+
+/* ---- connecting ---- */
+
+static void fail(const char *why)
+{
+    have_ptk = have_gtk = false;
+    set_state(S_IDLE, why);
+}
+
+static bool pick_bss(void)
+{
+    int best = -1;
+    for (int i = 0; i < nbss; i++)
+        if (!strcmp(bsses[i].ssid, want_ssid) && (best < 0 || bsses[i].rssi > bsses[best].rssi))
+            best = i;
+    if (best < 0)
+        return false;
+    cur = bsses[best];
+    return true;
+}
+
+static void begin_connect(uint64_t now)
+{
+    if (!pick_bss()) {
+        fail("network not found");
+        return;
+    }
+    if (cur.security == WIFI_UNSUPPORTED) {
+        fail("this network's security (WEP, WPA1, WPA3-only or enterprise) is not supported");
+        return;
+    }
+    if ((cur.security == WIFI_WPA2) != secure) {
+        fail(secure ? "this network is open: connect without a password" : "this network needs a password");
+        return;
+    }
+    memset(rate_ok, 0, sizeof rate_ok);
+    for (int i = 0; i < cur.nrates; i++)
+        for (size_t k = 0; k < ARRAY_SIZE(rates); k++)
+            if ((cur.rates[i] & 0x7F) == rates[k].ieee)
+                rate_ok[k] = true;
+    rate_ok[0] = true;
+    rate_idx = 0;
+    for (int i = 0; i < (int)ARRAY_SIZE(rates); i++)       /* start at 12 Mbit/s or below */
+        if (rate_ok[i] && rates[i].kbps <= 12000)
+            rate_idx = i;
+    rate_fail = rate_good = 0;
+    have_ptk = have_gtk = replay_seen = false;
+    tx_pn = 1;
+    rx_pn = rx_gpn = 0;
+    if (!tune(cur.channel)) {
+        fail("the radio failed to tune");
+        return;
+    }
+    ar9285_set_bssid(&hw, cur.bssid, 0);
+    ar9285_set_rx_filter(&hw, AR_FILTER_UCAST | AR_FILTER_BCAST | AR_FILTER_MCAST | AR_FILTER_BEACON);
+    char msg[80];
+    ksnprintf(msg, sizeof msg, "connecting to %s (channel %d)", cur.ssid, cur.channel);
+    set_state(S_AUTH, msg);
+    tries = 0;
+    last_beacon = now;
+    send_auth();
+    deadline = now + 300;
+}
+
+static void connected(void)
+{
+    char msg[80];
+    ksnprintf(msg, sizeof msg, "connected to %s", cur.ssid);
+    set_state(S_UP, msg);
+    ksnprintf(wdev.name, sizeof wdev.name, "Wi-Fi %s", cur.ssid);
+    net_set_active(&wdev);
+}
+
+/* ---- CCMP ---- */
+
+static size_t hdr_len(uint16_t fc)
+{
+    size_t n = 24;
+    if ((fc & 0x000C) == FC_DATA && (fc & 0x0080))
+        n += 2;                                /* QoS control */
+    if ((fc & (FC_TODS | FC_FROMDS)) == (FC_TODS | FC_FROMDS))
+        n += 6;
+    return n;
+}
+
+static void ccmp_params(const uint8_t *f, size_t hl, const uint8_t pn[6], uint8_t nonce[13], uint8_t *aad, size_t *alen)
+{
+    uint16_t fc = (uint16_t)(f[0] | f[1] << 8);
+    bool qos = (fc & 0x000C) == FC_DATA && (fc & 0x0080);
+    nonce[0] = qos ? (f[24] & 0x0F) : 0;
+    memcpy(nonce + 1, f + 10, 6);              /* A2 */
+    for (int i = 0; i < 6; i++)
+        nonce[7 + i] = pn[5 - i];
+    uint16_t mfc = (uint16_t)((fc & ~(0x0070 | 0x0800 | 0x1000 | 0x2000)) | FC_PROTECTED);
+    if (qos)
+        mfc &= (uint16_t)~0x8000;
+    size_t n = 0;
+    aad[n++] = (uint8_t)mfc;
+    aad[n++] = (uint8_t)(mfc >> 8);
+    memcpy(aad + n, f + 4, 18);                /* A1 A2 A3 */
+    n += 18;
+    aad[n++] = f[22] & 0x0F;                   /* sequence control: fragment number only */
+    aad[n++] = 0;
+    if (hl >= 30 && (fc & (FC_TODS | FC_FROMDS)) == (FC_TODS | FC_FROMDS)) {
+        memcpy(aad + n, f + 24, 6);
+        n += 6;
+    }
+    if (qos) {
+        aad[n++] = f[hl - 2] & 0x0F;
+        aad[n++] = 0;
+    }
+    *alen = n;
+}
+
+/* decrypts in place; returns the plaintext length after the MAC header, or -1 */
+static long ccmp_decrypt(uint8_t *f, size_t len, size_t hl, bool group)
+{
+    if (len < hl + 8 + 8 || !(f[hl + 3] & 0x20))
+        return -1;
+    uint8_t pn[6] = { f[hl], f[hl + 1], f[hl + 4], f[hl + 5], f[hl + 6], f[hl + 7] };
+    uint64_t pnv = 0;
+    for (int i = 5; i >= 0; i--)
+        pnv = pnv << 8 | pn[i];
+    uint64_t *last = group ? &rx_gpn : &rx_pn;
+    if (pnv <= *last)
+        return -1;                             /* replayed */
+    uint8_t nonce[13], aad[32];
+    size_t alen;
+    ccmp_params(f, hl, pn, nonce, aad, &alen);
+    size_t clen = len - hl - 8 - 8;
+    uint8_t *ct = f + hl + 8;
+    if (aes_ccm_open(group ? gtk : tk, nonce, aad, alen, ct, clen, ct + clen, ct))
+        return -1;
+    *last = pnv;
+    memmove(f + hl, ct, clen);
+    return (long)clen;
+}
+
+/* ---- sending data ---- */
+
+static int send_data(const uint8_t *da, uint16_t ethertype, const void *payload, size_t plen, bool encrypt)
+{
+    uint8_t f[BUFSZ];
+    if (24 + 8 + 8 + plen + 8 > sizeof f)
+        return -EMSGSIZE;
+    struct hdr80211 *h = (struct hdr80211 *)f;
+    h->fc = FC_DATA | FC_TODS | (encrypt ? FC_PROTECTED : 0);
+    h->dur = 0;
+    memcpy(h->a1, cur.bssid, 6);
+    memcpy(h->a2, hw.mac, 6);
+    memcpy(h->a3, da, 6);
+    h->seq = (uint16_t)((seqno++ & 0xFFF) << 4);
+    size_t n = 24, body = n + (encrypt ? 8 : 0);
+    static const uint8_t snap[6] = { 0xAA, 0xAA, 0x03, 0, 0, 0 };
+    memcpy(f + body, snap, 6);
+    put_be16(f + body + 6, ethertype);
+    memcpy(f + body + 8, payload, plen);
+    size_t blen = 8 + plen;
+    if (encrypt) {
+        uint8_t pn[6];
+        for (int i = 0; i < 6; i++)
+            pn[i] = (uint8_t)(tx_pn >> (8 * i));
+        tx_pn++;
+        f[n] = pn[0];
+        f[n + 1] = pn[1];
+        f[n + 2] = 0;
+        f[n + 3] = 0x20;                       /* ExtIV, key id 0 */
+        memcpy(f + n + 4, pn + 2, 4);
+        uint8_t nonce[13], aad[32];
+        size_t alen;
+        ccmp_params(f, 24, pn, nonce, aad, &alen);
+        aes_ccm_seal(tk, nonce, aad, alen, f + body, blen, f + body, f + body + blen);
+        blen += 8;
+    }
+    return tx_frame(f, body + blen, rates[rate_idx].code, false);
+}
+
+/* ---- WPA2 4-way handshake ---- */
+
+static void eapol_mic(uint8_t *frame, size_t len, uint8_t mic[16])
+{
+    struct eapol_key *k = (struct eapol_key *)frame;
+    uint8_t full[20];
+    memset(k->mic, 0, 16);
+    hmac_sha1(kck, 16, frame, len, full);
+    memcpy(mic, full, 16);
+}
+
+static void send_eapol(uint16_t info, const uint8_t replay[8], const uint8_t *nonce, const uint8_t *data, size_t dlen, uint16_t keylen)
+{
+    uint8_t f[sizeof(struct eapol_key) + 64];
+    memset(f, 0, sizeof f);
+    struct eapol_key *k = (struct eapol_key *)f;
+    size_t total = sizeof *k + dlen;
+    k->ver = 1;
+    k->type = 3;
+    put_be16(k->len, (uint16_t)(total - 4));
+    k->desc = 2;
+    put_be16(k->info, info);
+    put_be16(k->keylen, keylen);
+    memcpy(k->replay, replay, 8);
+    if (nonce)
+        memcpy(k->nonce, nonce, 32);
+    put_be16(k->datalen, (uint16_t)dlen);
+    if (dlen)
+        memcpy(f + sizeof *k, data, dlen);
+    uint8_t mic[16];
+    eapol_mic(f, total, mic);
+    memcpy(k->mic, mic, 16);
+    send_data(cur.bssid, 0x888E, f, total, have_ptk);
+}
+
+static void derive_ptk(void)
+{
+    uint8_t data[76], ptk[48];
+    bool mine_first = memcmp(hw.mac, cur.bssid, 6) < 0;
+    memcpy(data, mine_first ? hw.mac : cur.bssid, 6);
+    memcpy(data + 6, mine_first ? cur.bssid : hw.mac, 6);
+    bool snonce_first = memcmp(snonce, anonce, 32) < 0;
+    memcpy(data + 12, snonce_first ? snonce : anonce, 32);
+    memcpy(data + 44, snonce_first ? anonce : snonce, 32);
+    ieee80211_prf(pmk, 32, "Pairwise key expansion", data, sizeof data, ptk, sizeof ptk);
+    memcpy(kck, ptk, 16);
+    memcpy(kek, ptk + 16, 16);
+    memcpy(tk, ptk + 32, 16);
+}
+
+/* finds the GTK key data encapsulation in decrypted key data */
+static bool take_gtk(const uint8_t *d, size_t n)
+{
+    for (size_t i = 0; i + 2 <= n;) {
+        uint8_t id = d[i], l = d[i + 1];
+        if (id == 0xDD && l == 0 && i + 2 == n)
+            break;                             /* padding */
+        if (i + 2 + l > n)
+            break;
+        if (id == 0xDD && l >= 6 + 16 && !memcmp(d + i + 2, "\x00\x0F\xAC\x01", 4)) {
+            gtk_id = d[i + 6] & 3;
+            memcpy(gtk, d + i + 8, 16);
+            have_gtk = true;
+            rx_gpn = 0;
+            return true;
+        }
+        i += 2u + l;
+    }
+    return false;
+}
+
+static void eapol_input(uint8_t *f, size_t len)
+{
+    if (len < sizeof(struct eapol_key) || f[1] != 3)
+        return;
+    struct eapol_key *k = (struct eapol_key *)f;
+    size_t total = 4u + be16(k->len);
+    size_t dlen = be16(k->datalen);
+    if (total > len || sizeof *k + dlen > total || k->desc != 2)
+        return;
+    uint16_t info = be16(k->info);
+    if ((info & KI_VERSION) != 2)
+        return;                                /* only HMAC-SHA1 / AES key wrap */
+    if (replay_seen && memcmp(k->replay, last_replay, 8) <= 0)
+        return;
+    uint8_t *data = f + sizeof *k;
+    if ((info & KI_PAIRWISE) && (info & KI_ACK) && !(info & KI_MIC)) {          /* message 1 */
+        memcpy(anonce, k->nonce, 32);
+        random_bytes(snonce, 32);
+        derive_ptk();
+        memcpy(last_replay, k->replay, 8);
+        replay_seen = true;
+        set_state(S_KEYS, "authenticating (WPA2)");
+        send_eapol(KI_PAIRWISE | KI_MIC | 2, k->replay, snonce, rsn_ie, sizeof rsn_ie, be16(k->keylen));
+        deadline = timer_ticks() + 3000;
+        return;
+    }
+    if (!(info & KI_MIC))
+        return;
+    uint8_t mic[16], got[16];
+    memcpy(got, k->mic, 16);
+    eapol_mic(f, total, mic);
+    if (crypto_memcmp(mic, got, 16)) {
+        kprintf("wifi: EAPOL-Key MIC mismatch\n");
+        return;
+    }
+    memcpy(last_replay, k->replay, 8);
+    uint8_t plain[256];
+    size_t plen = 0;
+    if ((info & KI_ENCDATA) && dlen >= 16 && dlen <= sizeof plain + 8 && dlen % 8 == 0) {
+        if (aes_key_unwrap(kek, data, dlen, plain))
+            return;
+        plen = dlen - 8;
+    }
+    if ((info & KI_PAIRWISE) && (info & KI_INSTALL) && (info & KI_ACK)) {      /* message 3 */
+        if (!take_gtk(plain, plen))
+            kprintf("wifi: message 3 carried no group key\n");
+        send_eapol(KI_PAIRWISE | KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0);
+        have_ptk = true;
+        connected();
+    } else if (!(info & KI_PAIRWISE) && (info & KI_ACK)) {                    /* group key update */
+        if (take_gtk(plain, plen))
+            send_eapol(KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0);
+    }
+}
+
+/* ---- receiving ---- */
+
+static void data_input(uint8_t *f, size_t len)
+{
+    uint16_t fc = (uint16_t)(f[0] | f[1] << 8);
+    if ((fc & (FC_TODS | FC_FROMDS)) != FC_FROMDS || memcmp(f + 10, cur.bssid, 6))
+        return;
+    if ((fc & 0x00F0) & 0x0040)
+        return;                                /* null (no data) frames */
+    size_t hl = hdr_len(fc);
+    if (len < hl + 8)
+        return;
+    bool group = f[4] & 1;                     /* A1 multicast */
+    size_t blen = len - hl;
+    if (fc & FC_PROTECTED) {
+        if (!(group ? have_gtk : have_ptk))
+            return;
+        long n = ccmp_decrypt(f, len, hl, group);
+        if (n < 0)
+            return;
+        blen = (size_t)n;
+    } else if (secure && have_ptk) {
+        /* cleartext after keys are set: only the handshake may pass */
+        if (blen < 8 || be16(f + hl + 6) != 0x888E)
+            return;
+    }
+    uint8_t *b = f + hl;
+    if (blen < 8 || b[0] != 0xAA || b[1] != 0xAA || b[2] != 0x03)
+        return;
+    uint16_t type = be16(b + 6);
+    if (type == 0x888E) {
+        eapol_input(b + 8, blen - 8);
+        return;
+    }
+    if (state != S_UP || net_active() != &wdev)
+        return;
+    /* rebuild an Ethernet frame in front of the payload: DA = A1, SA = A3 */
+    uint8_t *eth = b + 8 - 14;
+    uint8_t da[6], sa[6];
+    memcpy(da, f + 4, 6);
+    memcpy(sa, f + 16, 6);
+    memcpy(eth, da, 6);
+    memcpy(eth + 6, sa, 6);
+    put_be16(eth + 12, type);
+    net_rx(eth, blen - 8 + 14);
+}
+
+static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
+{
+    const struct hdr80211 *h = (const struct hdr80211 *)f;
+    uint16_t st = h->fc & 0x00F0;
+    const uint8_t *body = f + 24;
+    size_t blen = len - 24;
+    int ch = state == S_SCAN ? scan_ch : cur.channel;
+    if (st == ST_BEACON || st == ST_PROBE_RESP) {
+        parse_beacon(h, body, blen, rssi, ch);
+        return;
+    }
+    if (state < S_AUTH || memcmp(h->a3, cur.bssid, 6) || memcmp(h->a1, hw.mac, 6))
+        return;
+    if (st == ST_AUTH && state == S_AUTH && blen >= 6) {
+        uint16_t seq = (uint16_t)(body[2] | body[3] << 8), status = (uint16_t)(body[4] | body[5] << 8);
+        if (seq != 2)
+            return;
+        if (status) {
+            char msg[48];
+            ksnprintf(msg, sizeof msg, "authentication refused (status %u)", status);
+            fail(msg);
+            return;
+        }
+        set_state(S_ASSOC, "associating");
+        tries = 0;
+        send_assoc();
+        deadline = now + 300;
+    } else if (st == ST_ASSOC_RESP && state == S_ASSOC && blen >= 6) {
+        uint16_t status = (uint16_t)(body[2] | body[3] << 8);
+        if (status) {
+            char msg[64];
+            ksnprintf(msg, sizeof msg, "association refused (status %u)", status);
+            fail(msg);
+            return;
+        }
+        aid = (uint16_t)((body[4] | body[5] << 8) & 0x3FFF);
+        ar9285_set_bssid(&hw, cur.bssid, aid);
+        if (secure) {
+            set_state(S_KEYS, "waiting for the access point's keys");
+            deadline = now + 4000;
+        } else {
+            connected();
+        }
+    } else if (st == ST_DEAUTH || st == ST_DISASSOC) {
+        uint16_t reason = blen >= 2 ? (uint16_t)(body[0] | body[1] << 8) : 0;
+        char msg[64];
+        ksnprintf(msg, sizeof msg, "disconnected by the access point (reason %u)", reason);
+        fail(msg);
+        if (state == S_IDLE && want_ssid[0]) {
+            tries = 0;
+            scan_return = 1;                   /* try again */
+            deadline = now + 2000;
+        }
+    }
+}
+
+static void rx_poll(uint64_t now)
+{
+    for (int budget = 0; budget < NRX; budget++) {
+        struct ar_desc *d = &rxd[rx_next];
+        int len, rssi, rate, ok;
+        if (!ar9285_rx_desc_done(d, &len, &rssi, &rate, &ok))
+            break;
+        last_rx_tick = now;
+        (void)rate;
+        if (ok && len >= 24 + 4 && len <= BUFSZ) {
+            uint8_t *f = rxbuf[rx_next];
+            size_t flen = (size_t)len - 4;     /* the chip leaves the FCS on */
+            uint16_t fc = (uint16_t)(f[0] | f[1] << 8);
+            if ((fc & 0x000C) == FC_MGMT)
+                mgmt_input(f, flen, rssi, now);
+            else if ((fc & 0x000C) == FC_DATA && state >= S_ASSOC)
+                data_input(f, flen);
+        }
+        ar9285_rx_desc_init(d, rxd_addr((rx_next + 1) % NRX), (uint32_t)rxbuf_phys[rx_next], BUFSZ);
+        rx_next = (rx_next + 1) % NRX;
+    }
+    if (now - last_rx_tick > 3000 && state != S_IDLE) {   /* receiver stalled: restart it */
+        last_rx_tick = now;
+        ar9285_rx_start(&hw, rxd_addr(rx_next));
+    }
+}
+
+/* ---- the state machine, every timer tick ---- */
+
+void wifi_poll(void)
+{
+    if (!present)
+        return;
+    uint64_t now = timer_ticks();
+    rx_poll(now);
+    tx_reap();
+    if (now < deadline)
+        return;
+    switch (state) {
+    case S_SCAN:
+        scan_next(now);
+        break;
+    case S_IDLE:
+        if (scan_return) {
+            scan_return = 0;
+            begin_connect(now);
+        }
+        deadline = now + 1000;
+        break;
+    case S_AUTH:
+        if (++tries > 4) {
+            fail("the access point does not answer (authentication)");
+            break;
+        }
+        send_auth();
+        deadline = now + 300;
+        break;
+    case S_ASSOC:
+        if (++tries > 4) {
+            fail("the access point does not answer (association)");
+            break;
+        }
+        send_assoc();
+        deadline = now + 300;
+        break;
+    case S_KEYS:
+        fail(replay_seen ? "the WPA2 handshake did not finish: wrong password?" :
+                           "the access point did not start the WPA2 handshake");
+        break;
+    case S_UP:
+        if (now - last_beacon > 10000) {       /* out of range */
+            fail("connection lost");
+            scan_return = 1;
+            start_scan();
+        }
+        deadline = now + 1000;
+        break;
+    }
+}
+
+/* ---- network device ---- */
+
+static bool wdev_link(struct netdev *d)
+{
+    (void)d;
+    return state == S_UP;
+}
+
+static int wdev_send(struct netdev *d, const void *frame, size_t len)
+{
+    (void)d;
+    if (state != S_UP)
+        return -ENETDOWN;
+    if (len < 14)
+        return -EINVAL;
+    const uint8_t *e = frame;
+    return send_data(e, be16(e + 12), e + 14, len - 14, secure);
+}
+
+static void wdev_poll(struct netdev *d)
+{
+    (void)d;                                   /* wifi_poll() does the work */
+}
+
+/* ---- system call ---- */
+
+int wifi_ctl(int op, void *arg, size_t count)
+{
+    if (!present)
+        return -ENODEV;
+    switch (op) {
+    case WIFI_STATUS: {
+        struct wifi_status *s = arg;
+        memset(s, 0, sizeof *s);
+        s->state = state == S_IDLE ? WIFI_S_IDLE : state == S_SCAN ? WIFI_S_SCANNING :
+                   state == S_UP ? WIFI_S_CONNECTED : WIFI_S_CONNECTING;
+        if (state >= S_AUTH) {
+            strlcpy(s->ssid, cur.ssid, sizeof s->ssid);
+            memcpy(s->bssid, cur.bssid, 6);
+            s->channel = cur.channel;
+            s->rssi = cur.rssi;
+        }
+        for (int i = 0; i < nbss; i++)
+            if (state >= S_AUTH && !memcmp(bsses[i].bssid, cur.bssid, 6))
+                s->rssi = bsses[i].rssi;
+        s->rate_kbps = state == S_UP ? rates[rate_idx].kbps : 0;
+        strlcpy(s->message, message, sizeof s->message);
+        strlcpy(s->chip, "Atheros AR9285", sizeof s->chip);
+        return 0;
+    }
+    case WIFI_SCAN:
+        if (state == S_SCAN)
+            return 0;
+        if (state != S_IDLE)
+            return -EBUSY;
+        start_scan();
+        return 0;
+    case WIFI_RESULTS: {
+        struct wifi_bss *out = arg;
+        size_t n = 0;
+        for (int i = 0; i < nbss && n < count; i++, n++) {
+            memset(&out[n], 0, sizeof out[n]);
+            strlcpy(out[n].ssid, bsses[i].ssid, sizeof out[n].ssid);
+            memcpy(out[n].bssid, bsses[i].bssid, 6);
+            out[n].channel = bsses[i].channel;
+            out[n].rssi = bsses[i].rssi;
+            out[n].security = bsses[i].security;
+        }
+        return (int)n;
+    }
+    case WIFI_CONNECT: {
+        const struct wifi_connect *c = arg;
+        if (state != S_IDLE && state != S_UP)
+            return -EBUSY;
+        if (state == S_UP)
+            send_deauth();
+        strlcpy(want_ssid, c->ssid, sizeof want_ssid);
+        size_t plen = strnlen(c->passphrase, sizeof c->passphrase);
+        secure = plen > 0;
+        if (secure) {
+            if (plen < 8 || plen > 63)
+                return -EINVAL;
+            set_state(S_IDLE, "preparing the key");
+            pbkdf2_sha1(c->passphrase, plen, (const uint8_t *)want_ssid, strlen(want_ssid), 4096, pmk, 32);
+        }
+        build_rsn_ie();
+        tries = 0;
+        if (pick_bss()) {
+            begin_connect(timer_ticks());
+        } else {
+            scan_return = 1;
+            start_scan();
+        }
+        return 0;
+    }
+    case WIFI_DISCONNECT:
+        if (state >= S_AUTH)
+            send_deauth();
+        want_ssid[0] = 0;
+        scan_return = 0;
+        fail("disconnected");
+        return 0;
+    }
+    return -EINVAL;
+}
+
+/* ---- start-up ---- */
+
+void wifi_init(void)
+{
+    struct pci_dev list[8], *p = NULL;
+    int n = pci_find_class(0x02, 0x80, 0x00, list, 8);    /* "other network controller" */
+    for (int i = 0; i < n && !p; i++)
+        if (list[i].vendor == 0x168C && list[i].device == 0x002B)
+            p = &list[i];
+    if (!p)
+        return;
+    uint64_t bar = pci_bar(p, 0);
+    if (!bar)
+        return;
+    pci_enable_dma(p);
+    if (ar9285_attach(&hw, mmio_map(bar, 0x10000)) < 0) {
+        boot_warn("Wi-Fi: Atheros AR9285 found but it did not start: %s", hw.err);
+        return;
+    }
+    rxd_phys = dma_alloc_page();
+    txd_phys = dma_alloc_page();
+    if (!rxd_phys || !txd_phys)
+        return;
+    rxd = P2V(rxd_phys);
+    txd = P2V(txd_phys);
+    for (int i = 0; i < NRX; i += 2) {
+        uint64_t a = dma_alloc_page();
+        if (!a)
+            return;
+        rxbuf_phys[i] = a;
+        rxbuf_phys[i + 1] = a + BUFSZ;
+        rxbuf[i] = P2V(a);
+        rxbuf[i + 1] = P2V(a + BUFSZ);
+    }
+    for (int i = 0; i < NTX; i += 2) {
+        uint64_t a = dma_alloc_page();
+        if (!a)
+            return;
+        txbuf_phys[i] = a;
+        txbuf_phys[i + 1] = a + BUFSZ;
+        txbuf[i] = P2V(a);
+        txbuf[i + 1] = P2V(a + BUFSZ);
+    }
+    memcpy(wdev.mac, hw.mac, 6);
+    strlcpy(wdev.name, "Wi-Fi (not connected)", sizeof wdev.name);
+    wdev.link_up = wdev_link;
+    wdev.send = wdev_send;
+    wdev.poll = wdev_poll;
+    present = true;
+    set_state(S_IDLE, "ready");
+    boot_ok("Wi-Fi: Atheros AR9285, MAC %02x:%02x:%02x:%02x:%02x:%02x", hw.mac[0], hw.mac[1], hw.mac[2],
+            hw.mac[3], hw.mac[4], hw.mac[5]);
+    if (!tune(6))
+        boot_warn("Wi-Fi: the radio did not start: %s", hw.err);
+}
