@@ -119,6 +119,28 @@ static int64_t anon_mmap(uint64_t len)
     return (int64_t)addr;
 }
 
+/* Copies a NULL-terminated argv (or envp, unused) array of user pointers into a
+ * kernel-side argv[] of kernel-side strings. Small fixed limits: enough for
+ * BusyBox's own invocations, not a general execve(). */
+#define LX_MAX_ARGV 32
+static int lx_copy_argv(uint64_t uargv, char storage[LX_MAX_ARGV][PATH_MAX], char *argv[LX_MAX_ARGV], int *argc)
+{
+    int n = 0;
+    for (; n < LX_MAX_ARGV; n++) {
+        if (!lok(uargv + n * 8, 8, false))
+            return -EFAULT;
+        uint64_t p = ((uint64_t *)uargv)[n];
+        if (!p)
+            break;
+        int err = lx_copy_path(storage[n], p);
+        if (err)
+            return err;
+        argv[n] = storage[n];
+    }
+    *argc = n;
+    return 0;
+}
+
 static void log_unimplemented(uint64_t n)
 {
     static uint8_t seen[512];
@@ -307,6 +329,24 @@ void linux_syscall(struct regs *r)
             if (mode & TTY_ISIG)  t.c_lflag |= 0x1;    /* ISIG  */
             memcpy((void *)a3, &t, sizeof t);
             ret = 0;
+        } else if (a2 == LINUX_TCSETS || a2 == LINUX_TCSETSW || a2 == LINUX_TCSETSF) {
+            if (!lok(a3, sizeof(struct linux_termios), false)) { ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            struct linux_termios t = *(struct linux_termios *)a3;
+            uint32_t mode = 0;
+            if (t.c_lflag & 0x8) mode |= TTY_ECHO;
+            if (t.c_lflag & 0x2) mode |= TTY_CANON;
+            if (t.c_lflag & 0x1) mode |= TTY_ISIG;
+            int r1 = f->ino->dev->ioctl(f, TIOCSMODE, mode);
+            ret = (r1 < 0) ? r1 : 0;
+        } else if (a2 == LINUX_TIOCGPGRP) {
+            if (!lok(a3, sizeof(int), true)) { ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            ret = f->ino->dev->ioctl(f, TIOCGPGRP, a3);
+        } else if (a2 == LINUX_TIOCSPGRP) {
+            if (!lok(a3, sizeof(int), false)) { ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            ret = f->ino->dev->ioctl(f, TIOCSPGRP, (uint64_t)*(int *)a3);
         } else {
             ret = -ENOTTY;
         }
@@ -393,8 +433,335 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_fork:
+    case LINUX_SYS_vfork:
         ret = proc_fork();
         break;
+    case LINUX_SYS_clone:
+        ret = (a1 == 17 /* SIGCHLD, no other flags */) ? proc_fork() : -ENOSYS;
+        break;
+    case LINUX_SYS_execve: {
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a1);
+        if (err) { ret = err; break; }
+        static char storage[LX_MAX_ARGV][PATH_MAX];
+        static char *argv[LX_MAX_ARGV];
+        int argc = 0;
+        err = a2 ? lx_copy_argv(a2, storage, argv, &argc) : 0;
+        if (err) { ret = err; break; }
+        for (int i = 0; i < MAX_FDS; i++)
+            if ((current->fd_cloexec >> i) & 1) {
+                if (current->fds[i]) { file_close(current->fds[i]); current->fds[i] = NULL; }
+                current->fd_cloexec &= ~(1u << i);
+            }
+        ret = proc_exec(path, argv, argc);
+        break;
+    }
+    case LINUX_SYS_wait4: {
+        int status = 0;
+        int r1 = proc_waitpid((int)(int64_t)a1, &status, (int)a3);
+        if (r1 >= 0 && a2 && lok(a2, 4, true))
+            *(int *)a2 = status;
+        ret = r1;
+        break;
+    }
+    case LINUX_SYS_kill:
+        ret = ((int64_t)a1 < 0) ? proc_kill_group(-(int)(int64_t)a1, (int)a2) : proc_kill((int)a1, (int)a2);
+        break;
+    case LINUX_SYS_lstat:
+        ret = do_stat_path(a1, a2);
+        break;
+    case LINUX_SYS_fcntl: {
+        struct file *f = lx_getf(a1);
+        if (!f) { ret = -EBADF; break; }
+        switch (a2) {
+        case LINUX_F_GETFD:
+            ret = (current->fd_cloexec >> a1) & 1;
+            break;
+        case LINUX_F_SETFD:
+            if (a3 & LINUX_FD_CLOEXEC) current->fd_cloexec |= (1u << a1);
+            else current->fd_cloexec &= ~(1u << a1);
+            ret = 0;
+            break;
+        case LINUX_F_GETFL:
+            ret = f->flags;
+            break;
+        case LINUX_F_SETFL:
+            f->flags = (f->flags & ~LINUX_O_NONBLOCK) | ((int)a3 & LINUX_O_NONBLOCK);
+            ret = 0;
+            break;
+        case LINUX_F_DUPFD:
+        case LINUX_F_DUPFD_CLOEXEC: {
+            int nfd = -1;
+            for (uint64_t i = a3; i < MAX_FDS; i++)
+                if (!current->fds[i]) { nfd = (int)i; break; }
+            if (nfd < 0) { ret = -EMFILE; break; }
+            current->fds[nfd] = file_dup(f);
+            if (a2 == LINUX_F_DUPFD_CLOEXEC) current->fd_cloexec |= (1u << nfd);
+            ret = nfd;
+            break;
+        }
+        default:
+            ret = -EINVAL;
+        }
+        break;
+    }
+    case LINUX_SYS_access: {
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a1);
+        if (err) { ret = err; break; }
+        struct inode *ino = vfs_lookup(path, &err);
+        ret = ino ? 0 : err;
+        break;
+    }
+    case LINUX_SYS_faccessat: {
+        if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a2);
+        if (err) { ret = err; break; }
+        struct inode *ino = vfs_lookup(path, &err);
+        ret = ino ? 0 : err;
+        break;
+    }
+    case LINUX_SYS_chdir: {
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a1);
+        if (err) { ret = err; break; }
+        struct inode *ino = vfs_lookup(path, &err);
+        if (!ino) { ret = err; break; }
+        if (!S_ISDIR(ino->mode)) { ret = -ENOTDIR; break; }
+        current->cwd = ino;
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_fchdir: {
+        struct file *f = lx_getf(a1);
+        if (!f || !f->ino) { ret = -EBADF; break; }
+        if (!S_ISDIR(f->ino->mode)) { ret = -ENOTDIR; break; }
+        current->cwd = f->ino;
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_mkdir: {
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a1);
+        ret = err ? err : vfs_mkdir(path);
+        break;
+    }
+    case LINUX_SYS_mkdirat: {
+        if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a2);
+        ret = err ? err : vfs_mkdir(path);
+        break;
+    }
+    case LINUX_SYS_rmdir:
+    case LINUX_SYS_unlink: {
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a1);
+        ret = err ? err : vfs_unlink(path);
+        break;
+    }
+    case LINUX_SYS_unlinkat: {
+        if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
+        char path[PATH_MAX];
+        int err = lx_copy_path(path, a2);
+        ret = err ? err : vfs_unlink(path);
+        break;
+    }
+    case LINUX_SYS_rename:
+    case LINUX_SYS_renameat:
+    case LINUX_SYS_renameat2: {
+        uint64_t op = n == LINUX_SYS_rename ? a1 : a2;
+        uint64_t np = n == LINUX_SYS_rename ? a2 : a4;
+        if (n != LINUX_SYS_rename) {
+            if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
+            if (n == LINUX_SYS_renameat2 && (int64_t)a3 != LINUX_AT_FDCWD && (int64_t)a3 < 0) { ret = -EBADF; break; }
+        }
+        if (n == LINUX_SYS_renameat2) {
+            /* r->r10 already used as a4 for the dirfd above on this 5-arg call; the real
+             * flags arg (5th) isn't available via the 4-register decode this dispatcher
+             * uses, so only the common flags==0 case is supported. */
+        }
+        char oldp[PATH_MAX], newp[PATH_MAX];
+        int err = lx_copy_path(oldp, op);
+        if (!err) err = lx_copy_path(newp, np);
+        ret = err ? err : vfs_rename(oldp, newp);
+        break;
+    }
+    case LINUX_SYS_readlink:
+    case LINUX_SYS_readlinkat:
+        ret = -EINVAL; /* MonisFS has no symlinks */
+        break;
+    case LINUX_SYS_umask: {
+        uint32_t old = current->umask;
+        current->umask = (uint32_t)a1 & 0777;
+        ret = old;
+        break;
+    }
+    case LINUX_SYS_pread64:
+    case LINUX_SYS_pwrite64: {
+        struct file *f = lx_getf(a1);
+        if (!f) { ret = -EBADF; break; }
+        bool w = (n == LINUX_SYS_pwrite64);
+        if (!lok(a2, a3, w)) { ret = -EFAULT; break; }
+        int64_t saved = (int64_t)f->off;
+        int64_t s1 = vfs_seek(f, (int64_t)a4, SEEK_SET);
+        if (s1 < 0) { ret = s1; break; }
+        ret = w ? vfs_write(f, (const void *)a2, a3) : vfs_read(f, (void *)a2, a3);
+        vfs_seek(f, saved, SEEK_SET);
+        break;
+    }
+    case LINUX_SYS_readv: {
+        struct file *f = lx_getf(a1);
+        if (!f) { ret = -EBADF; break; }
+        if (!lok(a2, a3 * 16, true)) { ret = -EFAULT; break; }
+        const struct { uint64_t base; uint64_t len; } *iov = (const void *)a2;
+        int64_t total = 0;
+        for (uint64_t i = 0; i < a3; i++) {
+            if (!iov[i].len)
+                continue;
+            if (!lok(iov[i].base, iov[i].len, true)) { ret = total ? total : -EFAULT; goto done; }
+            ssize_t r1 = vfs_read(f, (void *)iov[i].base, iov[i].len);
+            if (r1 < 0) { ret = total ? total : r1; goto done; }
+            total += r1;
+            if ((size_t)r1 < iov[i].len)
+                break;
+        }
+        ret = total;
+        break;
+    }
+    case LINUX_SYS_dup: {
+        struct file *f = lx_getf(a1);
+        ret = !f ? -EBADF : fd_alloc(current, file_dup(f));
+        break;
+    }
+    case LINUX_SYS_dup2:
+    case LINUX_SYS_dup3: {
+        struct file *f = lx_getf(a1);
+        if (!f) { ret = -EBADF; break; }
+        if (a2 >= MAX_FDS) { ret = -EBADF; break; }
+        if (a1 == a2) { ret = (n == LINUX_SYS_dup3) ? -EINVAL : (int64_t)a2; break; }
+        if (current->fds[a2])
+            file_close(current->fds[a2]);
+        current->fds[a2] = file_dup(f);
+        current->fd_cloexec &= ~(1u << a2);
+        ret = (int64_t)a2;
+        break;
+    }
+    case LINUX_SYS_pipe:
+    case LINUX_SYS_pipe2: {
+        if (!lok(a1, 8, true)) { ret = -EFAULT; break; }
+        struct file *rd, *wr;
+        int err = pipe_create(&rd, &wr);
+        if (err) { ret = err; break; }
+        int rfd = fd_alloc(current, rd), wfd = fd_alloc(current, wr);
+        if (rfd < 0 || wfd < 0) {
+            if (rfd >= 0) current->fds[rfd] = NULL;
+            if (wfd >= 0) current->fds[wfd] = NULL;
+            file_close(rd); file_close(wr);
+            ret = -EMFILE; break;
+        }
+        ((int *)a1)[0] = rfd;
+        ((int *)a1)[1] = wfd;
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_getppid:
+        ret = current->ppid;
+        break;
+    case LINUX_SYS_getpgid: {
+        struct task *t = a1 ? task_find((int)a1) : current;
+        ret = t ? t->pgid : -ESRCH;
+        break;
+    }
+    case LINUX_SYS_setpgid: {
+        struct task *t = a1 ? task_find((int)a1) : current;
+        if (!t) { ret = -ESRCH; break; }
+        t->pgid = a2 ? (int)a2 : t->pid;
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_getpgrp:
+        ret = current->pgid;
+        break;
+    case LINUX_SYS_setsid:
+        current->pgid = current->pid;
+        ret = current->pid;
+        break;
+    case LINUX_SYS_sysinfo: {
+        if (!lok(a1, sizeof(struct linux_sysinfo), true)) { ret = -EFAULT; break; }
+        struct linux_sysinfo si;
+        memset(&si, 0, sizeof si);
+        si.uptime = (int64_t)(timer_ticks() / 1000);
+        si.mem_unit = 1;
+        si.procs = (uint16_t)task_count();
+        memcpy((void *)a1, &si, sizeof si);
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_nanosleep: {
+        if (!lok(a1, sizeof(struct linux_timespec), false)) { ret = -EFAULT; break; }
+        struct linux_timespec ts = *(struct linux_timespec *)a1;
+        sleep_ms((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+        if (a2 && lok(a2, sizeof(struct linux_timespec), true))
+            memset((void *)a2, 0, sizeof(struct linux_timespec));
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_clock_nanosleep: {
+        if (!lok(a3, sizeof(struct linux_timespec), false)) { ret = -EFAULT; break; }
+        struct linux_timespec ts = *(struct linux_timespec *)a3;
+        sleep_ms((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_sched_yield:
+        schedule();
+        ret = 0;
+        break;
+    case LINUX_SYS_gettimeofday: {
+        if (a1 && lok(a1, sizeof(struct linux_timeval), true)) {
+            uint64_t ms = timer_ticks();
+            struct linux_timeval tv = { (int64_t)(ms / 1000), (int64_t)(ms % 1000) * 1000 };
+            memcpy((void *)a1, &tv, sizeof tv);
+        }
+        ret = 0;
+        break;
+    }
+    case LINUX_SYS_time: {
+        int64_t sec = (int64_t)(timer_ticks() / 1000);
+        if (a1 && lok(a1, 8, true))
+            *(int64_t *)a1 = sec;
+        ret = sec;
+        break;
+    }
+    case LINUX_SYS_times: {
+        if (a1 && lok(a1, sizeof(struct linux_tms), true))
+            memset((void *)a1, 0, sizeof(struct linux_tms));
+        ret = (int64_t)(timer_ticks() / 10);
+        break;
+    }
+    case LINUX_SYS_getrusage:
+        if (a2 && lok(a2, sizeof(struct linux_rusage), true))
+            memset((void *)a2, 0, sizeof(struct linux_rusage));
+        ret = 0;
+        break;
+    case LINUX_SYS_statfs:
+    case LINUX_SYS_fstatfs: {
+        uint64_t bufp = a2;
+        if (n == LINUX_SYS_statfs) bufp = a2; /* path in a1, buf in a2 already */
+        if (!lok(bufp, sizeof(struct linux_statfs), true)) { ret = -EFAULT; break; }
+        struct linux_statfs sf;
+        memset(&sf, 0, sizeof sf);
+        sf.f_type = 0x4d6f6e73; /* "Mons" */
+        sf.f_bsize = 4096;
+        sf.f_blocks = sf.f_bfree = sf.f_bavail = 1u << 20;
+        sf.f_files = sf.f_ffree = 1u << 16;
+        sf.f_namelen = NAME_MAX;
+        memcpy((void *)bufp, &sf, sizeof sf);
+        ret = 0;
+        break;
+    }
     default:
         log_unimplemented(n);
         ret = -ENOSYS;

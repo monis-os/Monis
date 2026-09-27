@@ -234,6 +234,7 @@ struct winsize {
 #define TIOCGMODE     0x5401  /* -> current mode bits                   */
 #define TIOCSMODE     0x5402  /* arg = new mode bits (keeps full lines) */
 #define TIOCSPGRP     0x5410  /* arg = foreground process group         */
+#define TIOCGPGRP     0x540F  /* -> foreground process group            */
 #define FIONREAD      0x541B  /* arg = int *: bytes readable now (pipes) */
 #define TIOCGWINSZ    0x5413  /* arg = struct winsize *                 */
 #define TIOCSKEYMAP   0x5480  /* arg = KEYMAP_*                         */

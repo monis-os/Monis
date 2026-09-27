@@ -377,6 +377,8 @@ int proc_fork(void)
     c->personality = p->personality;     /* fork keeps the personality and fs_base */
     c->fs_base = p->fs_base;
     c->mmap_next = p->mmap_next;
+    c->fd_cloexec = p->fd_cloexec;
+    c->umask = p->umask;
     for (int i = 0; i < MAX_FDS; i++)
         if (p->fds[i])
             c->fds[i] = file_dup(p->fds[i]);

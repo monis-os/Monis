@@ -38,6 +38,8 @@ struct task {
     int exit_code;
     bool killed;
     int kill_code;
+    uint32_t fd_cloexec;        /* bit i set => fds[i] closes on execve (Linux personality) */
+    uint32_t umask;             /* Linux personality umask(); Monis tasks don't use it */
     uint64_t cpu_ticks;
     uint64_t start_tick;
     struct task *next;

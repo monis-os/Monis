@@ -97,8 +97,43 @@ struct linux_termios {
 /* ioctls this kernel understands from a Linux task */
 #define LINUX_TCGETS     0x5401
 #define LINUX_TCSETS     0x5402
+#define LINUX_TCSETSW    0x5403
+#define LINUX_TCSETSF    0x5404
+#define LINUX_TIOCGPGRP  0x540F
+#define LINUX_TIOCSPGRP  0x5410
 #define LINUX_TIOCGWINSZ 0x5413
 #define LINUX_TIOCSWINSZ 0x5414
+
+/* ---- sysinfo/times/rusage/statfs: "plausible numbers", zeroed otherwise ---- */
+struct linux_sysinfo {
+    int64_t  uptime;
+    uint64_t loads[3];
+    uint64_t totalram, freeram, sharedram, bufferram;
+    uint64_t totalswap, freeswap;
+    uint16_t procs;
+    uint16_t pad;
+    uint64_t totalhigh, freehigh;
+    uint32_t mem_unit;
+    char     _f[20 - 2 * sizeof(uint64_t) - sizeof(uint32_t)];
+};
+
+struct linux_tms {
+    int64_t tms_utime, tms_stime, tms_cutime, tms_cstime;
+};
+
+struct linux_rusage {
+    struct linux_timeval ru_utime, ru_stime;
+    int64_t ru_pad[14];
+};
+
+struct linux_statfs {
+    int64_t  f_type, f_bsize;
+    uint64_t f_blocks, f_bfree, f_bavail;
+    uint64_t f_files, f_ffree;
+    int32_t  f_fsid[2];
+    int64_t  f_namelen, f_frsize, f_flags;
+    int64_t  f_spare[4];
+};
 
 /* ---- signals: just enough to store/no-op rt_sigaction/rt_sigprocmask ---- */
 struct linux_sigaction {
@@ -160,6 +195,7 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_close           3
 #define LINUX_SYS_stat            4
 #define LINUX_SYS_fstat           5
+#define LINUX_SYS_lstat           6
 #define LINUX_SYS_lseek           8
 #define LINUX_SYS_mmap            9
 #define LINUX_SYS_munmap          11
@@ -167,30 +203,84 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_rt_sigaction    13
 #define LINUX_SYS_rt_sigprocmask  14
 #define LINUX_SYS_ioctl           16
+#define LINUX_SYS_pread64         17
+#define LINUX_SYS_pwrite64        18
+#define LINUX_SYS_readv           19
 #define LINUX_SYS_writev          20
+#define LINUX_SYS_access          21
+#define LINUX_SYS_pipe            22
+#define LINUX_SYS_sched_yield     24
 #define LINUX_SYS_madvise         28
+#define LINUX_SYS_dup             32
+#define LINUX_SYS_dup2            33
+#define LINUX_SYS_nanosleep       35
 #define LINUX_SYS_getpid          39
 #define LINUX_SYS_clone           56
 #define LINUX_SYS_fork            57
+#define LINUX_SYS_vfork           58
 #define LINUX_SYS_execve          59
 #define LINUX_SYS_exit            60
 #define LINUX_SYS_wait4           61
+#define LINUX_SYS_kill            62
 #define LINUX_SYS_uname           63
+#define LINUX_SYS_fcntl           72
 #define LINUX_SYS_getcwd          79
 #define LINUX_SYS_getdents64      217
+#define LINUX_SYS_chdir           80
+#define LINUX_SYS_fchdir          81
+#define LINUX_SYS_rename          82
+#define LINUX_SYS_mkdir           83
+#define LINUX_SYS_rmdir           84
+#define LINUX_SYS_unlink          87
+#define LINUX_SYS_readlink        89
+#define LINUX_SYS_umask           95
+#define LINUX_SYS_gettimeofday    96
+#define LINUX_SYS_getrusage       98
+#define LINUX_SYS_sysinfo         99
+#define LINUX_SYS_times           100
 #define LINUX_SYS_getuid          102
 #define LINUX_SYS_getgid          104
+#define LINUX_SYS_setpgid         109
+#define LINUX_SYS_getppid         110
+#define LINUX_SYS_getpgrp         111
+#define LINUX_SYS_setsid          112
 #define LINUX_SYS_geteuid         107
 #define LINUX_SYS_getegid         108
+#define LINUX_SYS_getpgid         121
+#define LINUX_SYS_statfs          137
+#define LINUX_SYS_fstatfs         138
 #define LINUX_SYS_arch_prctl      158
 #define LINUX_SYS_gettid          186
+#define LINUX_SYS_time            201
 #define LINUX_SYS_clock_gettime   228
+#define LINUX_SYS_clock_nanosleep 230
 #define LINUX_SYS_exit_group      231
 #define LINUX_SYS_openat          257
+#define LINUX_SYS_mkdirat         258
 #define LINUX_SYS_newfstatat      262
+#define LINUX_SYS_unlinkat        263
+#define LINUX_SYS_renameat        264
+#define LINUX_SYS_readlinkat      267
+#define LINUX_SYS_faccessat       269
 #define LINUX_SYS_set_tid_address 218
 #define LINUX_SYS_prlimit64       302
+#define LINUX_SYS_dup3            292
+#define LINUX_SYS_pipe2           293
+#define LINUX_SYS_renameat2       316
 #define LINUX_SYS_getrandom       318
+
+#define LINUX_AT_REMOVEDIR 0x200
+
+#define LINUX_F_DUPFD         0
+#define LINUX_F_GETFD         1
+#define LINUX_F_SETFD         2
+#define LINUX_F_GETFL         3
+#define LINUX_F_SETFL         4
+#define LINUX_F_DUPFD_CLOEXEC 1030
+#define LINUX_FD_CLOEXEC      1
+#define LINUX_O_NONBLOCK      0x800
+
+#define LINUX_WNOHANG 1
 
 /* mmap: anonymous only (linux_syscall() rejects file-backed mappings) */
 #define LINUX_PROT_READ   0x1
