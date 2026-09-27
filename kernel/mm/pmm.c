@@ -10,6 +10,13 @@ extern char _kernel_phys_start[], _kernel_end[];
 static uint8_t *bitmap;
 static uint64_t bitmap_bytes, max_pfn, free_count, total_count, hint, usable_top;
 
+/* One refcount per usable frame (indexed by PFN), for COW sharing (WP-191). Frames
+ * outside [0, max_pfn) - MMIO, framebuffer, anything not handed out by pmm_alloc* -
+ * have no entry and must never be passed to page_ref/page_unref. */
+struct page_info { uint32_t refs; };
+static struct page_info *pages;
+static bool warned_bad_free;
+
 struct range {
     uint64_t start, end;
 };
@@ -17,6 +24,32 @@ struct range {
 static inline bool frame_used(uint64_t pfn) { return bitmap[pfn >> 3] & (1u << (pfn & 7)); }
 static inline void frame_set(uint64_t pfn)  { bitmap[pfn >> 3] |= (uint8_t)(1u << (pfn & 7)); }
 static inline void frame_clr(uint64_t pfn)  { bitmap[pfn >> 3] &= (uint8_t)~(1u << (pfn & 7)); }
+
+/* Find `bytes` of contiguous available memory below 4 GiB, clear of `nresv` reserved
+ * ranges (used for both the bitmap and the page_info array, in that order). */
+static uint64_t find_room(struct range *resv, int nresv, uint64_t bytes)
+{
+    for (uint32_t i = 0; i < bootinfo.mmap_count; i++) {
+        struct mb2_mmap_entry *e = &bootinfo.mmap[i];
+        if (e->type != MB2_MMAP_AVAILABLE)
+            continue;
+        uint64_t s = ALIGN_UP(MAX(e->addr, 0x100000ULL), PAGE_SIZE);
+        uint64_t end = MIN(e->addr + e->len, 0x100000000ULL);
+        bool moved = true;
+        while (moved && s + bytes <= end) {
+            moved = false;
+            for (int r = 0; r < nresv; r++) {
+                if (s < resv[r].end && s + bytes > resv[r].start) {
+                    s = ALIGN_UP(resv[r].end, PAGE_SIZE);
+                    moved = true;
+                }
+            }
+        }
+        if (s + bytes <= end)
+            return s;
+    }
+    return 0;
+}
 
 static void reserve(uint64_t start, uint64_t end)
 {
@@ -52,31 +85,23 @@ void pmm_init(void)
     bitmap_bytes = (max_pfn + 7) / 8;
 
     /* Find room for the bitmap: available, below 4 GiB, clear of everything reserved. */
-    uint64_t bm = 0;
-    for (uint32_t i = 0; i < bootinfo.mmap_count && !bm; i++) {
-        struct mb2_mmap_entry *e = &bootinfo.mmap[i];
-        if (e->type != MB2_MMAP_AVAILABLE)
-            continue;
-        uint64_t s = ALIGN_UP(MAX(e->addr, 0x100000ULL), PAGE_SIZE);
-        uint64_t end = MIN(e->addr + e->len, 0x100000000ULL);
-        bool moved = true;
-        while (moved && s + bitmap_bytes <= end) {
-            moved = false;
-            for (int r = 0; r < nresv; r++) {
-                if (s < resv[r].end && s + bitmap_bytes > resv[r].start) {
-                    s = ALIGN_UP(resv[r].end, PAGE_SIZE);
-                    moved = true;
-                }
-            }
-        }
-        if (s + bitmap_bytes <= end)
-            bm = s;
-    }
+    uint64_t bm = find_room(resv, nresv, bitmap_bytes);
     if (!bm)
         panic("PMM: no room for the frame bitmap (%lu bytes)", (unsigned long)bitmap_bytes);
 
+    /* Find room for the page_info array the same way, now also avoiding the bitmap. */
+    uint64_t pages_bytes = max_pfn * sizeof(struct page_info);
+    struct range resv2[4 + BOOT_MAX_MODS];
+    memcpy(resv2, resv, (size_t)nresv * sizeof resv[0]);
+    resv2[nresv] = (struct range){ bm, bm + bitmap_bytes };
+    uint64_t pg = find_room(resv2, nresv + 1, pages_bytes);
+    if (!pg)
+        panic("PMM: no room for the page_info array (%lu bytes)", (unsigned long)pages_bytes);
+
     bitmap = P2V(bm);
     memset(bitmap, 0xFF, bitmap_bytes);
+    pages = P2V(pg);
+    memset(pages, 0, pages_bytes);
     free_count = 0;
     for (uint32_t i = 0; i < bootinfo.mmap_count; i++) {
         struct mb2_mmap_entry *e = &bootinfo.mmap[i];
@@ -95,6 +120,7 @@ void pmm_init(void)
     for (int r = 0; r < nresv; r++)
         reserve(resv[r].start, resv[r].end);
     reserve(bm, bm + bitmap_bytes);
+    reserve(pg, pg + pages_bytes);
     hint = 0x100000 / PAGE_SIZE;
 }
 
@@ -113,6 +139,7 @@ uint64_t pmm_alloc(void)
                 frame_set(pfn);
                 free_count--;
                 hint = pfn + 1;
+                pages[pfn].refs = 1;
                 return pfn * PAGE_SIZE;
             }
         }
@@ -135,10 +162,42 @@ void pmm_free(uint64_t phys)
         kprintf("pmm: bad free of %p\n", (void *)phys);
         return;
     }
+    if (pages[pfn].refs > 1 && !warned_bad_free) {
+        warned_bad_free = true;
+        kprintf("pmm: pmm_free of %p with refs=%u (bug: use page_unref)\n",
+                (void *)phys, pages[pfn].refs);
+    }
+    pages[pfn].refs = 0;
     frame_clr(pfn);
     free_count++;
     if (pfn < hint)
         hint = pfn;
+}
+
+void page_ref(uint64_t phys)
+{
+    uint64_t pfn = phys / PAGE_SIZE;
+    if (pfn >= max_pfn)
+        return;                            /* not pmm-managed (MMIO/framebuffer): no-op */
+    pages[pfn].refs++;
+}
+
+void page_unref(uint64_t phys)
+{
+    uint64_t pfn = phys / PAGE_SIZE;
+    if (pfn >= max_pfn)
+        return;                            /* not pmm-managed: nothing to release */
+    if (pages[pfn].refs > 1) {
+        pages[pfn].refs--;
+        return;
+    }
+    pmm_free(phys);
+}
+
+uint32_t page_refs(uint64_t phys)
+{
+    uint64_t pfn = phys / PAGE_SIZE;
+    return pfn >= max_pfn ? 0 : pages[pfn].refs;
 }
 
 uint64_t pmm_total_pages(void) { return total_count; }

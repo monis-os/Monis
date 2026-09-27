@@ -2,6 +2,7 @@
 #include "arch.h"
 #include "lib.h"
 #include "sched.h"
+#include "mm.h"
 
 struct idt_gate {
     uint16_t off_lo;
@@ -95,6 +96,17 @@ void isr_dispatch(struct regs *r)
     bool from_user = (r->cs & 3) == 3;
 
     if (v < 32) {
+        /* Copy-on-write: a write fault (err bit 1) on a present page (err bit 0)
+         * whose PTE carries PTE_COW is resolved here and execution resumes at the
+         * faulting instruction - whether the fault came from user mode or from the
+         * kernel writing into a user buffer on its behalf (e.g. a syscall that
+         * didn't pre-resolve it through uok()/vmm_user_ok). Everything else keeps
+         * today's behaviour. */
+        if (v == 14 && (r->err & 3) == 3 && current && current->pid > 0) {
+            uint64_t fault_va = read_cr2();
+            if (fault_va < USER_TOP && vmm_resolve_cow(current->pml4, fault_va))
+                return;
+        }
         if (from_user && current->pid > 0)
             user_fault(r);
         panic_regs(r, "%s in kernel mode", exception_name(v));

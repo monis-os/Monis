@@ -279,7 +279,7 @@ void linux_syscall(struct regs *r)
         for (uint64_t va = ALIGN_DOWN(a1, PAGE_SIZE); va < a1 + len; va += PAGE_SIZE) {
             uint64_t f = vmm_unmap(current->pml4, va);
             if (f)
-                pmm_free(f);
+                page_unref(f);
         }
         ret = 0;
         break;

@@ -535,7 +535,7 @@ int64_t proc_sbrk(int64_t incr)
         for (uint64_t va = ALIGN_UP(newbrk, PAGE_SIZE); va < ALIGN_UP(old, PAGE_SIZE); va += PAGE_SIZE) {
             uint64_t f = vmm_unmap(current->pml4, va);
             if (f)
-                pmm_free(f);
+                page_unref(f);
         }
     }
     current->brk = newbrk;

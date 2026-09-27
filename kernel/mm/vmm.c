@@ -144,7 +144,7 @@ void vmm_free_space(uint64_t pml4)
                 uint64_t *t1 = tbl(t2[i2]);
                 for (int i1 = 0; i1 < 512; i1++)
                     if (t1[i1] & PTE_P)
-                        pmm_free(t1[i1] & PTE_ADDR);
+                        page_unref(t1[i1] & PTE_ADDR);
                 pmm_free(t2[i2] & PTE_ADDR);
             }
             pmm_free(t3[i3] & PTE_ADDR);
@@ -154,6 +154,18 @@ void vmm_free_space(uint64_t pml4)
     pmm_free(pml4);
 }
 
+/* Fork: share frames with COW instead of eagerly copying them.
+ *   writable page  -> both PTEs become read-only + PTE_COW, refcount bumped
+ *   read-only page -> simply shared (no fault will ever try to write it)
+ * A present user page whose frame is outside the pmm range (phys >= usable_top,
+ * e.g. a hypothetical direct MMIO/framebuffer mapping) is never refcounted or
+ * shared this way - the pmm has no page_info entry for it, so page_ref/unref on
+ * it would silently do nothing and the frame could end up used by both address
+ * spaces with no way to know when it's safe to unmap the device resource. Those
+ * pages keep the old eager-copy behaviour. In this kernel today no such mapping
+ * exists (checked: kernel/gui/gui.c never calls vmm_map for the framebuffer or
+ * app window surfaces - present() copies through uok()'d user memory instead),
+ * so this branch is currently dead but kept as a safety net. */
 uint64_t vmm_clone_space(uint64_t src)
 {
     uint64_t dst = vmm_new_space();
@@ -177,19 +189,66 @@ uint64_t vmm_clone_space(uint64_t src)
                     if (!(e & PTE_P))
                         continue;
                     uint64_t va = (i4 << 39) | (i3 << 30) | (i2 << 21) | (i1 << 12);
-                    uint64_t np = pmm_alloc();
-                    if (!np || vmm_map(dst, va, np, e & (PTE_W | PTE_U | PTE_NX)) < 0) {
-                        if (np)
-                            pmm_free(np);
+                    uint64_t frame = e & PTE_ADDR;
+
+                    if (frame >= pmm_usable_top()) {
+                        /* Not pmm RAM: fall back to the old eager copy. */
+                        uint64_t np = pmm_alloc();
+                        if (!np || vmm_map(dst, va, np, e & (PTE_W | PTE_U | PTE_NX)) < 0) {
+                            if (np)
+                                pmm_free(np);
+                            vmm_free_space(dst);
+                            return 0;
+                        }
+                        memcpy(P2V(np), P2V(frame), PAGE_SIZE);
+                        continue;
+                    }
+
+                    uint64_t flags = e & (PTE_U | PTE_NX);
+                    if (e & PTE_W) {
+                        s1[i1] = (e & ~PTE_W) | PTE_COW;       /* parent becomes COW too */
+                        flags |= PTE_COW;
+                    } else if (e & PTE_COW) {
+                        flags |= PTE_COW;
+                    }
+                    /* else: already read-only, plain share */
+                    page_ref(frame);
+                    if (vmm_map(dst, va, frame, flags) < 0) {
+                        page_unref(frame);
                         vmm_free_space(dst);
                         return 0;
                     }
-                    memcpy(P2V(np), P2V(e & PTE_ADDR), PAGE_SIZE);
                 }
             }
         }
     }
+    if (vmm_current() == (src & PTE_ADDR))
+        write_cr3(src);                    /* reload CR3: parent's now-COW PTEs must be re-walked */
     return dst;
+}
+
+/* Resolve a copy-on-write write fault at `va` in address space `pml4`. Returns
+ * false if the page isn't a COW page (caller should treat the fault as fatal). */
+bool vmm_resolve_cow(uint64_t pml4, uint64_t va)
+{
+    uint64_t *pte = walk(pml4, va, false);
+    if (!pte || !(*pte & PTE_P) || !(*pte & PTE_COW))
+        return false;
+    uint64_t frame = *pte & PTE_ADDR;
+    uint64_t flags = (*pte & (PTE_U | PTE_NX)) | PTE_W;
+    if (page_refs(frame) <= 1) {
+        *pte = (frame & PTE_ADDR) | flags | PTE_P;     /* sole owner: just make it writable */
+    } else {
+        uint64_t np = pmm_alloc();
+        if (!np)
+            return false;                              /* OOM: let the caller kill the task */
+        memcpy(P2V(np), P2V(frame), PAGE_SIZE);
+        *pte = (np & PTE_ADDR) | flags | PTE_P;
+        page_unref(frame);
+    }
+    if (vmm_current() == (pml4 & PTE_ADDR))
+        invlpg(va);
+    return true;
 }
 
 uint64_t vmm_user_pages(uint64_t pml4)
@@ -227,8 +286,12 @@ bool vmm_user_ok(uint64_t pml4, uint64_t va, uint64_t len, bool write)
         return false;
     for (uint64_t p = ALIGN_DOWN(va, PAGE_SIZE); p < va + len; p += PAGE_SIZE) {
         uint64_t e = vmm_query(pml4, p);
-        if (!(e & PTE_P) || !(e & PTE_U) || (write && !(e & PTE_W)))
+        if (!(e & PTE_P) || !(e & PTE_U))
             return false;
+        if (write && !(e & PTE_W)) {
+            if (!(e & PTE_COW) || !vmm_resolve_cow(pml4, p))
+                return false;
+        }
     }
     return true;
 }
