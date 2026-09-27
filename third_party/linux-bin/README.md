@@ -12,3 +12,45 @@ Linux-personality program (WP-187 step 4).
 
 Installed into the image at `/linux/bin/busybox` by the Makefile (see the
 `INITRD` rule); not built from source.
+
+`glibc-hello`, `threads`, `forkexec`: static **glibc** (not musl) test binaries
+for WP-195 (Stage 3: threads + futex). Built on the WSL host with
+`gcc -static -O2 [-pthread] -o <name> <name>.c` from the `.c` files next to
+them in this directory, then checked in prebuilt like `busybox`/`vmtest-linux`
+above (the Monis build has no glibc toolchain of its own).
+
+- `glibc-hello.c`: printf + argv/environ, the simplest static-glibc startup
+  exercise.
+- `threads.c`: 8 `pthread_create`/`pthread_join` workers incrementing a
+  shared counter under a `pthread_mutex_t` (100000 increments each), a
+  `pthread_cond_t` ping-pong between 2 threads (1000 round trips), and
+  `__thread` TLS with a distinct value per thread.
+- `forkexec.c`: `posix_spawn()` of `/linux/bin/busybox echo ...` + `waitpid()`.
+
+Installed at `/linux/bin/{glibc-hello,threads,forkexec}` by the Makefile.
+Static glibc's startup/pthread/posix_spawn path needs several syscalls musl
+BusyBox never touched; the list actually required, found by `strace`-ing
+these binaries on the WSL host and cross-checking against
+`kernel/linux/linux_syscall.c`, and everything Stage 3 had to add because of
+it:
+- `rseq`, `getrandom`, `set_robust_list`, `set_tid_address`, `prlimit64`,
+  `readlinkat` (`AT_EMPTY_PATH` on `/proc/self/exe`) were already handled by
+  earlier work packages (WP-187/193) or needed no kernel support (`rseq`
+  falls through to the existing default `-ENOSYS` path, which is exactly
+  what a kernel without rseq support is expected to return - static glibc
+  handles that failure internally at startup).
+- `clone3`: not implemented, falls through to `-ENOSYS` (the existing
+  default case) - glibc's `pthread_create()` and `posix_spawn()` both
+  detect that and fall back to the legacy `clone(2)`, which Stage 3 does
+  implement (`proc_clone()` in `kernel/proc/proc.c`).
+- `futex`, `sched_getaffinity`, `sched_setaffinity`, `getcpu`, `membarrier`:
+  added in Stage 3 for pthread's mutex/cond/join and glibc's CPU-count
+  probing at startup.
+- `clone(2)` itself needed two new accepted flag combinations: the
+  `pthread_create` set (`CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM[|SETTLS|
+  PARENT_SETTID|CHILD_CLEARTID]`) and, found only by tracing `forkexec`'s
+  `posix_spawn()` with `clone3` forced to fail (`strace -e inject=clone3:
+  error=ENOSYS`), a *second* combo used by its legacy-`clone(2)` fallback:
+  `CLONE_VM|CLONE_VFORK` with a `SIGCHLD` exit signal and an explicit child
+  stack pointer - distinct from both the thread combo and the plain
+  `fork()`-like case (no sharing flags at all).

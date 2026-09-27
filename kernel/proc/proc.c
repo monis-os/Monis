@@ -472,15 +472,29 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
         log_bad_clone(flags);
         return -EINVAL;
     }
+    bool is_vfork_vm = !is_thread && (flags & (LINUX_CLONE_VM | LINUX_CLONE_VFORK)) ==
+                                      (LINUX_CLONE_VM | LINUX_CLONE_VFORK);
+
     if (is_thread) {
         if ((flags & CLONE_THREAD_MASK) != CLONE_THREAD_MASK) {
+            log_bad_clone(flags);
+            return -EINVAL;
+        }
+    } else if (is_vfork_vm) {
+        /* posix_spawn's legacy-clone(2) fallback once clone3 -> -ENOSYS:
+         * CLONE_VM|CLONE_VFORK, no FS/FILES/SIGHAND sharing (WP-195). */
+        if (flags & (LINUX_CLONE_FS | LINUX_CLONE_FILES | LINUX_CLONE_SIGHAND)) {
+            log_bad_clone(flags);
+            return -EINVAL;
+        }
+        if (sig != 0 && sig != LINUX_SIGCHLD) {
             log_bad_clone(flags);
             return -EINVAL;
         }
     } else {
         if (flags & (LINUX_CLONE_VM | LINUX_CLONE_FS | LINUX_CLONE_FILES | LINUX_CLONE_SIGHAND)) {
             log_bad_clone(flags);
-            return -EINVAL;         /* only the CLONE_THREAD combo may share these */
+            return -EINVAL;         /* only the two combos above may share these */
         }
         if (sig != 0 && sig != LINUX_SIGCHLD) {
             log_bad_clone(flags);
