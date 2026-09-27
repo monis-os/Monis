@@ -10,6 +10,7 @@
 #include "gfx.h"
 #include "persist.h"
 #include "net.h"
+#include "linux.h"
 
 #define MAX_ARGS  32
 #define ARG_BYTES 4096
@@ -700,6 +701,10 @@ static const syscall_fn syscall_table[NR_SYSCALLS] = {
 
 void syscall_dispatch(struct regs *r)
 {
+    if (current->personality == PERS_LINUX) {
+        linux_syscall(r);
+        return;
+    }
     uint64_t n = r->rax;
     int64_t ret = -ENOSYS;
     if (n < NR_SYSCALLS && syscall_table[n])

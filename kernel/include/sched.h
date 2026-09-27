@@ -10,6 +10,9 @@
 
 enum task_state { TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_ZOMBIE };
 
+#define PERS_MONIS  0   /* native Monis ABI: int 0x80, kernel/include/monis/abi.h */
+#define PERS_LINUX  1   /* Linux-compatible ABI, dispatched to linux_syscall()    */
+
 struct file;
 struct inode;
 struct tty;
@@ -30,6 +33,7 @@ struct task {
     void *wait_chan;
     uint64_t wake_tick;
     uint64_t fs_base;           /* FS segment base (user TLS), swapped on context switch */
+    int personality;            /* PERS_MONIS / PERS_LINUX, from the ELF PT_NOTE; kept by fork */
     int exit_code;
     bool killed;
     int kill_code;

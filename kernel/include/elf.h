@@ -5,8 +5,11 @@
 #define ELFCLASS64  2
 #define ELFDATA2LSB 1
 #define ET_EXEC     2
+#define ET_DYN      3
 #define EM_X86_64   62
 #define PT_LOAD     1
+#define PT_INTERP   3
+#define PT_NOTE     4
 #define PF_X        1
 #define PF_W        2
 #define PF_R        4
@@ -38,3 +41,13 @@ typedef struct {
     uint64_t p_memsz;
     uint64_t p_align;
 } Elf64_Phdr;
+
+/* PT_NOTE contents: repeated { Elf64_Nhdr, name[namesz] padded to 4, desc[descsz] padded to 4 }. */
+typedef struct {
+    uint32_t n_namesz;
+    uint32_t n_descsz;
+    uint32_t n_type;
+} Elf64_Nhdr;
+
+#define NOTE_MONIS_NAME "Monis"
+#define NOTE_MONIS_TYPE 1

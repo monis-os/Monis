@@ -15,7 +15,30 @@ static int next_pid = 1;
 
 struct image {
     uint64_t pml4, entry, sp, brk;
+    int personality;
 };
+
+/* Scan PT_NOTE payloads for the Monis identity note; its presence means
+ * PERS_MONIS, its absence PERS_LINUX. */
+static int scan_personality(const uint8_t *data, uint64_t size, const Elf64_Phdr *ph)
+{
+    if (ph->p_offset > size || ph->p_filesz > size - ph->p_offset)
+        return PERS_LINUX;
+    uint64_t off = 0, len = ph->p_filesz;
+    while (off + sizeof(Elf64_Nhdr) <= len) {
+        const Elf64_Nhdr *nh = (const Elf64_Nhdr *)(data + ph->p_offset + off);
+        uint64_t namesz = ALIGN_UP(nh->n_namesz, 4), descsz = ALIGN_UP(nh->n_descsz, 4);
+        uint64_t entry_len = sizeof(Elf64_Nhdr) + namesz + descsz;
+        if (entry_len < sizeof(Elf64_Nhdr) || off + entry_len > len)
+            break;
+        if (nh->n_type == NOTE_MONIS_TYPE && nh->n_namesz == sizeof(NOTE_MONIS_NAME) &&
+            memcmp(data + ph->p_offset + off + sizeof(Elf64_Nhdr), NOTE_MONIS_NAME,
+                   sizeof(NOTE_MONIS_NAME)) == 0)
+            return PERS_MONIS;
+        off += entry_len;
+    }
+    return PERS_LINUX;
+}
 
 static const char *base_name(const char *path)
 {
@@ -94,10 +117,22 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)data;
     if (size < sizeof *eh || memcmp(eh->e_ident, "\x7f" "ELF", 4) != 0 ||
         eh->e_ident[4] != ELFCLASS64 || eh->e_ident[5] != ELFDATA2LSB ||
-        eh->e_type != ET_EXEC || eh->e_machine != EM_X86_64 ||
+        (eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_machine != EM_X86_64 ||
         eh->e_phentsize != sizeof(Elf64_Phdr) || eh->e_phnum == 0 || eh->e_phnum > 32 ||
         eh->e_phoff > size || (uint64_t)eh->e_phnum * sizeof(Elf64_Phdr) > size - eh->e_phoff)
         return -ENOEXEC;
+
+    /* ET_DYN (static-pie) loads at a fixed base, same as ET_EXEC; PT_INTERP means a
+     * dynamic linker is needed, which Monis does not have yet. */
+    const uint64_t base = (eh->e_type == ET_DYN) ? 0x400000 : 0;
+    int personality = PERS_LINUX;
+    const Elf64_Phdr *phdrs0 = (const Elf64_Phdr *)(data + eh->e_phoff);
+    for (int i = 0; i < eh->e_phnum; i++) {
+        if (phdrs0[i].p_type == PT_INTERP)
+            return -ENOEXEC;
+        if (phdrs0[i].p_type == PT_NOTE)
+            personality = scan_personality(data, size, &phdrs0[i]);
+    }
 
     uint64_t pml4 = vmm_new_space();
     if (!pml4)
@@ -107,18 +142,20 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
 
     const uint64_t limit = USER_STACK_TOP - USER_STACK_SIZE;
     uint64_t nx = vmm_nx(), top = 0;
-    const Elf64_Phdr *phdrs = (const Elf64_Phdr *)(data + eh->e_phoff);
+    const Elf64_Phdr *phdrs = phdrs0;
     for (int i = 0; i < eh->e_phnum; i++) {
         const Elf64_Phdr *ph = &phdrs[i];
         if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
             continue;
-        if (ph->p_vaddr < 0x1000 || ph->p_vaddr >= limit || ph->p_memsz > limit - ph->p_vaddr ||
+        if (ph->p_vaddr > limit - base || base + ph->p_vaddr < 0x1000 ||
+            base + ph->p_vaddr >= limit || ph->p_memsz > limit - (base + ph->p_vaddr) ||
             ph->p_filesz > ph->p_memsz || ph->p_offset > size || ph->p_filesz > size - ph->p_offset) {
             err = -ENOEXEC;
             goto fail;
         }
+        uint64_t vaddr = base + ph->p_vaddr;
         uint64_t flags = PTE_U | PTE_W | ((ph->p_flags & PF_X) ? 0 : nx);
-        for (uint64_t va = ALIGN_DOWN(ph->p_vaddr, PAGE_SIZE); va < ph->p_vaddr + ph->p_memsz; va += PAGE_SIZE) {
+        for (uint64_t va = ALIGN_DOWN(vaddr, PAGE_SIZE); va < vaddr + ph->p_memsz; va += PAGE_SIZE) {
             uint64_t e = vmm_query(pml4, va);
             if (e) {
                 if (!(flags & PTE_NX) && (e & PTE_NX))
@@ -133,11 +170,11 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
                 goto fail;
             }
         }
-        memcpy((void *)ph->p_vaddr, data + ph->p_offset, ph->p_filesz);
-        memset((void *)(ph->p_vaddr + ph->p_filesz), 0, ph->p_memsz - ph->p_filesz);
-        top = MAX(top, ph->p_vaddr + ph->p_memsz);
+        memcpy((void *)vaddr, data + ph->p_offset, ph->p_filesz);
+        memset((void *)(vaddr + ph->p_filesz), 0, ph->p_memsz - ph->p_filesz);
+        top = MAX(top, vaddr + ph->p_memsz);
     }
-    if (!top || eh->e_entry < 0x1000 || eh->e_entry >= top) {
+    if (!top || base + eh->e_entry < 0x1000 || base + eh->e_entry >= top) {
         err = -ENOEXEC;
         goto fail;
     }
@@ -174,9 +211,10 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
 
     write_cr3(saved_cr3);
     img->pml4 = pml4;
-    img->entry = eh->e_entry;
+    img->entry = base + eh->e_entry;
     img->sp = sp;
     img->brk = ALIGN_UP(top, PAGE_SIZE);
+    img->personality = personality;
     return 0;
 
 fail:
@@ -209,6 +247,7 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
     }
     t->pml4 = img.pml4;
     t->brk_start = t->brk = img.brk;
+    t->personality = img.personality;
     t->ppid = ppid;
     t->tty = tty;
     t->cwd = vfs_root();
@@ -241,6 +280,8 @@ int proc_fork(void)
     c->brk = p->brk;
     c->cwd = p->cwd;
     c->tty = p->tty;
+    c->personality = p->personality;     /* fork keeps the personality and fs_base */
+    c->fs_base = p->fs_base;
     for (int i = 0; i < MAX_FDS; i++)
         if (p->fds[i])
             c->fds[i] = file_dup(p->fds[i]);
@@ -263,6 +304,10 @@ int proc_exec(const char *path, char *const argv[], int argc)
     write_cr3(img.pml4);
     vmm_free_space(old);
     current->brk_start = current->brk = img.brk;
+    current->personality = img.personality;
+    current->fs_base = 0;                /* exec resets fs_base; MSR takes effect now, not at
+                                           * the next context switch, since we're still `current` */
+    wrmsr(0xC0000100, 0);
     strlcpy(current->name, base_name(path), sizeof current->name);
     set_user_entry(current->tf, &img);
     memcpy(current->fpu, fpu_default_state, sizeof current->fpu);
