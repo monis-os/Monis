@@ -58,6 +58,8 @@ int futex_wait(uint64_t uaddr, uint32_t val, uint32_t bitset, bool has_timeout, 
         return 0;
     if (current->killed)
         return -EINTR;
+    if (signal_check_interrupt())
+        return -EINTR;   /* futex WAIT is never transparently restarted, even with SA_RESTART */
     return -ETIMEDOUT;
 }
 

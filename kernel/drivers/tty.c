@@ -109,7 +109,7 @@ void tty_task_exit(struct task *k)
         return;
     for (struct task *o = task_list; o; o = o->next)
         if (o != k && o->tty == t && o->state != TASK_ZOMBIE && o->pid > 1)
-            proc_kill(o->pid, 129);
+            proc_kill(o->pid, 1);      /* SIGHUP (proc_kill takes a raw signal, WP-200) */
     gui_owner_exited(t->owner);
 }
 
@@ -120,7 +120,25 @@ void tty_input(struct tty *t, char c)
         if (t->term)
             term_write(t->term, "^C\n", 3);
         if (t->fg_pgid > 0)
-            proc_kill_group(t->fg_pgid, 130);
+            proc_kill_group(t->fg_pgid, 2);   /* SIGINT (proc_kill takes a raw signal, WP-200) */
+        wakeup(t);
+        return;
+    }
+    if ((t->mode & TTY_ISIG) && c == 0x1C) {              /* Ctrl+\: SIGQUIT */
+        t->line_len = 0;
+        if (t->term)
+            term_write(t->term, "^\\\n", 3);
+        if (t->fg_pgid > 0)
+            proc_kill_group(t->fg_pgid, 3);
+        wakeup(t);
+        return;
+    }
+    if ((t->mode & TTY_ISIG) && c == 26) {                /* Ctrl+Z: SIGTSTP */
+        t->line_len = 0;
+        if (t->term)
+            term_write(t->term, "^Z\n", 3);
+        if (t->fg_pgid > 0)
+            proc_kill_group(t->fg_pgid, 20);
         wakeup(t);
         return;
     }
@@ -235,6 +253,8 @@ ssize_t tty_read(struct file *f, void *buf, size_t n)
         if ((t->mode & TTY_NONBLOCK) || (f->flags & O_NONBLOCK))
             return -EAGAIN;
         if (current->killed)
+            return -EINTR;
+        if (signal_check_interrupt() && !current->last_sig_restart)
             return -EINTR;
         sleep_on(t);
     }

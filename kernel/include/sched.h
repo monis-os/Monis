@@ -23,6 +23,33 @@ struct tty;
 struct vma;
 struct mm;
 
+/* ---- signals (WP-200, Stage 4) ---- */
+#define NSIG 64
+
+struct k_sigaction {
+    uint64_t handler;      /* 0 = SIG_DFL, 1 = SIG_IGN, else a user address */
+    uint64_t flags;
+    uint64_t restorer;
+    uint64_t mask;
+};
+
+/* Just enough of siginfo_t to rebuild the Linux ABI struct at delivery time. */
+struct minimal_siginfo {
+    int code;
+    int pid;                 /* SIGCHLD: the child's pid */
+    int status;               /* SIGCHLD: wait-status word of the child */
+    uint64_t addr;            /* SIGSEGV/SIGBUS/SIGILL/SIGFPE: faulting address */
+};
+
+/* Handlers + process-directed pending signals, shared by a thread group
+ * (CLONE_SIGHAND is required together with CLONE_THREAD - see proc_clone). */
+struct sighand {
+    struct k_sigaction action[NSIG + 1];    /* index 1..NSIG used */
+    struct minimal_siginfo info[NSIG + 1];
+    uint64_t pending;
+    int users;
+};
+
 /* Shared-by-refcount fd table (CLONE_FILES) and cwd/umask (CLONE_FS), WP-195. */
 struct files {
     struct file *fds[MAX_FDS];
@@ -57,8 +84,23 @@ struct task {
     int exit_code;
     bool killed;
     int kill_code;
+    bool exit_signaled;          /* WP-200: exit_code holds sig|0x80(core), not a raw status */
     uint64_t cpu_ticks;
     uint64_t start_tick;
+
+    /* ---- signals (WP-200, Stage 4), PERS_LINUX only ---- */
+    struct sighand *sighand;     /* refcounted, shared by CLONE_SIGHAND (== CLONE_THREAD here) */
+    uint64_t sig_blocked;        /* this thread's blocked mask */
+    uint64_t sig_pending;        /* this thread's own pending signals (tgkill/tkill/faults) */
+    struct minimal_siginfo sig_info[NSIG + 1];
+    uint64_t sigaltstack_sp;
+    uint64_t sigaltstack_size;
+    uint32_t sigaltstack_flags;  /* LINUX_SS_DISABLE, or 0 */
+    bool on_sigaltstack;
+    bool last_sig_restart;       /* SA_RESTART of the signal signal_check_interrupt() just delivered */
+    uint64_t itimer_real_deadline; /* ITIMER_REAL, absolute ms tick; 0 = disarmed */
+    uint64_t itimer_real_interval_ms;
+
     struct task *next;
 };
 
@@ -107,3 +149,27 @@ int proc_kill_group(int pgid, int code);
 int64_t proc_sbrk(int64_t incr);
 int fd_alloc(struct task *t, struct file *f);
 void task_reap(struct task *t);      /* unlinks + frees a TASK_DEAD thread (sched.c, WP-195) */
+NORETURN void task_exit_signaled(int sig, bool core);  /* signal.c: real WIFSIGNALED status */
+
+/* signal.c (WP-200, Stage 4): PERS_LINUX signals only - PERS_MONIS tasks keep
+ * the plain task->killed/kill_code path above untouched. */
+struct sighand *sighand_new(void);
+void sighand_ref(struct sighand *sh);
+void sighand_unref(struct sighand *sh);
+void signal_send_thread(struct task *t, int sig, const struct minimal_siginfo *si);
+void signal_send_process(int tgid, int sig, const struct minimal_siginfo *si);
+void signal_send_group(int pgid, int sig, const struct minimal_siginfo *si);
+bool signal_deliverable(struct task *t);
+void signal_deliver_pending(struct regs *r);
+bool signal_check_interrupt(void);   /* true: a handler was staged or the task terminated (NORETURN) */
+int sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t sigsetsize);
+int sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t sigsetsize);
+int sys_rt_sigpending(uint64_t set, uint64_t sigsetsize);
+int sys_rt_sigsuspend(uint64_t set, uint64_t sigsetsize);
+int sys_rt_sigtimedwait(uint64_t set, uint64_t info, uint64_t timeout, uint64_t sigsetsize);
+int sys_sigaltstack(uint64_t ss, uint64_t oss);
+int64_t sys_rt_sigreturn(struct regs *r);
+int sys_alarm(unsigned sec);
+int sys_setitimer(int which, uint64_t newv, uint64_t oldv);
+int sys_getitimer(int which, uint64_t curv);
+void signal_itimer_tick(uint64_t now_ms);   /* sched.c's sched_tick, every task */

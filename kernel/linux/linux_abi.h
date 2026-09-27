@@ -144,13 +144,131 @@ struct linux_statfs {
     int64_t  f_spare[4];
 };
 
-/* ---- signals: just enough to store/no-op rt_sigaction/rt_sigprocmask ---- */
+/* ---- signals (WP-200, Stage 4): numbers, SA_ and SIG_ flags, sigaltstack,
+ * and the real x86_64 rt_sigframe (ucontext + siginfo + FXSAVE area). ---- */
 struct linux_sigaction {
     uint64_t sa_handler;
     uint64_t sa_flags;
     uint64_t sa_restorer;
     uint64_t sa_mask;        /* Linux sigset_t is 8 bytes here (rt_sigaction uses 8) */
 };
+
+#define LINUX_SIGHUP    1
+#define LINUX_SIGINT    2
+#define LINUX_SIGQUIT   3
+#define LINUX_SIGILL    4
+#define LINUX_SIGTRAP   5
+#define LINUX_SIGABRT   6
+#define LINUX_SIGBUS    7
+#define LINUX_SIGFPE    8
+#define LINUX_SIGKILL   9
+#define LINUX_SIGUSR1   10
+#define LINUX_SIGSEGV   11
+#define LINUX_SIGUSR2   12
+#define LINUX_SIGPIPE   13
+#define LINUX_SIGALRM   14
+#define LINUX_SIGTERM   15
+#define LINUX_SIGSTKFLT 16
+/* LINUX_SIGCHLD == 17, already defined above (clone's CSIGNAL) */
+#define LINUX_SIGCONT   18
+#define LINUX_SIGSTOP   19
+#define LINUX_SIGTSTP   20
+#define LINUX_SIGTTIN   21
+#define LINUX_SIGTTOU   22
+
+#define LINUX_SA_NOCLDSTOP 0x00000001u
+#define LINUX_SA_NOCLDWAIT 0x00000002u
+#define LINUX_SA_SIGINFO   0x00000004u
+#define LINUX_SA_ONSTACK   0x08000000u
+#define LINUX_SA_RESTART   0x10000000u
+#define LINUX_SA_NODEFER   0x40000000u
+#define LINUX_SA_RESETHAND 0x80000000u
+#define LINUX_SA_RESTORER  0x04000000u
+
+#define LINUX_SIG_BLOCK   0
+#define LINUX_SIG_UNBLOCK 1
+#define LINUX_SIG_SETMASK 2
+
+#define LINUX_SIG_DFL 0
+#define LINUX_SIG_IGN 1
+
+#define LINUX_SS_ONSTACK 1
+#define LINUX_SS_DISABLE 2
+
+#define LINUX_SEGV_MAPERR 1
+#define LINUX_SEGV_ACCERR 2
+#define LINUX_ILL_ILLOPC  1
+#define LINUX_FPE_INTDIV  1
+#define LINUX_TRAP_BRKPT  1
+
+#define LINUX_ITIMER_REAL 0
+
+struct linux_stack_t {
+    uint64_t ss_sp;
+    int32_t  ss_flags;
+    uint64_t ss_size;
+};
+
+struct linux_itimerval {
+    struct linux_timeval it_interval;
+    struct linux_timeval it_value;
+};
+
+/* siginfo_t, x86_64: 128 bytes; only the fields we ever populate. */
+struct linux_siginfo {
+    int32_t si_signo;
+    int32_t si_errno;
+    int32_t si_code;
+    int32_t _pad0;
+    union {
+        struct { int32_t si_pid; int32_t si_uid; int32_t si_status; } sigchld;
+        struct { uint64_t si_addr; } sigfault;
+        uint8_t _pad[112];
+    };
+};
+
+/* struct sigcontext, x86_64 (asm/sigcontext.h layout). */
+struct linux_sigcontext {
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp;
+    uint64_t rip;
+    uint64_t eflags;
+    uint16_t cs, gs, fs, ss_pad;
+    uint64_t err, trapno, oldmask, cr2;
+    uint64_t fpstate;      /* user-space pointer to the FXSAVE area below */
+    uint64_t reserved1[8];
+};
+
+struct linux_ucontext {
+    uint64_t uc_flags;
+    uint64_t uc_link;
+    struct linux_stack_t uc_stack;
+    struct linux_sigcontext uc_mcontext;
+    uint64_t uc_sigmask;    /* kernel sigset_t: 64 signals fit in one word */
+};
+
+/* Built on the user (or altstack) stack by deliver_to_handler(): pretcode is
+ * the return address the handler 'ret's into (sa_restorer), so rsp at handler
+ * entry == &pretcode and rsp == &uc right after the restorer trampoline pops
+ * it (glibc's __restore_rt: "mov $15, %rax; syscall", never actually 'ret's
+ * off this frame, but rsp still lands there since the handler's own 'ret'
+ * popped pretcode already). */
+struct linux_rt_sigframe {
+    uint64_t pretcode;
+    struct linux_siginfo info;
+    struct linux_ucontext uc;
+    uint8_t fpstate[512] __attribute__((aligned(16)));
+};
+
+#define LINUX_SYS_rt_sigreturn    15
+#define LINUX_SYS_pause           34
+#define LINUX_SYS_getitimer       36
+#define LINUX_SYS_alarm           37
+#define LINUX_SYS_setitimer       38
+#define LINUX_SYS_rt_sigpending   127
+#define LINUX_SYS_rt_sigtimedwait 128
+#define LINUX_SYS_rt_sigsuspend   130
+#define LINUX_SYS_sigaltstack     131
 
 /* ---- errno (Linux numbering; monis_to_linux_errno() below covers the deltas
  * against include/monis/abi.h, whose numbering is Linux-derived already but

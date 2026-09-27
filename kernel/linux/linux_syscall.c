@@ -203,6 +203,8 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_write: {
         struct file *f = lx_getf(a1);
         ret = (!f) ? -EBADF : !lok(a2, a3, false) ? -EFAULT : vfs_write(f, (const void *)a2, a3);
+        if (ret == -EPIPE)
+            signal_send_thread(current, LINUX_SIGPIPE, NULL);   /* -EPIPE together with SIGPIPE */
         break;
     }
     case LINUX_SYS_writev: {
@@ -346,11 +348,44 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_rt_sigaction:
-    case LINUX_SYS_rt_sigprocmask:
-        if (a3 && lok(a3, 8, true))
-            memset((void *)a3, 0, 8);
-        ret = 0;
+        ret = sys_rt_sigaction((int)a1, a2, a3, a4);
         break;
+    case LINUX_SYS_rt_sigprocmask:
+        ret = sys_rt_sigprocmask((int)a1, a2, a3, a4);
+        break;
+    case LINUX_SYS_rt_sigreturn:
+        ret = sys_rt_sigreturn(r);
+        goto no_rax;
+    case LINUX_SYS_rt_sigpending:
+        ret = sys_rt_sigpending(a1, a2);
+        break;
+    case LINUX_SYS_rt_sigsuspend:
+        ret = sys_rt_sigsuspend(a1, a2);
+        break;
+    case LINUX_SYS_rt_sigtimedwait:
+        ret = sys_rt_sigtimedwait(a1, a2, a3, a4);
+        break;
+    case LINUX_SYS_sigaltstack:
+        ret = sys_sigaltstack(a1, a2);
+        break;
+    case LINUX_SYS_alarm:
+        ret = sys_alarm((unsigned)a1);
+        break;
+    case LINUX_SYS_setitimer:
+        ret = sys_setitimer((int)a1, a2, a3);
+        break;
+    case LINUX_SYS_getitimer:
+        ret = sys_getitimer((int)a1, a2);
+        break;
+    case LINUX_SYS_pause: {
+        static char pause_chan;
+        for (;;) {
+            if (signal_check_interrupt()) { ret = -EINTR; break; }
+            if (current->killed) { ret = -EINTR; break; }
+            sleep_on(&pause_chan);
+        }
+        break;
+    }
     case LINUX_SYS_poll: {
         /* No real async readiness tracking: every fd the caller passed is reported
          * ready for whatever it asked about, since tty_read()/vfs_read() already
@@ -837,12 +872,25 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_nanosleep: {
+        static char nanosleep_chan;
         if (!lok(a1, sizeof(struct linux_timespec), false)) { ret = -EFAULT; break; }
         struct linux_timespec ts = *(struct linux_timespec *)a1;
-        sleep_ms((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-        if (a2 && lok(a2, sizeof(struct linux_timespec), true))
-            memset((void *)a2, 0, sizeof(struct linux_timespec));
+        uint64_t until = timer_ticks() + (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
         ret = 0;
+        while (timer_ticks() < until && !current->killed) {
+            if (signal_check_interrupt()) { ret = -EINTR; break; }   /* always EINTR+remaining, no auto-restart */
+            current->wake_tick = until;
+            sleep_on(&nanosleep_chan);
+        }
+        current->wake_tick = 0;
+        if (ret == 0 && current->killed)
+            ret = -EINTR;
+        uint64_t now = timer_ticks();
+        uint64_t rem_ms = (now < until) ? (until - now) : 0;
+        if (a2 && lok(a2, sizeof(struct linux_timespec), true)) {
+            struct linux_timespec rem = { (int64_t)(rem_ms / 1000), (int64_t)(rem_ms % 1000) * 1000000 };
+            memcpy((void *)a2, &rem, sizeof rem);
+        }
         break;
     }
     case LINUX_SYS_clock_nanosleep: {
@@ -906,4 +954,7 @@ void linux_syscall(struct regs *r)
     }
 done:
     r->rax = (uint64_t)ret;
+    return;
+no_rax:
+    return;   /* rt_sigreturn already rebuilt every field of `r`, rax included */
 }

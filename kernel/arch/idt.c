@@ -69,8 +69,11 @@ void irq_register(int irq, irq_handler_t handler)
     irq_handlers[irq] = handler;
 }
 
-/* A user program crashed: report it like a Unix shell would and kill it. */
-static NORETURN void user_fault(struct regs *r)
+/* A user program crashed: report it like a Unix shell would. PERS_MONIS
+ * programs have no handlers, so they are simply killed as before (WP-200);
+ * PERS_LINUX programs get a real SIGSEGV/SIGILL/SIGFPE/SIGTRAP that a
+ * handler may catch (e.g. siglongjmp out of it). */
+static void user_fault(struct regs *r)
 {
     struct task *t = current;
     kprintf("\x1b[1;31m%s[%d]: %s", t->name, t->pid, exception_name(r->int_no));
@@ -80,13 +83,30 @@ static NORETURN void user_fault(struct regs *r)
                 (r->err & 1) ? "protection violation" : "page not mapped");
     kprintf(", rip=%p\x1b[0m\n", (void *)r->rip);
 
-    int sig = 11;                                     /* SIGSEGV */
-    if (r->int_no == 0 || r->int_no == 16 || r->int_no == 19)
+    int sig = 11;                                     /* SIGSEGV (also #GP and anything else) */
+    int code = 0;
+    uint64_t addr = 0;
+    if (r->int_no == 0 || r->int_no == 16 || r->int_no == 19) {
         sig = 8;                                      /* SIGFPE  */
-    else if (r->int_no == 6)
+        code = 1;                                     /* FPE_INTDIV, close enough for #DE */
+    } else if (r->int_no == 6) {
         sig = 4;                                      /* SIGILL  */
-    else if (r->int_no == 3 || r->int_no == 1)
+        code = 1;                                     /* ILL_ILLOPC */
+        addr = r->rip;
+    } else if (r->int_no == 3 || r->int_no == 1) {
         sig = 5;                                      /* SIGTRAP */
+        code = 1;                                     /* TRAP_BRKPT */
+        addr = r->rip;
+    } else if (r->int_no == 14) {
+        addr = read_cr2();
+        code = (r->err & 1) ? 2 : 1;                   /* SEGV_ACCERR : SEGV_MAPERR */
+    }
+
+    if (t->personality == PERS_LINUX) {
+        struct minimal_siginfo si = { .code = code, .addr = addr };
+        signal_send_thread(t, sig, &si);
+        return;
+    }
     task_exit(128 + sig);
 }
 
@@ -119,8 +139,10 @@ void isr_dispatch(struct regs *r)
                     return;
             }
         }
-        if (from_user && current->pid > 0)
+        if (from_user && current->pid > 0) {
             user_fault(r);
+            goto out;
+        }
         panic_regs(r, "%s in kernel mode", exception_name(v));
     } else if (v < 48) {
         int irq = (int)(v - 32);

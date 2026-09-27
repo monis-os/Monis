@@ -102,6 +102,7 @@ void sched_tick(struct regs *r)
     }
     if (current != &idle_task && now - slice_start >= TIME_SLICE_MS)
         need_resched = true;
+    signal_itimer_tick(now);
     gui_tick();
     net_poll();
     if (now - last_status >= 500) {
@@ -119,6 +120,8 @@ void sched_user_return(struct regs *r)
         schedule();
     if (current->killed)
         task_exit(current->kill_code);
+    if (current->personality == PERS_LINUX)
+        signal_deliver_pending(r);      /* WP-200: no-op unless something is pending */
 }
 
 void sleep_on(void *chan)

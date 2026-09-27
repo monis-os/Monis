@@ -64,7 +64,7 @@ SYSCALL(sys_write)
         return -EFAULT;
     int64_t r = vfs_write(f, (const void *)a2, a3);
     if (r == -EPIPE)
-        proc_kill(current->pid, 128 + 13);             /* SIGPIPE */
+        proc_kill(current->pid, 13);                    /* SIGPIPE (proc_kill takes a raw signal, WP-200) */
     return r;
 }
 
@@ -316,10 +316,10 @@ SYSCALL(sys_dup)
 
 SYSCALL(sys_kill)
 {
-    int code = 128 + (int)(a2 ? a2 : 15);
+    int sig = (int)(a2 ? a2 : 15);   /* proc_kill takes a raw signal, WP-200 */
     if ((int64_t)a1 < 0)
-        return proc_kill_group(-(int)(int64_t)a1, code);
-    return proc_kill((int)a1, code);
+        return proc_kill_group(-(int)(int64_t)a1, sig);
+    return proc_kill((int)a1, sig);
 }
 
 SYSCALL(sys_yield)

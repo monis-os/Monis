@@ -62,6 +62,7 @@ static struct task *task_alloc(const char *name)
     t->pid = next_pid++;
     t->pgid = t->pid;
     t->tgid = t->pid;            /* a fresh thread group of one; clone(CLONE_THREAD) overrides this */
+    t->sigaltstack_flags = LINUX_SS_DISABLE;
     strlcpy(t->name, name, sizeof t->name);
     memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
     t->start_tick = timer_ticks();
@@ -81,6 +82,7 @@ static struct task *task_alloc(const char *name)
 
 static void task_free(struct task *t)
 {
+    sighand_unref(t->sighand);
     kfree(t->kstack);
     kfree(t);
 }
@@ -403,6 +405,8 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
         t->files->fds[1] = file_dup(con);
         t->files->fds[2] = file_dup(con);
     }
+    if (t->personality == PERS_LINUX)
+        t->sighand = sighand_new();
     set_user_entry(t->tf, &img);
     t->state = TASK_READY;
     task_link(t);
@@ -436,6 +440,17 @@ int proc_fork(void)
     fpu_save(c->fpu);                    /* the parent's live FPU state */
     *c->tf = *p->tf;
     c->tf->rax = 0;                      /* fork() returns 0 in the child */
+    if (p->sighand) {
+        /* fork(2): the disposition table and blocked mask are copied, never
+         * shared, and pending signals are not inherited (WP-200). */
+        c->sighand = sighand_new();
+        if (c->sighand)
+            memcpy(c->sighand->action, p->sighand->action, sizeof p->sighand->action);
+        c->sig_blocked = p->sig_blocked;
+        c->sigaltstack_sp = p->sigaltstack_sp;
+        c->sigaltstack_size = p->sigaltstack_size;
+        c->sigaltstack_flags = p->sigaltstack_flags;
+    }
     c->state = TASK_READY;
     task_link(c);
     return c->pid;
@@ -546,6 +561,25 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
     if (newsp)
         c->tf->rsp = newsp;
 
+    if (p->sighand) {
+        if (is_thread) {
+            /* CLONE_THREAD requires CLONE_SIGHAND (enforced above): the whole
+             * group shares one disposition table; each thread keeps its own
+             * blocked mask and altstack (WP-200). */
+            c->sighand = p->sighand;
+            sighand_ref(p->sighand);
+            c->sig_blocked = p->sig_blocked;
+        } else {
+            c->sighand = sighand_new();
+            if (c->sighand)
+                memcpy(c->sighand->action, p->sighand->action, sizeof p->sighand->action);
+            c->sig_blocked = p->sig_blocked;
+            c->sigaltstack_sp = p->sigaltstack_sp;
+            c->sigaltstack_size = p->sigaltstack_size;
+            c->sigaltstack_flags = p->sigaltstack_flags;
+        }
+    }
+
     if ((flags & LINUX_CLONE_PARENT_SETTID) && vmm_user_ok(p->mm->pml4, parent_tidptr, 4, true))
         *(int *)parent_tidptr = c->pid;
     if ((flags & LINUX_CLONE_CHILD_SETTID) && (flags & LINUX_CLONE_VM) &&
@@ -575,6 +609,12 @@ int proc_exec(const char *path, char *const argv[], int argc)
     mm_unref(current);                   /* frees the old space, or drops a CLONE_VM share */
     current->mm = mm_new_with(img.pml4, img.vmas, img.brk);
     current->personality = img.personality;
+    /* execve(2): caught handlers reset to SIG_DFL, the blocked mask and
+     * sigaltstack survive, pending signals are dropped (WP-200). */
+    sighand_unref(current->sighand);
+    current->sighand = (img.personality == PERS_LINUX) ? sighand_new() : NULL;
+    current->sig_pending = 0;
+    current->on_sigaltstack = false;
     current->fs_base = 0;                /* exec resets fs_base; MSR takes effect now, not at
                                            * the next context switch, since we're still `current` */
     wrmsr(0xC0000100, 0);
@@ -639,10 +679,24 @@ void task_exit(int code)
     t->exit_code = code & 0xFF;
     t->state = TASK_ZOMBIE;
     struct task *parent = task_find(t->ppid);
-    if (parent)
+    if (parent) {
+        if (parent->personality == PERS_LINUX && parent->sighand) {
+            struct minimal_siginfo si = { .pid = t->pid,
+                .status = t->exit_signaled ? t->exit_code : (t->exit_code << 8) };
+            signal_send_process(parent->tgid, LINUX_SIGCHLD, &si);
+        }
         wakeup(parent);
+    }
     schedule();
     panic("zombie task %d was scheduled", t->pid);
+}
+
+/* Real WIFSIGNALED exit for PERS_LINUX tasks: `code` = sig | (core ? 0x80 : 0),
+ * not the PERS_MONIS 128+sig convention (WP-200). */
+NORETURN void task_exit_signaled(int sig, bool core)
+{
+    current->exit_signaled = true;
+    task_exit(sig | (core ? 0x80 : 0));
 }
 
 /* exit_group(2): kills every other thread in the calling task's group (they
@@ -680,10 +734,11 @@ int proc_waitpid(int pid, int *ustatus, int options)
             have_child = true;
             if (t->state == TASK_ZOMBIE) {
                 int cpid = t->pid, code = t->exit_code;
+                bool signaled = t->exit_signaled;
                 task_unlink(t);
                 task_free(t);
                 if (ustatus)
-                    *ustatus = code << 8;
+                    *ustatus = signaled ? code : (code << 8);
                 return cpid;
             }
         }
@@ -693,65 +748,85 @@ int proc_waitpid(int pid, int *ustatus, int options)
             return 0;
         if (current->killed)
             return -EINTR;
+        if (signal_check_interrupt() && !current->last_sig_restart)
+            return -EINTR;
         sleep_on(current);
     }
 }
 
-/* kill(2): targets every thread in pid's thread group, not just its leader
- * task (WP-195, Stage 3). */
-int proc_kill(int pid, int code)
+/* kill(2): `sig` is the raw POSIX signal number (0-64), never the PERS_MONIS
+ * 128+sig exit-code convention. Targets every thread in pid's thread group,
+ * not just its leader task (WP-195, Stage 3). PERS_MONIS targets keep the
+ * plain task->killed/kill_code force-kill (WP-200): those tasks have no
+ * handlers, so "deliver the default action" and "kill it now" coincide. */
+int proc_kill(int pid, int sig)
 {
     if (pid == 0)
         return -ESRCH;
     if (pid == 1)
         return -EPERM;
-    int n = 0;
+    struct task *rep = NULL;
     for (struct task *t = task_list; t; t = t->next) {
-        if (t->tgid != pid || t->state == TASK_ZOMBIE || t->state == TASK_DEAD)
-            continue;
-        t->killed = true;
-        t->kill_code = code;
-        if (t->state == TASK_SLEEPING)
-            t->state = TASK_READY;
-        n++;
+        if (t->tgid == pid && t->state != TASK_ZOMBIE && t->state != TASK_DEAD) {
+            rep = t;
+            break;
+        }
     }
-    if (!n)
+    if (!rep)
         return -ESRCH;
-    sched_request();
+    if (rep->personality == PERS_MONIS) {
+        int n = 0;
+        for (struct task *t = task_list; t; t = t->next) {
+            if (t->tgid != pid || t->state == TASK_ZOMBIE || t->state == TASK_DEAD)
+                continue;
+            t->killed = true;
+            t->kill_code = 128 + sig;
+            if (t->state == TASK_SLEEPING)
+                t->state = TASK_READY;
+            n++;
+        }
+        sched_request();
+        return n ? 0 : -ESRCH;
+    }
+    signal_send_process(pid, sig, NULL);
     return 0;
 }
 
 /* tgkill(2): targets exactly thread `tid`, verifying it belongs to `tgid`. */
-int proc_tgkill(int tgid, int tid, int code)
+int proc_tgkill(int tgid, int tid, int sig)
 {
     struct task *t = task_find(tid);
     if (!t || t->pid == 0 || t->tgid != tgid || t->state == TASK_ZOMBIE || t->state == TASK_DEAD)
         return -ESRCH;
     if (t->pid == 1)
         return -EPERM;
-    t->killed = true;
-    t->kill_code = code;
-    if (t->state == TASK_SLEEPING)
-        t->state = TASK_READY;
-    sched_request();
+    if (t->personality == PERS_MONIS) {
+        t->killed = true;
+        t->kill_code = 128 + sig;
+        if (t->state == TASK_SLEEPING)
+            t->state = TASK_READY;
+        sched_request();
+        return 0;
+    }
+    signal_send_thread(t, sig, NULL);
     return 0;
 }
 
 /* tkill(2): the legacy single-thread-targeted kill, no tgid check. */
-int proc_tkill(int tid, int code)
+int proc_tkill(int tid, int sig)
 {
     struct task *t = task_find(tid);
     if (!t)
         return -ESRCH;
-    return proc_tgkill(t->tgid, tid, code);
+    return proc_tgkill(t->tgid, tid, sig);
 }
 
-int proc_kill_group(int pgid, int code)
+int proc_kill_group(int pgid, int sig)
 {
     int n = 0;
     for (struct task *t = task_list; t; t = t->next) {
         if (t->pgid == pgid && t->pid > 1 && t->state != TASK_ZOMBIE) {
-            proc_kill(t->pid, code);
+            proc_kill(t->pid, sig);
             n++;
         }
     }
