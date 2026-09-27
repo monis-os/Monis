@@ -21,15 +21,24 @@ static int page_icons[PAGE_COUNT] = {
     ICON_MONITOR, ICON_SETTINGS, ICON_FOLDER, ICON_NETWORK, ICON_INFO
 };
 
-#define NUM_WALLPAPERS 5
-static const char *const wallpaper_names[NUM_WALLPAPERS] = { "Night", "Sunset", "Forest", "Aurora", "Modern Blue" };
-static const uint32_t wallpaper_base_a[NUM_WALLPAPERS] = { 0x0B1A3A, 0x2A1030, 0x0A2A20, 0x1A1533, 0x101827 };
-static const uint32_t wallpaper_base_b[NUM_WALLPAPERS] = { 0x241C55, 0x60204A, 0x1E4E38, 0x0A0818, 0x090D14 };
-static const uint32_t wallpaper_glow[NUM_WALLPAPERS]   = { 0x3D8BFD, 0xFF7A45, 0x3FB950, 0x6C5CE7, 0x2563EB };
+#define NUM_WALLPAPERS 6
+static const char *const wallpaper_names[NUM_WALLPAPERS] = {
+    "Bloom", "Night", "Sunset", "Forest", "Aurora", "Modern Blue"
+};
+static const uint32_t wallpaper_base_a[NUM_WALLPAPERS] = {
+    0x0B1020, 0x0B1A3A, 0x2A1030, 0x0A2A20, 0x1A1533, 0x101827
+};
+static const uint32_t wallpaper_base_b[NUM_WALLPAPERS] = {
+    0x060811, 0x241C55, 0x60204A, 0x1E4E38, 0x0A0818, 0x090D14
+};
+static const uint32_t wallpaper_glow[NUM_WALLPAPERS] = {
+    0x7C3AED, 0x3D8BFD, 0xFF7A45, 0x3FB950, 0x6C5CE7, 0x2563EB
+};
 
 static int cur_page = PAGE_APPEARANCE;
-static int cur_wallpaper = 0;
+static int cur_wallpaper = 0;              /* 0 = Bloom, the default */
 static int cur_keymap = KEYMAP_US;
+static int show_icons = 0;                 /* Settings > Appearance > "Show desktop icons" (off by default) */
 static int dirty_seen = 0;
 
 /* Wi-Fi page state */
@@ -56,6 +65,8 @@ static void load_settings(void)
                 cur_keymap = KEYMAP_TR;
             else
                 cur_keymap = KEYMAP_US;
+        } else if (strncmp(line, "show_icons=", 11) == 0) {
+            show_icons = atoi(line + 11) != 0;
         }
     }
     fclose(f);
@@ -68,6 +79,7 @@ static void save_settings(void)
         return;
     fprintf(f, "wallpaper=%d\n", cur_wallpaper);
     fprintf(f, "keymap=%s\n", cur_keymap == KEYMAP_TR ? "tr" : "us");
+    fprintf(f, "show_icons=%d\n", show_icons);
     fclose(f);
 }
 
@@ -104,7 +116,7 @@ static void wifi_save_saved(const char *ssid, const char *pass)
 static int apply_only(void)
 {
     FILE *f = fopen(SETTINGS_PATH, "r");
-    int wallpaper = -1, keymap = -1;
+    int wallpaper = -1, keymap = -1, icons_on = -1;
     if (f) {
         char line[64];
         while (fgets(line, sizeof(line), f)) {
@@ -112,6 +124,8 @@ static int apply_only(void)
                 wallpaper = atoi(line + 10);
             } else if (strncmp(line, "keymap=", 7) == 0) {
                 keymap = (strncmp(line + 7, "tr", 2) == 0) ? KEYMAP_TR : KEYMAP_US;
+            } else if (strncmp(line, "show_icons=", 11) == 0) {
+                icons_on = atoi(line + 11) != 0;
             }
         }
         fclose(f);
@@ -120,6 +134,7 @@ static int apply_only(void)
         sys_win_ctl(0, WINCTL_WALLPAPER, (unsigned long)wallpaper);
     if (keymap >= 0)
         ioctl(0, TIOCSKEYMAP, (unsigned long)keymap);
+    sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)(icons_on > 0));
 
     /* auto-connect to the last known network, if a card is present: fire-and-forget */
     struct wifi_status wst;
@@ -188,6 +203,23 @@ static void draw_appearance(struct ui *ui, struct rect area)
         struct rect r = { x, y, 84, 70 };
         draw_wallpaper_card(ui, i, r);
         x += 96;
+    }
+
+    struct rect row = { area.x, card.y + card.h + 24, 420, 40 };
+    ui_panel(s, row);
+    struct rect box = { row.x + 12, row.y + row.h / 2 - 9, 18, 18 };
+    bool fire = ui_hover(ui, box) && ui->pressed;
+    gfx_rrect(s, box.x, box.y, box.w, box.h, 4, show_icons ? UI_ACCENT : UI_FIELD, 255);
+    gfx_rrect_outline(s, box.x, box.y, box.w, box.h, 4, UI_BORDER, 255);
+    if (show_icons) {
+        gfx_line_aa(s, box.x + 4, box.y + 9, box.x + 7, box.y + 13, 0xFFFFFF, 255);
+        gfx_line_aa(s, box.x + 7, box.y + 13, box.x + 14, box.y + 4, 0xFFFFFF, 255);
+    }
+    text_draw(s, box.x + 30, row.y + (row.h - font_ui.line_h) / 2, &font_ui, "Show desktop icons", UI_TEXT);
+    if (fire) {
+        show_icons = !show_icons;
+        sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)show_icons);
+        save_settings();
     }
 }
 

@@ -150,8 +150,11 @@ def draw_icon(name, size):
         p.circle(24, 15, 3.2, fill=WHITE)
         p.rrect(21.3, 21, 26.7, 36, 2, fill=WHITE)
     elif name == "logo":
-        p.app_square("#5B9BFF", "#2F6FE0")
-        p.line([(14, 34), (14, 15), (24, 27), (34, 15), (34, 34)], WHITE, 5)
+        # a clean, modern mark instead of a literal "M": an orbit ring with a
+        # small satellite dot, on the accent gradient.
+        p.app_square("#60A5FA", "#2563EB")
+        p.circle(24, 24, 10.5, outline=WHITE, width=3.4)
+        p.circle(32, 16, 3.6, fill=WHITE)
     elif name == "reboot":
         p.gradient_circle(24, 24, 21, "#FBBF24", "#D97706")
         p.arc(24, 25, 11, 300, 230, WHITE, 3.6)
