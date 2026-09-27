@@ -6,6 +6,7 @@
 #include "elf.h"
 #include "drivers.h"
 #include "tty.h"
+#include "futex.h"
 #include "../linux/linux_abi.h"
 
 void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image) */
@@ -583,6 +584,15 @@ void task_exit(int code)
     wakeup(t);
     tty_task_exit(t);
     gui_process_exit(t->pid);
+
+    if (t->clear_child_tid && t->mm) {
+        /* set_tid_address()/CLONE_CHILD_CLEARTID: wake a pthread_join()
+         * blocked on this slot via futex (WP-195). Must run before mm_unref
+         * below, while t->mm (and the mapping) is still guaranteed alive. */
+        if (vmm_user_ok(t->mm->pml4, t->clear_child_tid, 4, true))
+            *(int *)t->clear_child_tid = 0;
+        futex_wake(t->clear_child_tid, 1, LINUX_FUTEX_BITSET_MATCH_ANY);
+    }
 
     files_unref(t->files);
     t->files = NULL;

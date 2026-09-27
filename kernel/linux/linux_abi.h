@@ -281,7 +281,28 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_arch_prctl      158
 #define LINUX_SYS_gettid          186
 #define LINUX_SYS_tkill           200
+#define LINUX_SYS_futex           202
+#define LINUX_SYS_sched_setaffinity 203
+#define LINUX_SYS_sched_getaffinity 204
+#define LINUX_SYS_set_robust_list 273
+#define LINUX_SYS_getcpu          309
+#define LINUX_SYS_rseq            334
+#define LINUX_SYS_membarrier      324
 #define LINUX_SYS_tgkill          234
+
+/* futex(2), WP-195 Stage 3: op is masked with ~(PRIVATE_FLAG|CLOCK_REALTIME)
+ * before the switch - the private/shared distinction doesn't matter here
+ * since every futex is already keyed by (mm, uaddr). */
+#define LINUX_FUTEX_WAIT          0
+#define LINUX_FUTEX_WAKE          1
+#define LINUX_FUTEX_REQUEUE       3
+#define LINUX_FUTEX_CMP_REQUEUE   4
+#define LINUX_FUTEX_WAKE_OP       5
+#define LINUX_FUTEX_WAIT_BITSET   9
+#define LINUX_FUTEX_WAKE_BITSET   10
+#define LINUX_FUTEX_PRIVATE_FLAG  128
+#define LINUX_FUTEX_CLOCK_REALTIME 256
+#define LINUX_FUTEX_BITSET_MATCH_ANY 0xffffffffu
 #define LINUX_SYS_time            201
 #define LINUX_SYS_clock_gettime   228
 #define LINUX_SYS_clock_nanosleep 230

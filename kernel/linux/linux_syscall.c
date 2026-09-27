@@ -9,6 +9,7 @@
 #include "sched.h"
 #include "fs.h"
 #include "mm.h"
+#include "futex.h"
 #include "drivers.h"
 #include "linux.h"
 #include "linux_abi.h"
@@ -544,6 +545,64 @@ void linux_syscall(struct regs *r)
         break;
     case LINUX_SYS_tkill:
         ret = proc_tkill((int)a1, (int)a2);
+        break;
+    case LINUX_SYS_futex: {
+        int op = (int)a2 & ~(LINUX_FUTEX_PRIVATE_FLAG | LINUX_FUTEX_CLOCK_REALTIME);
+        switch (op) {
+        case LINUX_FUTEX_WAIT:
+        case LINUX_FUTEX_WAIT_BITSET: {
+            bool has_to = false;
+            uint64_t deadline = 0;
+            if (a4) {
+                if (!lok(a4, sizeof(struct linux_timespec), false)) { ret = -EFAULT; break; }
+                struct linux_timespec ts = *(struct linux_timespec *)a4;
+                if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000) { ret = -EINVAL; break; }
+                uint64_t ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+                /* WAIT: relative -> deadline; WAIT_BITSET: already an absolute
+                 * CLOCK_MONOTONIC deadline (WP-195). */
+                deadline = (op == LINUX_FUTEX_WAIT) ? timer_ticks() + ms : ms;
+                has_to = true;
+            }
+            uint32_t bitset = (op == LINUX_FUTEX_WAIT_BITSET && (uint32_t)a6) ? (uint32_t)a6
+                                                                               : LINUX_FUTEX_BITSET_MATCH_ANY;
+            ret = futex_wait(a1, (uint32_t)a3, bitset, has_to, deadline);
+            break;
+        }
+        case LINUX_FUTEX_WAKE:
+            ret = futex_wake(a1, (int)a3, LINUX_FUTEX_BITSET_MATCH_ANY);
+            break;
+        case LINUX_FUTEX_WAKE_BITSET:
+            ret = futex_wake(a1, (int)a3, (uint32_t)a6 ? (uint32_t)a6 : LINUX_FUTEX_BITSET_MATCH_ANY);
+            break;
+        case LINUX_FUTEX_REQUEUE:
+            ret = futex_requeue(a1, (int)a3, a5, (int)a4, false, 0);
+            break;
+        case LINUX_FUTEX_CMP_REQUEUE:
+            ret = futex_requeue(a1, (int)a3, a5, (int)a4, true, (uint32_t)a6);
+            break;
+        default:
+            ret = -ENOSYS;      /* FUTEX_WAKE_OP and the PI ops: unused by our tests */
+        }
+        break;
+    }
+    case LINUX_SYS_set_robust_list:
+        ret = 0;                /* stored nowhere: no robust-futex-on-crash recovery, just accept it */
+        break;
+    case LINUX_SYS_sched_getaffinity:
+        if (!lok(a3, 8, true)) { ret = -EFAULT; break; }
+        *(uint64_t *)a3 = 1;    /* one CPU */
+        ret = 8;
+        break;
+    case LINUX_SYS_sched_setaffinity:
+        ret = 0;
+        break;
+    case LINUX_SYS_getcpu:
+        if (a1 && lok(a1, 4, true)) *(uint32_t *)a1 = 0;
+        if (a2 && lok(a2, 4, true)) *(uint32_t *)a2 = 0;
+        ret = 0;
+        break;
+    case LINUX_SYS_membarrier:
+        ret = 0;
         break;
     case LINUX_SYS_lstat:
         ret = do_stat_path(a1, a2);
