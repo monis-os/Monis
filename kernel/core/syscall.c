@@ -37,7 +37,7 @@ static int copy_path(char *dst, uint64_t src)
 
 static struct file *getf(uint64_t fd)
 {
-    return fd < MAX_FDS ? current->fds[fd] : NULL;
+    return fd < MAX_FDS ? current->files->fds[fd] : NULL;
 }
 
 SYSCALL(sys_exit)
@@ -88,7 +88,7 @@ SYSCALL(sys_close)
     struct file *f = getf(a1);
     if (!f)
         return -EBADF;
-    current->fds[a1] = NULL;
+    current->files->fds[a1] = NULL;
     file_close(f);
     return 0;
 }
@@ -221,14 +221,14 @@ SYSCALL(sys_chdir)
         return err;
     if (!S_ISDIR(i->mode))
         return -ENOTDIR;
-    current->cwd = i;
+    current->fs->cwd = i;
     return 0;
 }
 
 SYSCALL(sys_getcwd)
 {
     char tmp[PATH_MAX];
-    int n = vfs_getpath(current->cwd ? current->cwd : vfs_root(), tmp, sizeof tmp);
+    int n = vfs_getpath(current->fs->cwd ? current->fs->cwd : vfs_root(), tmp, sizeof tmp);
     if (n < 0)
         return n;
     if ((uint64_t)n + 1 > a2)
@@ -280,7 +280,7 @@ SYSCALL(sys_pipe)
     }
     int fw = fd_alloc(current, w);
     if (fw < 0) {
-        current->fds[fr] = NULL;
+        current->files->fds[fr] = NULL;
         file_close(r);
         file_close(w);
         return -EMFILE;
@@ -297,9 +297,9 @@ SYSCALL(sys_dup2)
         return -EBADF;
     if (a1 == a2)
         return (int64_t)a2;
-    if (current->fds[a2])
-        file_close(current->fds[a2]);
-    current->fds[a2] = file_dup(f);
+    if (current->files->fds[a2])
+        file_close(current->files->fds[a2]);
+    current->files->fds[a2] = file_dup(f);
     return (int64_t)a2;
 }
 

@@ -84,8 +84,8 @@ static struct inode *start_dir(const char *path)
 {
     if (path[0] == '/')
         return root;
-    if (current && current->cwd)
-        return current->cwd;
+    if (current && current->fs && current->fs->cwd)
+        return current->fs->cwd;
     return root;
 }
 
@@ -264,7 +264,7 @@ int vfs_unlink(const char *path)
         if (i->children)
             return -ENOTEMPTY;
         for (struct task *t = task_list; t; t = t->next)
-            if (t->cwd == i)
+            if (t->fs && t->fs->cwd == i)
                 return -EBUSY;
     }
     dir_remove(i->parent, i);

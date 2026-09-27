@@ -42,7 +42,7 @@ static int lx_copy_path(char *dst, uint64_t src)
 
 static struct file *lx_getf(uint64_t fd)
 {
-    return fd < MAX_FDS ? current->fds[fd] : NULL;
+    return fd < MAX_FDS ? current->files->fds[fd] : NULL;
 }
 
 static void stat_to_linux(const struct stat *m, struct linux_stat *l)
@@ -230,7 +230,7 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_close: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
-        current->fds[a1] = NULL;
+        current->files->fds[a1] = NULL;
         file_close(f);
         ret = 0;
         break;
@@ -493,7 +493,7 @@ void linux_syscall(struct regs *r)
         break;
     case LINUX_SYS_getcwd: {
         char tmp[PATH_MAX];
-        int len = vfs_getpath(current->cwd ? current->cwd : vfs_root(), tmp, sizeof tmp);
+        int len = vfs_getpath(current->fs->cwd ? current->fs->cwd : vfs_root(), tmp, sizeof tmp);
         if (len < 0) { ret = len; break; }
         if ((uint64_t)len + 1 > a2) { ret = -ERANGE; break; }
         if (!lok(a1, (uint64_t)len + 1, true)) { ret = -EFAULT; break; }
@@ -518,9 +518,9 @@ void linux_syscall(struct regs *r)
         err = a2 ? lx_copy_argv(a2, storage, argv, &argc) : 0;
         if (err) { ret = err; break; }
         for (int i = 0; i < MAX_FDS; i++)
-            if ((current->fd_cloexec >> i) & 1) {
-                if (current->fds[i]) { file_close(current->fds[i]); current->fds[i] = NULL; }
-                current->fd_cloexec &= ~(1u << i);
+            if ((current->files->cloexec >> i) & 1) {
+                if (current->files->fds[i]) { file_close(current->files->fds[i]); current->files->fds[i] = NULL; }
+                current->files->cloexec &= ~(1u << i);
             }
         ret = proc_exec(path, argv, argc);
         break;
@@ -544,11 +544,11 @@ void linux_syscall(struct regs *r)
         if (!f) { ret = -EBADF; break; }
         switch (a2) {
         case LINUX_F_GETFD:
-            ret = (current->fd_cloexec >> a1) & 1;
+            ret = (current->files->cloexec >> a1) & 1;
             break;
         case LINUX_F_SETFD:
-            if (a3 & LINUX_FD_CLOEXEC) current->fd_cloexec |= (1u << a1);
-            else current->fd_cloexec &= ~(1u << a1);
+            if (a3 & LINUX_FD_CLOEXEC) current->files->cloexec |= (1u << a1);
+            else current->files->cloexec &= ~(1u << a1);
             ret = 0;
             break;
         case LINUX_F_GETFL:
@@ -562,10 +562,10 @@ void linux_syscall(struct regs *r)
         case LINUX_F_DUPFD_CLOEXEC: {
             int nfd = -1;
             for (uint64_t i = a3; i < MAX_FDS; i++)
-                if (!current->fds[i]) { nfd = (int)i; break; }
+                if (!current->files->fds[i]) { nfd = (int)i; break; }
             if (nfd < 0) { ret = -EMFILE; break; }
-            current->fds[nfd] = file_dup(f);
-            if (a2 == LINUX_F_DUPFD_CLOEXEC) current->fd_cloexec |= (1u << nfd);
+            current->files->fds[nfd] = file_dup(f);
+            if (a2 == LINUX_F_DUPFD_CLOEXEC) current->files->cloexec |= (1u << nfd);
             ret = nfd;
             break;
         }
@@ -598,7 +598,7 @@ void linux_syscall(struct regs *r)
         struct inode *ino = vfs_lookup(path, &err);
         if (!ino) { ret = err; break; }
         if (!S_ISDIR(ino->mode)) { ret = -ENOTDIR; break; }
-        current->cwd = ino;
+        current->fs->cwd = ino;
         ret = 0;
         break;
     }
@@ -606,7 +606,7 @@ void linux_syscall(struct regs *r)
         struct file *f = lx_getf(a1);
         if (!f || !f->ino) { ret = -EBADF; break; }
         if (!S_ISDIR(f->ino->mode)) { ret = -ENOTDIR; break; }
-        current->cwd = f->ino;
+        current->fs->cwd = f->ino;
         ret = 0;
         break;
     }
@@ -662,8 +662,8 @@ void linux_syscall(struct regs *r)
         ret = -EINVAL; /* MonisFS has no symlinks */
         break;
     case LINUX_SYS_umask: {
-        uint32_t old = current->umask;
-        current->umask = (uint32_t)a1 & 0777;
+        uint32_t old = current->fs->umask;
+        current->fs->umask = (uint32_t)a1 & 0777;
         ret = old;
         break;
     }
@@ -710,10 +710,10 @@ void linux_syscall(struct regs *r)
         if (!f) { ret = -EBADF; break; }
         if (a2 >= MAX_FDS) { ret = -EBADF; break; }
         if (a1 == a2) { ret = (n == LINUX_SYS_dup3) ? -EINVAL : (int64_t)a2; break; }
-        if (current->fds[a2])
-            file_close(current->fds[a2]);
-        current->fds[a2] = file_dup(f);
-        current->fd_cloexec &= ~(1u << a2);
+        if (current->files->fds[a2])
+            file_close(current->files->fds[a2]);
+        current->files->fds[a2] = file_dup(f);
+        current->files->cloexec &= ~(1u << a2);
         ret = (int64_t)a2;
         break;
     }
@@ -725,8 +725,8 @@ void linux_syscall(struct regs *r)
         if (err) { ret = err; break; }
         int rfd = fd_alloc(current, rd), wfd = fd_alloc(current, wr);
         if (rfd < 0 || wfd < 0) {
-            if (rfd >= 0) current->fds[rfd] = NULL;
-            if (wfd >= 0) current->fds[wfd] = NULL;
+            if (rfd >= 0) current->files->fds[rfd] = NULL;
+            if (wfd >= 0) current->files->fds[wfd] = NULL;
             file_close(rd); file_close(wr);
             ret = -EMFILE; break;
         }

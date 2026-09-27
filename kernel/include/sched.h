@@ -20,6 +20,19 @@ struct tty;
 struct vma;
 struct mm;
 
+/* Shared-by-refcount fd table (CLONE_FILES) and cwd/umask (CLONE_FS), WP-195. */
+struct files {
+    struct file *fds[MAX_FDS];
+    uint32_t cloexec;            /* bit i set => fds[i] closes on execve (Linux personality) */
+    int users;
+};
+
+struct fs_info {
+    struct inode *cwd;
+    uint32_t umask;              /* Linux personality umask(); Monis tasks don't use it */
+    int users;
+};
+
 struct task {
     uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, must stay first */
     int pid, ppid, pgid;
@@ -29,8 +42,8 @@ struct task {
     uint8_t *kstack;            /* KSTACK_SIZE bytes, NULL for the idle task */
     uint64_t ksp;               /* saved kernel rsp while switched out */
     struct regs *tf;            /* user trap frame at the top of kstack */
-    struct file *fds[MAX_FDS];
-    struct inode *cwd;
+    struct files *files;         /* fd table, refcounted (CLONE_FILES); NULL for the idle task */
+    struct fs_info *fs;          /* cwd/umask, refcounted (CLONE_FS); NULL for the idle task */
     struct tty *tty;                /* controlling terminal */
     void *wait_chan;
     uint64_t wake_tick;
@@ -39,12 +52,24 @@ struct task {
     int exit_code;
     bool killed;
     int kill_code;
-    uint32_t fd_cloexec;        /* bit i set => fds[i] closes on execve (Linux personality) */
-    uint32_t umask;             /* Linux personality umask(); Monis tasks don't use it */
     uint64_t cpu_ticks;
     uint64_t start_tick;
     struct task *next;
 };
+
+/* files.c: shared-by-refcount fd table (struct files, CLONE_FILES) and
+ * cwd/umask (struct fs_info, CLONE_FS). fork() always copies (files_fork/
+ * fs_fork); clone(CLONE_FILES|CLONE_FS) instead bumps the refcount (files_ref/
+ * fs_ref) so both tasks share the same struct (WP-195). */
+struct files *files_new(void);
+struct files *files_fork(struct files *src);
+void files_ref(struct files *f);
+void files_unref(struct files *f);      /* closes every fd and frees it once users hits 0 */
+
+struct fs_info *fs_new(struct inode *cwd);
+struct fs_info *fs_fork(struct fs_info *src);
+void fs_ref(struct fs_info *f);
+void fs_unref(struct fs_info *f);
 
 extern struct task *current;
 extern struct task *task_list;

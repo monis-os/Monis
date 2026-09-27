@@ -378,12 +378,20 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
     t->personality = img.personality;
     t->ppid = ppid;
     t->tty = tty;
-    t->cwd = vfs_root();
+    t->fs = fs_new(vfs_root());
+    t->files = files_new();
+    if (!t->fs || !t->files) {
+        mm_unref(t);
+        fs_unref(t->fs);
+        files_unref(t->files);
+        task_free(t);
+        return -ENOMEM;
+    }
     struct file *con = vfs_open("/dev/tty", O_RDWR, &err);
     if (con) {
-        t->fds[0] = con;
-        t->fds[1] = file_dup(con);
-        t->fds[2] = file_dup(con);
+        t->files->fds[0] = con;
+        t->files->fds[1] = file_dup(con);
+        t->files->fds[2] = file_dup(con);
     }
     set_user_entry(t->tf, &img);
     t->state = TASK_READY;
@@ -403,15 +411,18 @@ int proc_fork(void)
     }
     c->ppid = p->pid;
     c->pgid = p->pgid;
-    c->cwd = p->cwd;
     c->tty = p->tty;
     c->personality = p->personality;     /* fork keeps the personality and fs_base */
     c->fs_base = p->fs_base;
-    c->fd_cloexec = p->fd_cloexec;
-    c->umask = p->umask;
-    for (int i = 0; i < MAX_FDS; i++)
-        if (p->fds[i])
-            c->fds[i] = file_dup(p->fds[i]);
+    c->fs = fs_fork(p->fs);
+    c->files = files_fork(p->files);
+    if (!c->fs || !c->files) {
+        mm_unref(c);
+        fs_unref(c->fs);
+        files_unref(c->files);
+        task_free(c);
+        return -ENOMEM;
+    }
     fpu_save(c->fpu);                    /* the parent's live FPU state */
     *c->tf = *p->tf;
     c->tf->rax = 0;                      /* fork() returns 0 in the child */
@@ -448,13 +459,10 @@ void task_exit(int code)
     tty_task_exit(t);
     gui_process_exit(t->pid);
 
-    for (int i = 0; i < MAX_FDS; i++) {
-        if (t->fds[i]) {
-            file_close(t->fds[i]);
-            t->fds[i] = NULL;
-        }
-    }
-    t->cwd = NULL;
+    files_unref(t->files);
+    t->files = NULL;
+    fs_unref(t->fs);
+    t->fs = NULL;
     if (t->mm) {
         write_cr3(kernel_pml4);
         mm_unref(t);
@@ -574,8 +582,8 @@ int64_t proc_sbrk(int64_t incr)
 int fd_alloc(struct task *t, struct file *f)
 {
     for (int i = 0; i < MAX_FDS; i++) {
-        if (!t->fds[i]) {
-            t->fds[i] = f;
+        if (!t->files->fds[i]) {
+            t->files->fds[i] = f;
             return i;
         }
     }
