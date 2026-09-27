@@ -273,12 +273,12 @@ int tty_ioctl(struct file *f, uint64_t req, uint64_t arg)
         t->fg_pgid = (int)arg;
         return 0;
     case TIOCGPGRP:
-        if (!vmm_user_ok(current->pml4, arg, sizeof(int), true))
+        if (!vmm_user_ok(current->mm->pml4, arg, sizeof(int), true))
             return -EFAULT;
         *(int *)arg = t->fg_pgid > 0 ? t->fg_pgid : current->pgid;
         return 0;
     case TIOCGWINSZ: {
-        if (!vmm_user_ok(current->pml4, arg, sizeof(struct winsize), true))
+        if (!vmm_user_ok(current->mm->pml4, arg, sizeof(struct winsize), true))
             return -EFAULT;
         struct winsize *ws = (struct winsize *)arg;
         ws->ws_row = (uint16_t)(t->term ? t->term->rows : 24);

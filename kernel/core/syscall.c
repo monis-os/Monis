@@ -20,7 +20,7 @@ typedef int64_t (*syscall_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static inline bool uok(uint64_t p, uint64_t n, bool write)
 {
-    return vmm_user_ok(current->pml4, p, n, write);
+    return vmm_user_ok(current->mm->pml4, p, n, write);
 }
 
 static int copy_path(char *dst, uint64_t src)
@@ -398,7 +398,7 @@ SYSCALL(sys_proclist)
         p->state = t->state == TASK_RUNNING ? PROC_RUNNING :
                    t->state == TASK_READY ? PROC_READY :
                    t->state == TASK_SLEEPING ? PROC_SLEEPING : PROC_ZOMBIE;
-        p->mem = vmm_user_pages(t->pml4) * PAGE_SIZE;
+        p->mem = (t->mm ? vmm_user_pages(t->mm->pml4) : 0) * PAGE_SIZE;
         p->cpu_ms = t->cpu_ticks;
         strlcpy(p->name, t->name, sizeof p->name);
     }

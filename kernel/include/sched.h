@@ -18,18 +18,17 @@ struct file;
 struct inode;
 struct tty;
 struct vma;
+struct mm;
 
 struct task {
     uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, must stay first */
     int pid, ppid, pgid;
     enum task_state state;
     char name[32];
-    uint64_t pml4;              /* physical address of the address space (0 = kernel only) */
+    struct mm *mm;               /* address space, shared by the thread group; NULL = kernel-only */
     uint8_t *kstack;            /* KSTACK_SIZE bytes, NULL for the idle task */
     uint64_t ksp;               /* saved kernel rsp while switched out */
     struct regs *tf;            /* user trap frame at the top of kstack */
-    uint64_t brk_start, brk;
-    struct vma *vmas;           /* sorted VMA list (WP-193); NULL for the idle/kernel-only task */
     struct file *fds[MAX_FDS];
     struct inode *cwd;
     struct tty *tty;                /* controlling terminal */
@@ -37,7 +36,6 @@ struct task {
     uint64_t wake_tick;
     uint64_t fs_base;           /* FS segment base (user TLS), swapped on context switch */
     int personality;            /* PERS_MONIS / PERS_LINUX, from the ELF PT_NOTE; kept by fork */
-    uint64_t mmap_next;         /* bump allocator for linux_syscall's anonymous mmap() */
     int exit_code;
     bool killed;
     int kill_code;

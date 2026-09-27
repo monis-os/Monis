@@ -107,7 +107,7 @@ void isr_dispatch(struct regs *r)
             bool write = r->err & 2;
             bool present = r->err & 1;
             if (fault_va < USER_TOP) {
-                if (present && write && vmm_resolve_cow(current->pml4, fault_va))
+                if (present && write && vmm_resolve_cow(current->mm->pml4, fault_va))
                     return;
                 /* Demand paging (WP-193): a not-present fault (or a present
                  * write fault whose VMA prot was widened after mapping) inside

@@ -64,6 +64,24 @@ static inline uint64_t vmm_current(void)
 struct inode;
 struct task;
 
+/* Address space shared by every thread in a thread group (WP-195, Stage 3).
+ * fork() gets a fresh mm (COW clone of pml4 + a copy of the vma list);
+ * CLONE_VM shares the same mm (users++). The space is torn down when the
+ * last thread referencing it drops its reference (mm_unref). */
+struct mm {
+    uint64_t pml4;
+    struct vma *vmas;           /* sorted VMA list (WP-193) */
+    uint64_t brk_start, brk;
+    uint64_t mmap_next;         /* bump allocator for linux_syscall's anonymous mmap() */
+    int users;                  /* thread-group refcount */
+};
+
+struct mm *mm_new(void);                                   /* fresh empty space, users=1 */
+struct mm *mm_new_with(uint64_t pml4, struct vma *vmas, uint64_t brk);
+struct mm *mm_fork(struct task *child, struct task *parent); /* COW clone of parent->mm into child->mm */
+void mm_ref(struct mm *mm);
+void mm_unref(struct task *t);        /* drops t->mm's refcount; frees the space at 0 */
+
 struct vma {
     uint64_t start, end;        /* page-aligned, half-open [start,end) */
     uint32_t prot;               /* VMA_PROT_* */

@@ -288,7 +288,7 @@ bool vmm_user_ok(uint64_t pml4, uint64_t va, uint64_t len, bool write)
     /* VMA-aware only for the caller's own address space (always true today -
      * every call site passes current->pml4); anything else falls back to the
      * old present-pages-only check. */
-    struct task *t = (current && current->pml4 == pml4) ? current : NULL;
+    struct task *t = (current && current->mm && current->mm->pml4 == pml4) ? current : NULL;
     for (uint64_t p = ALIGN_DOWN(va, PAGE_SIZE); p < va + len; p += PAGE_SIZE) {
         uint64_t e = vmm_query(pml4, p);
         if (!(e & PTE_P) || !(e & PTE_U)) {

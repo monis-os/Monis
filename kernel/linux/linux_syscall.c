@@ -25,7 +25,7 @@ int monis_to_linux_errno(int e)
 
 static inline bool lok(uint64_t p, uint64_t n, bool write)
 {
-    return vmm_user_ok(current->pml4, p, n, write);
+    return vmm_user_ok(current->mm->pml4, p, n, write);
 }
 
 static int lx_copy_path(char *dst, uint64_t src)
@@ -334,13 +334,13 @@ void linux_syscall(struct regs *r)
         ret = -ENOMEM;
         break;
     case LINUX_SYS_brk: {
-        uint64_t old = current->brk;
+        uint64_t old = current->mm->brk;
         if (a1 == 0) { ret = (int64_t)old; break; }
         uint64_t maxbrk = USER_STACK_TOP - USER_STACK_VMA_SIZE - (16ULL << 20);
-        if (a1 < current->brk_start || a1 > maxbrk) { ret = (int64_t)old; break; }
+        if (a1 < current->mm->brk_start || a1 > maxbrk) { ret = (int64_t)old; break; }
         /* Linux brk is lazy: only the heap VMA moves, pages come on fault. */
-        vma_heap_sync(current, ALIGN_UP(current->brk_start, PAGE_SIZE), ALIGN_UP(a1, PAGE_SIZE));
-        current->brk = a1;
+        vma_heap_sync(current, ALIGN_UP(current->mm->brk_start, PAGE_SIZE), ALIGN_UP(a1, PAGE_SIZE));
+        current->mm->brk = a1;
         ret = (int64_t)a1;
         break;
     }

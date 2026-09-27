@@ -60,7 +60,6 @@ static struct task *task_alloc(const char *name)
     }
     t->pid = next_pid++;
     t->pgid = t->pid;
-    t->mmap_next = 0x50000000ULL;   /* anonymous mmap() bump allocator, see linux_syscall.c */
     strlcpy(t->name, name, sizeof t->name);
     memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
     t->start_tick = timer_ticks();
@@ -251,8 +250,10 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
 
     /* VMAs are built on a scratch task (no struct task exists for this image
      * yet) and handed to the caller in img->vmas. */
+    struct mm scratch_mm = {0};
+    scratch_mm.pml4 = pml4;
     struct task scratch = {0};
-    scratch.pml4 = pml4;
+    scratch.mm = &scratch_mm;
 
     const uint64_t stack_base = USER_STACK_TOP - USER_STACK_VMA_SIZE;
     const uint64_t limit = stack_base;
@@ -336,7 +337,7 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
     img->sp = sp;
     img->brk = ALIGN_UP(top, PAGE_SIZE);
     img->personality = personality;
-    img->vmas = scratch.vmas;
+    img->vmas = scratch_mm.vmas;
     return 0;
 
 fail:
@@ -368,10 +369,13 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
         task_free(t);
         return err;
     }
-    t->pml4 = img.pml4;
-    t->brk_start = t->brk = img.brk;
+    t->mm = mm_new_with(img.pml4, img.vmas, img.brk);
+    if (!t->mm) {
+        vmm_free_space(img.pml4);
+        task_free(t);
+        return -ENOMEM;
+    }
     t->personality = img.personality;
-    t->vmas = img.vmas;
     t->ppid = ppid;
     t->tty = tty;
     t->cwd = vfs_root();
@@ -393,25 +397,16 @@ int proc_fork(void)
     struct task *c = task_alloc(p->name);
     if (!c)
         return -ENOMEM;
-    c->pml4 = vmm_clone_space(p->pml4);
-    if (!c->pml4) {
-        task_free(c);
-        return -ENOMEM;
-    }
-    if (vma_clone_list(c, p) < 0) {
-        vmm_free_space(c->pml4);
+    if (!mm_fork(c, p)) {
         task_free(c);
         return -ENOMEM;
     }
     c->ppid = p->pid;
     c->pgid = p->pgid;
-    c->brk_start = p->brk_start;
-    c->brk = p->brk;
     c->cwd = p->cwd;
     c->tty = p->tty;
     c->personality = p->personality;     /* fork keeps the personality and fs_base */
     c->fs_base = p->fs_base;
-    c->mmap_next = p->mmap_next;
     c->fd_cloexec = p->fd_cloexec;
     c->umask = p->umask;
     for (int i = 0; i < MAX_FDS; i++)
@@ -431,15 +426,10 @@ int proc_exec(const char *path, char *const argv[], int argc)
     int err = load_image(path, argv, argc, &img);
     if (err)
         return err;
-    uint64_t old = current->pml4;
-    current->pml4 = img.pml4;
     write_cr3(img.pml4);
-    vmm_free_space(old);
-    vma_free_all(current);
-    current->vmas = img.vmas;
-    current->brk_start = current->brk = img.brk;
+    mm_unref(current);                   /* frees the old space, or drops a CLONE_VM share */
+    current->mm = mm_new_with(img.pml4, img.vmas, img.brk);
     current->personality = img.personality;
-    current->mmap_next = 0x50000000ULL;
     current->fs_base = 0;                /* exec resets fs_base; MSR takes effect now, not at
                                            * the next context switch, since we're still `current` */
     wrmsr(0xC0000100, 0);
@@ -465,12 +455,10 @@ void task_exit(int code)
         }
     }
     t->cwd = NULL;
-    if (t->pml4) {
+    if (t->mm) {
         write_cr3(kernel_pml4);
-        vmm_free_space(t->pml4);
-        t->pml4 = 0;
+        mm_unref(t);
     }
-    vma_free_all(t);
 
     struct task *init = task_find(1);
     for (struct task *c = task_list; c; c = c->next) {
@@ -548,7 +536,7 @@ int proc_kill_group(int pgid, int code)
 
 int64_t proc_sbrk(int64_t incr)
 {
-    uint64_t old = current->brk;
+    uint64_t old = current->mm->brk;
     uint64_t newbrk = old + (uint64_t)incr;
     if (incr > 0) {
         if (newbrk < old || newbrk > USER_STACK_TOP - USER_STACK_SIZE - (16ULL << 20))
@@ -556,11 +544,11 @@ int64_t proc_sbrk(int64_t incr)
         uint64_t va;
         for (va = ALIGN_UP(old, PAGE_SIZE); va < ALIGN_UP(newbrk, PAGE_SIZE); va += PAGE_SIZE) {
             uint64_t pa = pmm_alloc_zero();
-            if (!pa || vmm_map(current->pml4, va, pa, PTE_U | PTE_W | vmm_nx()) < 0) {
+            if (!pa || vmm_map(current->mm->pml4, va, pa, PTE_U | PTE_W | vmm_nx()) < 0) {
                 if (pa)
                     pmm_free(pa);
                 for (uint64_t u = ALIGN_UP(old, PAGE_SIZE); u < va; u += PAGE_SIZE) {
-                    uint64_t f = vmm_unmap(current->pml4, u);
+                    uint64_t f = vmm_unmap(current->mm->pml4, u);
                     if (f)
                         pmm_free(f);
                 }
@@ -568,18 +556,18 @@ int64_t proc_sbrk(int64_t incr)
             }
         }
     } else if (incr < 0) {
-        if (newbrk < current->brk_start || newbrk > old)
+        if (newbrk < current->mm->brk_start || newbrk > old)
             return -EINVAL;
         for (uint64_t va = ALIGN_UP(newbrk, PAGE_SIZE); va < ALIGN_UP(old, PAGE_SIZE); va += PAGE_SIZE) {
-            uint64_t f = vmm_unmap(current->pml4, va);
+            uint64_t f = vmm_unmap(current->mm->pml4, va);
             if (f)
                 page_unref(f);
         }
     }
-    current->brk = newbrk;
+    current->mm->brk = newbrk;
     /* proc_sbrk stays eager (pages above are already mapped/unmapped); keep
      * the heap VMA's bounds in sync so mmap/mprotect/fork see the true extent. */
-    vma_heap_sync(current, ALIGN_UP(current->brk_start, PAGE_SIZE), ALIGN_UP(newbrk, PAGE_SIZE));
+    vma_heap_sync(current, ALIGN_UP(current->mm->brk_start, PAGE_SIZE), ALIGN_UP(newbrk, PAGE_SIZE));
     return (int64_t)old;
 }
 

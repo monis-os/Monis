@@ -63,9 +63,13 @@ void schedule(void)
 
     if (next->kstack)
         tss_set_rsp0((uint64_t)next->kstack + KSTACK_SIZE);
-    uint64_t cr3 = next->pml4 ? next->pml4 : kernel_pml4;
-    if (vmm_current() != cr3)
-        write_cr3(cr3);
+    /* Threads sharing a struct mm (CLONE_VM) never need a CR3 reload between
+     * each other (WP-195). */
+    if (next->mm != prev->mm) {
+        uint64_t cr3 = next->mm ? next->mm->pml4 : kernel_pml4;
+        if (vmm_current() != cr3)
+            write_cr3(cr3);
+    }
     fpu_save(prev->fpu);
     fpu_restore(next->fpu);
     prev->fs_base = rdmsr(0xC0000100);   /* MSR_FS_BASE: user thread pointer */
