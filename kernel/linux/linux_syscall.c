@@ -46,6 +46,106 @@ static struct file *lx_getf(uint64_t fd)
     return fd < MAX_FDS ? current->files->fds[fd] : NULL;
 }
 
+/* Linux sysroot overlay (like FreeBSD's /compat/linux, WP-201 step 1): for
+ * absolute paths, every Linux path-taking syscall tries "/linux"+path first
+ * and falls back to the plain path. This is the ONE place that decides the
+ * overlay candidate; /proc, /dev, /home and /tmp exist natively and are
+ * skipped since they are not part of the installed Linux sysroot (this is
+ * also why getcwd, which never calls this helper, is unaffected). */
+static bool lx_overlay_path(const char *path, char *out, size_t outsz)
+{
+    static const char *const native[] = { "/proc", "/dev", "/home", "/tmp" };
+    if (path[0] != '/')
+        return false;
+    for (size_t i = 0; i < sizeof native / sizeof native[0]; i++) {
+        size_t l = strlen(native[i]);
+        if (!strncmp(path, native[i], l) && (path[l] == '/' || path[l] == '\0'))
+            return false;
+    }
+    size_t l = strlen(path);
+    if (l + 6 + 1 > outsz)     /* 6 == strlen("/linux") */
+        return false;
+    memcpy(out, "/linux", 6);
+    memcpy(out + 6, path, l + 1);
+    return true;
+}
+
+/* Thin overlay-aware wrappers around the vfs_* entry points: try the overlay
+ * path first (when applicable and it resolves), else the plain path. Every
+ * Linux syscall below that resolves a path uses one of these instead of
+ * calling vfs_* directly. */
+static struct inode *lx_lookup(const char *path, int *err)
+{
+    char ov[PATH_MAX];
+    if (lx_overlay_path(path, ov, sizeof ov)) {
+        struct inode *ino = vfs_lookup(ov, err);
+        if (ino)
+            return ino;
+    }
+    return vfs_lookup(path, err);
+}
+
+static struct file *lx_open(const char *path, int flags, int *err)
+{
+    char ov[PATH_MAX];
+    if (lx_overlay_path(path, ov, sizeof ov)) {
+        struct file *f = vfs_open(ov, flags, err);
+        if (f)
+            return f;
+    }
+    return vfs_open(path, flags, err);
+}
+
+static int lx_mkdir(const char *path)
+{
+    char ov[PATH_MAX];
+    if (lx_overlay_path(path, ov, sizeof ov)) {
+        int r = vfs_mkdir(ov);
+        if (r == 0 || r != -ENOENT)
+            return r;
+    }
+    return vfs_mkdir(path);
+}
+
+static int lx_unlink(const char *path)
+{
+    char ov[PATH_MAX];
+    if (lx_overlay_path(path, ov, sizeof ov)) {
+        int err;
+        if (vfs_lookup(ov, &err))
+            return vfs_unlink(ov);
+    }
+    return vfs_unlink(path);
+}
+
+/* Same try-overlay-else-plain decision as the lookups above, but returns the
+ * resolved path string itself (for execve, which hands the path to
+ * proc_exec/load_image rather than resolving an inode here). */
+static void lx_resolve_path(const char *path, char *out, size_t outsz)
+{
+    char ov[PATH_MAX];
+    if (lx_overlay_path(path, ov, sizeof ov)) {
+        int err;
+        if (vfs_lookup(ov, &err)) {
+            strlcpy(out, ov, outsz);
+            return;
+        }
+    }
+    strlcpy(out, path, outsz);
+}
+
+static int lx_rename(const char *oldp, const char *newp)
+{
+    char ovo[PATH_MAX], ovn[PATH_MAX];
+    if (lx_overlay_path(oldp, ovo, sizeof ovo)) {
+        int err;
+        struct inode *ino = vfs_lookup(ovo, &err);
+        if (ino)
+            return vfs_rename(ovo, lx_overlay_path(newp, ovn, sizeof ovn) ? ovn : newp);
+    }
+    return vfs_rename(oldp, newp);
+}
+
 static void stat_to_linux(const struct stat *m, struct linux_stat *l)
 {
     memset(l, 0, sizeof *l);
@@ -69,7 +169,7 @@ static int do_stat_path(uint64_t pathp, uint64_t statp)
     int err = lx_copy_path(path, pathp);
     if (err)
         return err;
-    struct inode *ino = vfs_lookup(path, &err);
+    struct inode *ino = lx_lookup(path, &err);
     if (!ino)
         return err;
     if (!lok(statp, sizeof(struct linux_stat), true))
@@ -88,7 +188,7 @@ static int64_t do_open(uint64_t pathp, int flags)
     int err = lx_copy_path(path, pathp);
     if (err)
         return err;
-    struct file *f = vfs_open(path, flags, &err);
+    struct file *f = lx_open(path, flags, &err);
     if (!f)
         return err;
     int fd = fd_alloc(current, f);
@@ -548,9 +648,10 @@ void linux_syscall(struct regs *r)
         ret = proc_clone(a1, a2, a3, a4, a5);
         break;
     case LINUX_SYS_execve: {
-        char path[PATH_MAX];
+        char path[PATH_MAX], rpath[PATH_MAX];
         int err = lx_copy_path(path, a1);
         if (err) { ret = err; break; }
+        lx_resolve_path(path, rpath, sizeof rpath);
         static char storage[LX_MAX_ARGV][PATH_MAX];
         static char *argv[LX_MAX_ARGV];
         int argc = 0;
@@ -561,7 +662,7 @@ void linux_syscall(struct regs *r)
                 if (current->files->fds[i]) { file_close(current->files->fds[i]); current->files->fds[i] = NULL; }
                 current->files->cloexec &= ~(1u << i);
             }
-        ret = proc_exec(path, argv, argc);
+        ret = proc_exec(rpath, argv, argc);
         break;
     }
     case LINUX_SYS_wait4: {
@@ -681,7 +782,7 @@ void linux_syscall(struct regs *r)
         char path[PATH_MAX];
         int err = lx_copy_path(path, a1);
         if (err) { ret = err; break; }
-        struct inode *ino = vfs_lookup(path, &err);
+        struct inode *ino = lx_lookup(path, &err);
         ret = ino ? 0 : err;
         break;
     }
@@ -690,7 +791,7 @@ void linux_syscall(struct regs *r)
         char path[PATH_MAX];
         int err = lx_copy_path(path, a2);
         if (err) { ret = err; break; }
-        struct inode *ino = vfs_lookup(path, &err);
+        struct inode *ino = lx_lookup(path, &err);
         ret = ino ? 0 : err;
         break;
     }
@@ -716,28 +817,28 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_mkdir: {
         char path[PATH_MAX];
         int err = lx_copy_path(path, a1);
-        ret = err ? err : vfs_mkdir(path);
+        ret = err ? err : lx_mkdir(path);
         break;
     }
     case LINUX_SYS_mkdirat: {
         if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
         char path[PATH_MAX];
         int err = lx_copy_path(path, a2);
-        ret = err ? err : vfs_mkdir(path);
+        ret = err ? err : lx_mkdir(path);
         break;
     }
     case LINUX_SYS_rmdir:
     case LINUX_SYS_unlink: {
         char path[PATH_MAX];
         int err = lx_copy_path(path, a1);
-        ret = err ? err : vfs_unlink(path);
+        ret = err ? err : lx_unlink(path);
         break;
     }
     case LINUX_SYS_unlinkat: {
         if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
         char path[PATH_MAX];
         int err = lx_copy_path(path, a2);
-        ret = err ? err : vfs_unlink(path);
+        ret = err ? err : lx_unlink(path);
         break;
     }
     case LINUX_SYS_rename:
@@ -757,7 +858,7 @@ void linux_syscall(struct regs *r)
         char oldp[PATH_MAX], newp[PATH_MAX];
         int err = lx_copy_path(oldp, op);
         if (!err) err = lx_copy_path(newp, np);
-        ret = err ? err : vfs_rename(oldp, newp);
+        ret = err ? err : lx_rename(oldp, newp);
         break;
     }
     case LINUX_SYS_readlink:
