@@ -4,7 +4,17 @@
 #include "arch.h"
 #include "lib.h"
 #include "linux.h"
+#include "linux_abi.h"
 #include "monis/abi.h"
+
+/* Every Monis errno value (include/monis/abi.h) already uses the Linux number
+ * for that error - it was Linux-derived to begin with - so there is nothing
+ * to renumber today. Kept as a real function (not a macro) so a future Monis
+ * errno that diverges from Linux has one place to add the mapping. */
+int monis_to_linux_errno(int e)
+{
+    return e;
+}
 
 void linux_syscall(struct regs *r)
 {
