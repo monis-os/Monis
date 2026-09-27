@@ -298,6 +298,23 @@ void linux_syscall(struct regs *r)
             memset((void *)a3, 0, 8);
         ret = 0;
         break;
+    case LINUX_SYS_poll: {
+        /* No real async readiness tracking: every fd the caller passed is reported
+         * ready for whatever it asked about, since tty_read()/vfs_read() already
+         * block correctly on their own. Good enough for ash's read-then-poll loop
+         * and avoids the ENOSYS spam that otherwise repeats on every keystroke. */
+        struct linux_pollfd *pfd = (struct linux_pollfd *)a1;
+        if (a2 && !lok(a1, a2 * sizeof(struct linux_pollfd), true)) { ret = -EFAULT; break; }
+        int64_t nready = 0;
+        for (uint64_t i = 0; i < a2; i++) {
+            struct file *f = lx_getf((uint64_t)pfd[i].fd);
+            pfd[i].revents = !f ? LINUX_POLLNVAL : (pfd[i].events & (LINUX_POLLIN | LINUX_POLLOUT));
+            if (pfd[i].revents)
+                nready++;
+        }
+        ret = nready;
+        break;
+    }
     case LINUX_SYS_ioctl: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }

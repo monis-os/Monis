@@ -77,6 +77,15 @@ struct linux_timeval {
 };
 
 /* ---- terminal ---- */
+struct linux_pollfd {
+    int32_t fd;
+    int16_t events;
+    int16_t revents;
+};
+#define LINUX_POLLIN   0x001
+#define LINUX_POLLOUT  0x004
+#define LINUX_POLLNVAL 0x020
+
 struct linux_winsize {
     uint16_t ws_row;
     uint16_t ws_col;
@@ -202,6 +211,7 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_brk             12
 #define LINUX_SYS_rt_sigaction    13
 #define LINUX_SYS_rt_sigprocmask  14
+#define LINUX_SYS_poll            7
 #define LINUX_SYS_ioctl           16
 #define LINUX_SYS_pread64         17
 #define LINUX_SYS_pwrite64        18
