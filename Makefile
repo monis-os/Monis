@@ -59,6 +59,47 @@ QEMU_USB    := -device usb-ehci,id=ehci -drive if=none,id=stick,format=raw,file=
                -device usb-storage,bus=ehci.0,drive=stick,bootindex=0
 
 # ============================================================
+# UEFI bring-up (WP-197, Track E / Tulpar step 1) -- KNOWN BROKEN, NOT wired
+# into $(ISO)/$(TEST_ISO)/`all`/`test`. scripts/mkrescue_hybrid.sh (an
+# unprivileged unshare+bind-mount of a fetched x86_64-efi GRUB module set
+# over /usr/lib/grub) DOES make grub-mkrescue emit a BIOS+UEFI hybrid ISO,
+# but that hybrid ISO then fails to boot at all under BIOS/SeaBIOS in QEMU
+# (totally silent serial log, confirmed not just slow: a plain BIOS-only
+# ISO built from the identical build/iso-test tree boots and passes
+# selftest in ~20s). Root cause not yet found -- see docs/design/tulpar.md.
+# `make`/`make test` therefore still build the plain BIOS-only ISO below;
+# run-uefi/test-uefi and this block are left in place, unused, for whoever
+# picks this back up.
+# grub-mkrescue builds a hybrid BIOS+UEFI image once it can see BOTH the
+# i386-pc (BIOS) and x86_64-efi (UEFI) GRUB module sets under one directory
+# (-d GRUBDIR). scripts/fetch_grub_efi.sh symlinks the host's i386-pc
+# modules and either symlinks the host's x86_64-efi modules (if
+# grub-efi-amd64-bin is installed) or downloads+extracts the matching
+# official Debian .deb (no sudo/apt required; see docs/design/tulpar.md).
+# scripts/fetch_ovmf.sh does the same for the two OVMF firmware images used
+# to boot-test the result under UEFI in QEMU.
+# ============================================================
+GRUBDIR  := $(B)/grubdir
+OVMFDIR  := $(B)/ovmf
+DEBCACHE := $(B)/_deb-cache
+OVMF_CODE := $(OVMFDIR)/OVMF_CODE.fd
+OVMF_VARS := $(OVMFDIR)/OVMF_VARS.fd
+UEFI_VARS_RUN := $(B)/OVMF_VARS.run.fd
+QEMU_UEFI := -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+             -drive if=pflash,format=raw,file=$(UEFI_VARS_RUN)
+
+$(GRUBDIR)/x86_64-efi: scripts/fetch_grub_efi.sh
+> @mkdir -p $(DEBCACHE)
+> @bash scripts/fetch_grub_efi.sh $(GRUBDIR) $(DEBCACHE)
+
+$(OVMF_CODE): scripts/fetch_ovmf.sh
+> @mkdir -p $(DEBCACHE)
+> @bash scripts/fetch_ovmf.sh $(OVMFDIR) $(DEBCACHE)
+
+$(UEFI_VARS_RUN): $(OVMF_CODE)
+> @cp $(OVMF_VARS) $(UEFI_VARS_RUN)
+
+# ============================================================
 # NetSurf libraries (WP-151)
 # Vendored sources under third_party/: libwapcaplet, libparserutils,
 # libutf8proc, libnsutils, libnspsl, libhubbub, libcss, libnsgif, libnsbmp,
@@ -393,7 +434,7 @@ ns311: $(B)/ns311/libnetsurf-deps.a $(B)/ns311/libnetsurf-core.a
 # end NetSurf 3.11
 # ============================================================
 
-.PHONY: all run run-cd run-headless test clean
+.PHONY: all run run-cd run-headless test run-uefi test-uefi clean
 # WP-182 stage 2: `all` now builds the 3.11 archives (browser/svgtest link
 # against them, via $(B)/bin/browser's and $(B)/bin/svgtest's own
 # prerequisites, pulled in through $(ISO)/$(USB_IMG)); the 3.9 archives are
@@ -541,6 +582,20 @@ test: $(TEST_ISO)
 > @timeout 180 $(QEMU) $(QEMU_COMMON) -cdrom $(TEST_ISO) -display none -serial file:$(B)/test.log || true
 > @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test.log | tail -n 60
 > @grep -q "SELFTEST: ALL PASSED" $(B)/test.log && echo "  ==> PASS" || (echo "  ==> FAIL"; exit 1)
+
+# UEFI boot (WP-197): boot the hybrid ISO/USB image through OVMF instead of
+# SeaBIOS. -machine pc is kept (not q35) so PS/2, PIC and PIT still behave
+# exactly as under BIOS boot -- OVMF supports UEFI on the "pc" machine too.
+run-uefi: $(RUN_IMG) $(UEFI_VARS_RUN)
+> $(QEMU) $(QEMU_COMMON) $(QEMU_USB) $(QEMU_UEFI) -serial stdio
+
+test-uefi: $(TEST_ISO) $(UEFI_VARS_RUN)
+> @echo "  TEST    UEFI self-test boot in QEMU+OVMF (headless, up to 180s)"
+> @rm -f $(B)/test-uefi.log
+> @cp $(OVMF_VARS) $(UEFI_VARS_RUN)
+> @timeout 180 $(QEMU) $(QEMU_COMMON) -cdrom $(TEST_ISO) $(QEMU_UEFI) -display none -serial file:$(B)/test-uefi.log || true
+> @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test-uefi.log | tail -n 60
+> @grep -q "SELFTEST: ALL PASSED" $(B)/test-uefi.log && echo "  ==> PASS" || (echo "  ==> FAIL"; exit 1)
 
 clean:
 > rm -rf $(B)
