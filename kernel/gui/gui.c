@@ -13,46 +13,64 @@
 #include "lib.h"
 #include "arch.h"
 #include "persist.h"
+#include "net.h"
+#include <monis/theme.h>
 
-/* ---- theme ---- */
-#define ACCENT       0x3D8BFD
-#define TITLE_FOCUS  0x2B2E36
-#define TITLE_BLUR   0x222429
-#define EDGE_FOCUS   0x4A505E
-#define EDGE_BLUR    0x30333B
-#define TEXT         0xEEF1F6
-#define TEXT_DIM     0x98A1B0
-#define TERM_BG      0x16181D
-#define PANEL_BG     0x1E2027
-#define HOVER        0x363943
-#define CLOSE_HOT    0xE5484D
+/* ---- theme (tokens live in include/monis/theme.h; these are the local
+ * short names the drawing code below uses) ---- */
+#define ACCENT       THEME_ACCENT
+#define ACCENT_HOVER THEME_ACCENT_HOVER
+#define TITLE_FOCUS  THEME_BG_TITLE_FOCUS
+#define TITLE_BLUR   THEME_BG_TITLE_BLUR
+#define EDGE_FOCUS   THEME_EDGE_FOCUS
+#define EDGE_BLUR    THEME_EDGE_BLUR
+#define EDGE_PANEL   THEME_EDGE_PANEL
+#define TEXT         THEME_TEXT
+#define TEXT_DIM     THEME_TEXT_DIM
+#define TITLE_TEXT_FOCUS THEME_TITLE_TEXT_FOCUS
+#define TITLE_TEXT_BLUR  THEME_TITLE_TEXT_BLUR
+#define TERM_BG      THEME_BG_TERM
+#define PANEL_BG     THEME_BG_PANEL
+#define HOVER        THEME_HOVER
+#define CLOSE_HOT    THEME_CLOSE_HOT
+#define CTRL_RADIUS  THEME_RADIUS_CONTROL
+#define PANEL_RADIUS THEME_RADIUS_PANEL
+#define DOCK_RADIUS  THEME_RADIUS_DOCK
 
 /* ---- geometry ---- */
 #define MAXWIN       16
-#define TITLE_H      34
-#define RADIUS       10
-#define SHADOW       14
+#define TITLE_H      36
+#define RADIUS       THEME_RADIUS_WINDOW
+#define SHADOW       THEME_SHADOW_SIZE
 #define PAD_X        8
 #define PAD_Y        6
-#define BTN_W        44
-#define TASKBAR_H    48
+#define BTN_W        46
+#define DOCK_H       THEME_DOCK_H
+#define DOCK_MARGIN  THEME_DOCK_MARGIN
+#define DOCK_SIDE    THEME_DOCK_SIDE
+#define DOCK_ICON    THEME_DOCK_ICON
+#define DOCK_GAP     THEME_DOCK_GAP
+#define TRAY_W       196    /* fixed-width tray pill: wifi + volume glyphs + time/date */
+#define TASKBAR_H    (THEME_DOCK_H + THEME_DOCK_MARGIN * 2)   /* reserved bottom band */
 #define BAND         5
 #define MIN_W        360
 #define MIN_H        220
 #define HIST         400
 #define FRAME_MS     16
 #define ANIM_MS      170
+#define MENU_ANIM_MS 150
 #define BLINK_MS     530
 #define MENU_W       560
 #define MENU_H       470
 #define MENU_COLS    5
 #define DBLCLICK_MS  500
+#define NUM_WALLPAPERS 6   /* 0 = Bloom (default), 1..5 = the original presets */
 
 enum { WIN_TERM, WIN_APP };
 #define EVQ 64
 enum { ANIM_NONE, ANIM_OPEN, ANIM_CLOSE, ANIM_MIN, ANIM_RESTORE };
 enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_START, T_TASKWIN, T_TASKBAR, T_MENU, T_MENU_ITEM,
-       T_POWER, T_POPUP, T_SEARCH };
+       T_POWER, T_POPUP, T_SEARCH, T_TRAY, T_QS, T_QS_WIFI, T_QS_THEME, T_QS_BRIGHT, T_QS_POWER };
 enum { P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_MIN, P_EDGE };
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 #define EDGE_L 1
@@ -62,6 +80,7 @@ enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 
 struct gwin {
     bool used, minimized, maximized, closing, hidden, destroy_after;
+    int snapped;                      /* 0 none, 1 left half, 2 right half */
     int kind, icon, app;
     int x, y, w, h;
     int nx, ny, nw, nh;
@@ -76,6 +95,7 @@ struct gwin {
     int anim;
     uint64_t anim_t0;
     struct surface layer;
+    bool presented;                  /* WIN_APP: has the owning app ever presented a frame? */
     int owner_pid;                   /* GUI programs */
     uint32_t flags;
     struct win_event evq[EVQ];
@@ -111,6 +131,17 @@ static int nz;
 static bool active;
 static struct surface *back;
 static uint32_t *wallpaper;
+static uint32_t *dock_blur, *dock_scratch;   /* blurred+tinted-ready dock backdrop cache */
+static int dock_blur_w, dock_blur_h;         /* dims dock_blur was last built for */
+static uint32_t *tray_blur, *tray_scratch;   /* blurred backdrop cache for the tray pill */
+static uint32_t *menu_blur, *menu_scratch;   /* blurred backdrop cache for the start menu */
+static uint32_t *qs_blur, *qs_scratch;       /* blurred backdrop cache for the quick-settings panel */
+static int qs_blur_w, qs_blur_h;
+static bool locked = true;                   /* plain sign-in screen shown until Enter/click */
+static uint32_t *lock_blur;                  /* one-time blurred copy of the wallpaper, full screen */
+static bool show_desktop_icons;              /* Settings > Appearance > "Show desktop icons" (off by default) */
+static bool dark_theme = true;               /* Quick Settings dark/light tile (visual toggle only for now) */
+static int brightness = 80;                  /* Quick Settings brightness slider (visual only) */
 static int W, H;
 
 static struct rect damage;
@@ -124,6 +155,8 @@ static int cursor_shape = CURSOR_ARROW;
 static struct target hot;
 static int drag_mode, drag_win, drag_dx, drag_dy, drag_edges, drag_mx, drag_my;
 static struct rect drag_start, drag_rect;
+static int snap_preview;   /* 0 none, 1 left, 2 right, 3 top (maximize), during DRAG_MOVE */
+#define SNAP_MARGIN 6
 static struct target last_click;
 static uint64_t last_click_tick;
 static int selected_icon = -1;
@@ -131,7 +164,10 @@ static int capture = -1;
 static int wallpaper_preset;
 
 static bool menu_open, power_popup;
+static bool tray_open;
 static uint64_t menu_t0;
+static bool menu_closing;
+static uint64_t menu_close_t0;
 static char search[32];
 static int search_len, menu_sel;
 static int filtered[APP_COUNT], nfiltered;
@@ -160,15 +196,43 @@ static void add_damage(struct rect r)
 static struct rect win_rect(const struct gwin *w)    { return (struct rect){ w->x, w->y, w->w, w->h }; }
 static struct rect win_outer(const struct gwin *w)
 {
-    return (struct rect){ w->x - SHADOW - 2, w->y - SHADOW - 2, w->w + 2 * SHADOW + 4, w->h + 2 * SHADOW + 8 };
+    int sh = THEME_SHADOW_SIZE_FOCUS + THEME_SHADOW_YOFF;
+    return (struct rect){ w->x - sh - 2, w->y - sh - 2, w->w + 2 * sh + 4, w->h + 2 * sh + 8 };
 }
 static struct rect client_rect(const struct gwin *w) { return (struct rect){ w->x, w->y + TITLE_H, w->w, w->h - TITLE_H }; }
 static struct rect button_rect(const struct gwin *w, int k)
 {
     return (struct rect){ w->x + w->w - (k + 1) * BTN_W, w->y, BTN_W, TITLE_H };
 }
-static struct rect taskbar_rect(void) { return (struct rect){ 0, H - TASKBAR_H, W, TASKBAR_H }; }
-static struct rect clock_rect(void)   { return (struct rect){ W - 150, H - TASKBAR_H, 150, TASKBAR_H }; }
+static int taskbar_windows(int *list);
+
+/* target geometry for a snap side: 1 = left half, 2 = right half, 3 = full (maximize) */
+static struct rect snap_target(int side)
+{
+    int avail_h = H - TASKBAR_H;
+    if (side == 1)
+        return (struct rect){ 0, 0, W / 2, avail_h };
+    if (side == 2)
+        return (struct rect){ W / 2, 0, W - W / 2, avail_h };
+    return (struct rect){ 0, 0, W, avail_h };
+}
+
+/* the floating dock: a CENTRED pill sized to its content (start button +
+ * one slot per open app), never full-width. */
+static struct rect taskbar_rect(void)
+{
+    int list[MAXWIN];
+    int n = taskbar_windows(list);
+    int items = 1 + n;
+    int content = items * DOCK_ICON + (items - 1) * DOCK_GAP;
+    int w = content + 2 * DOCK_MARGIN;
+    return (struct rect){ (W - w) / 2, H - DOCK_H - DOCK_MARGIN, w, DOCK_H };
+}
+/* the separate system-tray pill, bottom right: wifi + volume + time/date */
+static struct rect tray_rect(void)
+{
+    return (struct rect){ W - TRAY_W - DOCK_SIDE, H - DOCK_H - DOCK_MARGIN, TRAY_W, DOCK_H };
+}
 static struct rect icon_rect(int i)
 {
     int per = MAX(1, (H - TASKBAR_H - 14) / 96);
@@ -207,6 +271,42 @@ static struct rect popup_item_rect(int i)
     return (struct rect){ p.x + 6, p.y + 6 + i * 40, p.w - 12, 38 };
 }
 
+/* ---- quick settings (opens above the tray pill) ---- */
+#define QS_W 260
+#define QS_WIFI_H   56
+#define QS_THEME_H  48
+#define QS_BRIGHT_H 48
+#define QS_POWER_H  48
+#define QS_H (16 + QS_WIFI_H + 8 + QS_THEME_H + 8 + QS_BRIGHT_H + 10 + QS_POWER_H + 12)
+
+static struct rect qs_rect(void)
+{
+    struct rect tr = tray_rect();
+    return (struct rect){ tr.x + tr.w - QS_W, tr.y - 10 - QS_H, QS_W, QS_H };
+}
+static struct rect qs_wifi_rect(void)
+{
+    struct rect q = qs_rect();
+    return (struct rect){ q.x + 12, q.y + 12, q.w - 24, QS_WIFI_H };
+}
+static struct rect qs_theme_rect(void)
+{
+    struct rect w = qs_wifi_rect();
+    return (struct rect){ w.x, w.y + w.h + 8, w.w, QS_THEME_H };
+}
+static struct rect qs_bright_rect(void)
+{
+    struct rect t = qs_theme_rect();
+    return (struct rect){ t.x, t.y + t.h + 8, t.w, QS_BRIGHT_H };
+}
+static struct rect qs_power_button_rect(int i)
+{
+    struct rect b = qs_bright_rect();
+    int y = b.y + b.h + 10;
+    int bw = (b.w - 10) / 2;
+    return (struct rect){ b.x + i * (bw + 10), y, bw, QS_POWER_H };
+}
+
 static int taskbar_windows(int *list)
 {
     int n = 0;
@@ -218,8 +318,12 @@ static int taskbar_windows(int *list)
 
 static struct rect task_item_rect(int k, int n)
 {
-    int tw = (n + 1) * 44 + n * 4;
-    return (struct rect){ (W - tw) / 2 + k * 48, H - TASKBAR_H + 4, 44, 40 };
+    int items = n + 1;
+    int content = items * DOCK_ICON + (items - 1) * DOCK_GAP;
+    struct rect tb = taskbar_rect();
+    (void)content;
+    return (struct rect){ tb.x + DOCK_MARGIN + k * (DOCK_ICON + DOCK_GAP), tb.y + (DOCK_H - DOCK_ICON) / 2,
+                          DOCK_ICON, DOCK_ICON };
 }
 
 /* ---- stacking and focus ---- */
@@ -470,7 +574,8 @@ static bool app_resize(struct gwin *w, int cw, int ch)
         return false;
     kfree(w->content.px);
     w->content = (struct surface){ px, cw, ch, cw, { 0, 0, cw, ch } };
-    gfx_fill(&w->content, 0, 0, cw, ch, 0x1E2027);
+    gfx_fill(&w->content, 0, 0, cw, ch, THEME_BG_PANEL);
+    w->presented = false;
     struct win_event ev;
     memset(&ev, 0, sizeof ev);
     ev.type = WEV_RESIZE;
@@ -584,10 +689,13 @@ static void toggle_max(int wi)
     if (!resizable(w))
         return;
     if (!w->maximized) {
-        w->nx = w->x;
-        w->ny = w->y;
-        w->nw = w->w;
-        w->nh = w->h;
+        if (!w->snapped) {
+            w->nx = w->x;
+            w->ny = w->y;
+            w->nw = w->w;
+            w->nh = w->h;
+        }
+        w->snapped = 0;
         w->maximized = true;
         set_geometry(wi, 0, 0, W, H - TASKBAR_H);
     } else {
@@ -745,18 +853,38 @@ static void set_menu(bool open)
     if (menu_open == open)
         return;
     menu_open = open;
-    power_popup = false;
-    search_len = 0;
-    search[0] = 0;
-    refilter();
-    menu_t0 = timer_ticks();
+    if (open) {
+        menu_closing = false;
+        power_popup = false;
+        search_len = 0;
+        search[0] = 0;
+        refilter();
+        menu_t0 = timer_ticks();
+    } else {
+        menu_closing = true;                 /* fade out instead of vanishing instantly */
+        menu_close_t0 = timer_ticks();
+    }
     add_damage(menu_outer());
     add_damage(taskbar_rect());
 }
 
+static void build_qs_blur(void);
+
+static void set_tray(bool open)
+{
+    if (tray_open == open)
+        return;
+    tray_open = open;
+    if (open)
+        build_qs_blur();
+    add_damage(qs_rect());
+    add_damage((struct rect){ qs_rect().x - 20, qs_rect().y - 20, qs_rect().w + 40, qs_rect().h + 40 });
+    add_damage(tray_rect());
+}
+
 void gui_toggle_menu(void)
 {
-    if (active)
+    if (active && !locked)
         set_menu(!menu_open);
 }
 
@@ -842,14 +970,134 @@ void gui_menu_char(char c)
 
 /* ---- drawing ---- */
 
+/* Blurs the wallpaper pixels under the dock into dock_blur (a naive
+ * separable box blur -- cheap, and only ever recomputed when the
+ * wallpaper changes, never per frame). */
+static void box_blur_line(const uint32_t *src, uint32_t *dst, int n, int stride, int r)
+{
+    for (int i = 0; i < n; i++) {
+        int rs = 0, gs = 0, bs = 0, cnt = 0;
+        for (int k = -r; k <= r; k++) {
+            int j = clampi(i + k, 0, n - 1);
+            uint32_t c = src[(size_t)j * stride];
+            rs += (int)((c >> 16) & 0xFF);
+            gs += (int)((c >> 8) & 0xFF);
+            bs += (int)(c & 0xFF);
+            cnt++;
+        }
+        dst[(size_t)i * stride] = ((uint32_t)(rs / cnt) << 16) | ((uint32_t)(gs / cnt) << 8) | (uint32_t)(bs / cnt);
+    }
+}
+
+/* Blurs the wallpaper under rect `rr` into dst (via scratch), an acrylic
+ * backdrop: cheap, and only ever recomputed when its rect or the wallpaper
+ * changes -- never per frame. dst/scratch must hold at least rr.w*rr.h px. */
+static void blur_region(uint32_t *dst, uint32_t *scratch, struct rect rr, int radius)
+{
+    if (!dst || !scratch || rr.w <= 0 || rr.h <= 0)
+        return;
+    int w = rr.w, h = rr.h;
+    for (int y = 0; y < h; y++)
+        memcpy(&scratch[(size_t)y * w], &wallpaper[(size_t)(rr.y + y) * W + rr.x], (size_t)w * 4);
+    for (int y = 0; y < h; y++)
+        box_blur_line(&scratch[(size_t)y * w], &dst[(size_t)y * w], w, 1, radius);
+    for (int x = 0; x < w; x++)
+        box_blur_line(&dst[x], &scratch[x], h, w, radius);
+    memcpy(dst, scratch, (size_t)w * h * 4);
+}
+
+static void build_dock_blur(void)
+{
+    struct rect tb = taskbar_rect();
+    if (tb.w == dock_blur_w && tb.h == dock_blur_h)
+        return;
+    dock_blur_w = tb.w;
+    dock_blur_h = tb.h;
+    blur_region(dock_blur, dock_scratch, tb, 10);
+}
+
+static void build_tray_blur(void)
+{
+    blur_region(tray_blur, tray_scratch, tray_rect(), 10);
+}
+
+static void build_menu_blur(void)
+{
+    blur_region(menu_blur, menu_scratch, menu_rect(), 12);
+}
+
+/* Recomputed only when the quick-settings panel actually opens (a size/
+ * visibility change), not per frame. */
+static void build_qs_blur(void)
+{
+    struct rect q = qs_rect();
+    if (q.w == qs_blur_w && q.h == qs_blur_h && qs_blur)
+        return;
+    qs_blur_w = q.w;
+    qs_blur_h = q.h;
+    blur_region(qs_blur, qs_scratch, q, 12);
+}
+
+/* cheap deterministic per-pixel noise, used only to dither the bloom
+ * wallpaper's smooth gradients by +-1 LSB so they don't band */
+static uint32_t bloom_hash(int x, int y)
+{
+    uint32_t h = (uint32_t)(x * 374761393 + y * 668265263);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+/* Preset 0 (default): a macOS/Windows-11-style "bloom" wallpaper -- a deep
+ * navy base with 4-5 large, heavily soft colour blobs and +-1 LSB dithering
+ * against banding. */
+static void build_bloom_wallpaper(void)
+{
+    const uint32_t base_top = 0x0B1020, base_bot = 0x060811;
+    struct { int x, y, r; uint32_t c; int strength; } blob[5] = {
+        { W * 22 / 100, H * 18 / 100, H * 95 / 100,  0x4F46E5, 60 },   /* indigo  */
+        { W * 82 / 100, H * 12 / 100, H * 90 / 100,  0x7C3AED, 58 },   /* violet  */
+        { W * 12 / 100, H * 82 / 100, H * 100 / 100, 0x0EA5E9, 52 },   /* teal    */
+        { W * 88 / 100, H * 80 / 100, H * 95 / 100,  0xDB2777, 40 },   /* magenta */
+        { W * 50 / 100, H * 50 / 100, H * 135 / 100, 0x7C3AED, 26 },   /* soft centre wash */
+    };
+    for (int y = 0; y < H; y++) {
+        uint32_t base = rgb_mix(base_top, base_bot, y * 255 / (H - 1));
+        for (int x = 0; x < W; x++) {
+            int r = (base >> 16) & 0xFF, g = (base >> 8) & 0xFF, b = base & 0xFF;
+            for (int k = 0; k < 5; k++) {
+                int64_t dx = x - blob[k].x, dy = y - blob[k].y;
+                int64_t d2 = dx * dx + dy * dy, r2 = (int64_t)blob[k].r * blob[k].r;
+                if (d2 >= r2)
+                    continue;
+                int t = (int)(256 - d2 * 256 / r2);
+                t = t * t >> 8;                          /* heavy soft falloff: a "blur" without a blur pass */
+                int s = t * blob[k].strength >> 8;
+                r += (int)((blob[k].c >> 16) & 0xFF) * s >> 8;
+                g += (int)((blob[k].c >> 8) & 0xFF) * s >> 8;
+                b += (int)(blob[k].c & 0xFF) * s >> 8;
+            }
+            int n = (int)(bloom_hash(x, y) & 3) - 1;     /* -1..2, biased dither */
+            r = clampi(r + n, 0, 255);
+            g = clampi(g + n, 0, 255);
+            b = clampi(b + n, 0, 255);
+            wallpaper[(size_t)y * W + x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+        }
+    }
+}
+
 static void build_wallpaper(void)
 {
-    static const uint32_t palettes[3][5] = {
-        { 0x141B2E, 0x0A0D16, 0x3D6BD8, 0x7B4FD1, 0x1FA6A0 },   /* night  */
-        { 0x2A1628, 0x120A12, 0xE0703A, 0xC0306A, 0x6A3FD0 },   /* sunset */
-        { 0x0F2420, 0x07110F, 0x2FA36B, 0x1F7FA6, 0x9BC53D },   /* forest */
+    static const uint32_t palettes[NUM_WALLPAPERS - 1][5] = {
+        { 0x141B2E, 0x0A0D16, 0x3D6BD8, 0x7B4FD1, 0x1FA6A0 },   /* night    */
+        { 0x2A1628, 0x120A12, 0xE0703A, 0xC0306A, 0x6A3FD0 },   /* sunset   */
+        { 0x0F2420, 0x07110F, 0x2FA36B, 0x1F7FA6, 0x9BC53D },   /* forest   */
+        { 0x1A1533, 0x0A0818, 0x6C5CE7, 0xE84393, 0x00CEC9 },   /* aurora   */
+        { 0x101827, 0x090D14, 0x2563EB, 0x38BDF8, 0x818CF8 },   /* modern blue */
     };
-    const uint32_t *pal = palettes[wallpaper_preset];
+    if (wallpaper_preset == 0) {
+        build_bloom_wallpaper();
+    } else {
+    const uint32_t *pal = palettes[wallpaper_preset - 1];
     struct { int x, y, r; uint32_t c; int strength; } glow[3] = {
         { W * 3 / 4, H / 4, H * 9 / 10, pal[2], 150 },
         { W / 5, H * 4 / 5, H * 7 / 10, pal[3], 110 },
@@ -874,9 +1122,79 @@ static void build_wallpaper(void)
             wallpaper[(size_t)y * W + x] = ((uint32_t)MIN(r, 255) << 16) | ((uint32_t)MIN(g, 255) << 8) | (uint32_t)MIN(b, 255);
         }
     }
+    }
     struct surface ws = { wallpaper, W, H, W, { 0, 0, W, H } };
     const char *mark = "Monis";
-    text_draw_a(&ws, W - text_width(&font_large, mark) - 28, H - TASKBAR_H - 44, &font_large, mark, 0xFFFFFF, 60);
+    text_draw_a(&ws, W - text_width(&font_large, mark) - 28, H - TASKBAR_H - 56, &font_large, mark, 0xFFFFFF, 60);
+    dock_blur_w = dock_blur_h = 0;   /* force a rebuild: the wallpaper under the dock/tray/menu changed */
+    build_dock_blur();
+    build_tray_blur();
+    build_menu_blur();
+}
+
+/* Built once (the wallpaper is static for the session): a heavily blurred
+ * full-screen copy for the plain sign-in screen. */
+static void build_lock_blur(void)
+{
+    if (lock_blur)
+        return;
+    lock_blur = kmalloc((size_t)W * H * 4);
+    if (!lock_blur)
+        return;
+    /* Blur a downsampled (1/4 size) copy -- box_blur_line is O(n*radius),
+     * so blurring the full 1920x1080 screen directly is far too slow for
+     * a one-time boot step. Blur small, then nearest-upscale back out. */
+    int dw = MAX(1, W / 4), dh = MAX(1, H / 4);
+    uint32_t *down = kmalloc((size_t)dw * dh * 4);
+    uint32_t *scratch = kmalloc((size_t)dw * dh * 4);
+    if (!down || !scratch) {
+        kfree(down);
+        kfree(scratch);
+        kfree(lock_blur);
+        lock_blur = NULL;
+        return;
+    }
+    for (int y = 0; y < dh; y++)
+        for (int x = 0; x < dw; x++)
+            down[(size_t)y * dw + x] = wallpaper[(size_t)MIN(y * 4, H - 1) * W + MIN(x * 4, W - 1)];
+    for (int y = 0; y < dh; y++)
+        box_blur_line(&down[(size_t)y * dw], &scratch[(size_t)y * dw], dw, 1, 6);
+    for (int x = 0; x < dw; x++)
+        box_blur_line(&scratch[x], &down[x], dh, dw, 6);
+    for (int y = 0; y < H; y++) {
+        int sy = MIN(y / 4, dh - 1);
+        for (int x = 0; x < W; x++)
+            lock_blur[(size_t)y * W + x] = down[(size_t)sy * dw + MIN(x / 4, dw - 1)];
+    }
+    kfree(down);
+    kfree(scratch);
+}
+
+/* Plain placeholder sign-in screen: blurred wallpaper, a clock, the date,
+ * and "Press Enter or click to sign in". No password, no further styling --
+ * this is a stand-in until the new design language lands. */
+static void draw_lock_screen(struct surface *s)
+{
+    if (lock_blur) {
+        for (int y = 0; y < H; y++)
+            memcpy(&s->px[(size_t)y * s->stride], &lock_blur[(size_t)y * W], (size_t)W * 4);
+    } else {
+        for (int y = 0; y < H; y++)
+            memcpy(&s->px[(size_t)y * s->stride], &wallpaper[(size_t)y * W], (size_t)W * 4);
+    }
+    gfx_rrect(s, 0, 0, W, H, 0, 0x000000, 90);
+
+    struct rtc_time tm;
+    rtc_to_time(rtc_now(), &tm);
+    char hm[8], date[24];
+    ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
+    ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
+
+    int cy = H / 2 - 100;
+    text_draw_center(s, (struct rect){ 0, cy, W, font_large.line_h }, &font_large, hm, 0xFFFFFF);
+    text_draw_center(s, (struct rect){ 0, cy + font_large.line_h + 8, W, 20 }, &font_ui, date, 0xD8DCE6);
+    text_draw_center(s, (struct rect){ 0, H / 2 + 60, W, 20 }, &font_ui,
+                      "Press Enter or click to sign in", 0xB8BEC9);
 }
 
 static void shadow_text(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c)
@@ -904,6 +1222,8 @@ static void draw_icon_label(struct surface *s, struct rect r, int y, const char 
 
 static void draw_icons(struct surface *s)
 {
+    if (!show_desktop_icons)
+        return;
     for (int i = 0; i < APP_COUNT; i++) {
         struct rect r = icon_rect(i);
         if (rect_empty(rect_intersect(r, s->clip)))
@@ -918,14 +1238,19 @@ static void draw_icons(struct surface *s)
     }
 }
 
+/* Windows 11-style caption buttons: 46x36 hit areas, 10px glyphs drawn with
+ * 1px lines. Hover: white @8% for minimise/maximise; close hovers solid red
+ * with a white glyph. */
 static void title_button(struct surface *s, struct rect r, int part, bool hotb, bool fcs, bool maxed, bool last)
 {
-    uint32_t glyph = fcs ? TEXT : TEXT_DIM;
+    uint32_t glyph = fcs ? TITLE_TEXT_FOCUS : TITLE_TEXT_BLUR;
     if (hotb) {
-        uint32_t bg = part == P_CLOSE ? CLOSE_HOT : HOVER;
-        gfx_rrect_ex(s, r.x, r.y, r.w, r.h, last ? RADIUS : 0, bg, bg, 255, CORNER_TR);
-        if (part == P_CLOSE)
+        if (part == P_CLOSE) {
+            gfx_rrect_ex(s, r.x, r.y, r.w, r.h, last ? RADIUS : 0, CLOSE_HOT, CLOSE_HOT, 255, CORNER_TR);
             glyph = 0xFFFFFF;
+        } else {
+            gfx_rrect_ex(s, r.x, r.y, r.w, r.h, 0, 0xFFFFFF, 0xFFFFFF, THEME_HOVER_A, 0);
+        }
     }
     int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
     if (part == P_CLOSE) {
@@ -944,26 +1269,40 @@ static void title_button(struct surface *s, struct rect r, int part, bool hotb, 
     }
 }
 
-/* Draws window wi with its top-left corner at (ox, oy). */
+/* Draws window wi with its top-left corner at (ox, oy). shadow_alpha <= 0
+ * disables the shadow (used when drawing into the offscreen anim layer,
+ * whose own shadow is cast separately so it can fade with the window). */
 static void draw_window_at(struct surface *s, int wi, int ox, int oy, bool fcs, int shadow_alpha)
 {
     struct gwin *w = &wins[wi];
     int r = w->maximized ? 0 : RADIUS;
-    if (shadow_alpha > 0 && !w->maximized)
-        gfx_shadow(s, ox, oy + 3, w->w, w->h, r, SHADOW, shadow_alpha);
+    if (shadow_alpha > 0 && !w->maximized) {
+        int size = fcs ? THEME_SHADOW_SIZE_FOCUS : THEME_SHADOW_SIZE_BLUR;
+        gfx_shadow(s, ox, oy + THEME_SHADOW_YOFF, w->w, w->h, r, size, shadow_alpha);
+    }
     uint32_t tb = fcs ? TITLE_FOCUS : TITLE_BLUR;
     gfx_rrect_ex(s, ox, oy, w->w, TITLE_H, r, tb, tb, 255, CORNER_TL | CORNER_TR);
     gfx_image(s, ox + 12, oy + (TITLE_H - 16) / 2, &icons[w->icon][ICON_16], fcs ? 255 : 170);
     text_draw_fit(s, ox + 36, oy + (TITLE_H - font_ui_bold.line_h) / 2, w->w - 36 - 3 * BTN_W - 8,
-                  &font_ui_bold, w->title, fcs ? TEXT : TEXT_DIM);
+                  &font_ui_bold, w->title, fcs ? TITLE_TEXT_FOCUS : TITLE_TEXT_BLUR);
     static const int parts[3] = { P_CLOSE, P_MAX, P_MIN };
     for (int k = 0; k < 3; k++) {
         struct rect br = { ox + w->w - (k + 1) * BTN_W, oy, BTN_W, TITLE_H };
         bool hb = hot.kind == T_WIN && hot.index == wi && hot.part == parts[k];
         title_button(s, br, parts[k], hb, fcs, w->maximized, k == 0 && !w->maximized);
     }
-    gfx_copy_rounded(s, ox, oy + TITLE_H, &w->content, r, CORNER_BL | CORNER_BR);
-    gfx_rrect_outline(s, ox, oy, w->w, w->h, r, fcs ? EDGE_FOCUS : EDGE_BLUR, 255);
+    /* B1 fix: a WIN_APP window that has never presented a frame (just
+     * opened, or mid-resize waiting on its owner) must show a solid surface
+     * colour instead of whatever the compositor last blitted underneath --
+     * copying its (possibly stale/garbage) content buffer let the desktop
+     * show through. Once gui_app_present() runs at least once, draw the
+     * real content as before. */
+    if (w->kind == WIN_APP && !w->presented)
+        gfx_rrect_ex(s, ox, oy + TITLE_H, w->w, w->h - TITLE_H, r, THEME_BG_PANEL, THEME_BG_PANEL, 255,
+                     CORNER_BL | CORNER_BR);
+    else
+        gfx_copy_rounded(s, ox, oy + TITLE_H, &w->content, r, CORNER_BL | CORNER_BR);
+    gfx_rrect_outline(s, ox, oy, w->w, w->h, r, THEME_EDGE_WINDOW, THEME_EDGE_WINDOW_A);
 }
 
 static void draw_animated(struct surface *s, int wi, bool fcs)
@@ -980,46 +1319,165 @@ static void draw_animated(struct surface *s, int wi, bool fcs)
     alpha = clampi(alpha, 0, 255);
     w->layer.clip = (struct rect){ 0, 0, w->w, w->h };
     draw_window_at(&w->layer, wi, 0, 0, fcs, 0);
-    if (!w->maximized)
-        gfx_shadow(s, w->x, w->y + dy + 3, w->w, w->h, RADIUS, SHADOW, 90 * alpha / 255);
+    if (!w->maximized) {
+        int size = fcs ? THEME_SHADOW_SIZE_FOCUS : THEME_SHADOW_SIZE_BLUR;
+        int base = fcs ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR;
+        gfx_shadow(s, w->x, w->y + dy + THEME_SHADOW_YOFF, w->w, w->h, RADIUS, size, base * alpha / 255);
+    }
     gfx_blend_surface(s, w->x, w->y + dy, &w->layer, alpha, w->maximized ? 0 : RADIUS);
+}
+
+/* An icon "lifts" a few px and gets a soft rounded highlight on hover --
+ * the little bit of motion that makes a dock feel alive instead of flat. */
+static int hover_lift(bool hv) { return hv ? -3 : 0; }
+
+/* A small rounded pill above an icon showing its name, on hover. */
+static void draw_tooltip(struct surface *s, int cx, int bottom_y, const char *label)
+{
+    int tw = text_width(&font_ui, label);
+    struct rect r = { cx - tw / 2 - 10, bottom_y - 30, tw + 20, 24 };
+    gfx_shadow(s, r.x, r.y + 2, r.w, r.h, 8, 8, 90);
+    gfx_rrect(s, r.x, r.y, r.w, r.h, 8, 0x22242B, 235);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, 8, EDGE_PANEL, 255);
+    text_draw(s, r.x + 10, r.y + (r.h - font_ui.line_h) / 2, &font_ui, label, TEXT);
 }
 
 static void draw_taskbar(struct surface *s)
 {
+    build_dock_blur();
     struct rect tb = taskbar_rect();
     if (rect_empty(rect_intersect(tb, s->clip)))
         return;
-    gfx_blend(s, 0, tb.y, W, TASKBAR_H, 0x101116, 218);
-    gfx_blend(s, 0, tb.y, W, 1, 0xFFFFFF, 24);
+
+    /* acrylic: a cached blurred copy of the desktop behind the pill,
+     * tinted dark, rounded on all four corners */
+    if (dock_blur) {
+        struct surface bs = { .px = dock_blur, .w = tb.w, .h = tb.h, .stride = tb.w, .clip = { 0, 0, tb.w, tb.h } };
+        gfx_copy_rounded(s, tb.x, tb.y, &bs, DOCK_RADIUS, CORNER_ALL);
+    }
+    gfx_rrect(s, tb.x, tb.y, tb.w, tb.h, DOCK_RADIUS, THEME_BG_DOCK, THEME_DOCK_TINT_A);
+    gfx_rrect_outline(s, tb.x, tb.y, tb.w, tb.h, DOCK_RADIUS, 0xFFFFFF, 20);
 
     int list[MAXWIN];
     int n = taskbar_windows(list);
     int f = focused();
     struct rect sr = task_item_rect(0, n);
-    if (menu_open || hot.kind == T_START)
-        gfx_rrect(s, sr.x, sr.y, sr.w, sr.h, 8, 0xFFFFFF, menu_open ? 34 : 22);
-    gfx_image(s, sr.x + 6, sr.y + 4, &icons[ICON_LOGO][ICON_32], 255);
+    bool start_hv = hot.kind == T_START;
+    int sdy = hover_lift(start_hv || menu_open);
+    if (menu_open || start_hv)
+        gfx_rrect(s, sr.x, sr.y, sr.w, sr.h, CTRL_RADIUS, 0xFFFFFF, menu_open ? 34 : 22);
+    gfx_image(s, sr.x + (sr.w - DOCK_ICON) / 2, sr.y + sdy + (sr.h - DOCK_ICON) / 2, &icons[ICON_LOGO][ICON_40], 255);
+    if (start_hv && !menu_open)
+        draw_tooltip(s, sr.x + sr.w / 2, tb.y, "Start");
     for (int k = 0; k < n; k++) {
         struct rect r = task_item_rect(k + 1, n);
         struct gwin *w = &wins[list[k]];
         bool is_focus = list[k] == f;
         bool hv = hot.kind == T_TASKWIN && hot.index == list[k];
+        int dy = hover_lift(hv);
         if (is_focus || hv)
-            gfx_rrect(s, r.x, r.y, r.w, r.h, 8, 0xFFFFFF, is_focus ? 26 : 18);
-        gfx_image(s, r.x + 6, r.y + 4, &icons[w->icon][ICON_32], w->minimized ? 160 : 255);
-        int pw = is_focus ? 16 : 6;
-        gfx_rrect(s, r.x + (r.w - pw) / 2, r.y + r.h - 4, pw, 3, 1, is_focus ? ACCENT : 0x9AA3B0, 255);
+            gfx_rrect(s, r.x, r.y, r.w, r.h, CTRL_RADIUS, 0xFFFFFF, is_focus ? 26 : 18);
+        gfx_image(s, r.x + (r.w - DOCK_ICON) / 2, r.y + dy + (r.h - DOCK_ICON) / 2 - 2, &icons[w->icon][ICON_40],
+                  w->minimized ? 160 : 255);
+        /* small running-indicator dot: accent + a touch bigger when focused */
+        gfx_circle_aa(s, r.x + r.w / 2, r.y + r.h - 4, is_focus ? 3 : 2, is_focus ? ACCENT : 0xB6BEC9, is_focus ? 255 : 190);
+        if (hv)
+            draw_tooltip(s, r.x + r.w / 2, tb.y, w->title);
     }
+}
+
+/* The separate system-tray pill (bottom right): Wi-Fi + volume glyphs and
+ * the clock. Clicking it opens Quick Settings above it. */
+static void draw_tray(struct surface *s)
+{
+    struct rect tr = tray_rect();
+    if (rect_empty(rect_intersect(tr, s->clip)))
+        return;
+    if (tray_blur) {
+        struct surface bs = { .px = tray_blur, .w = tr.w, .h = tr.h, .stride = tr.w, .clip = { 0, 0, tr.w, tr.h } };
+        gfx_copy_rounded(s, tr.x, tr.y, &bs, DOCK_RADIUS, CORNER_ALL);
+    }
+    gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, DOCK_RADIUS, THEME_BG_DOCK, THEME_DOCK_TINT_A);
+    if (hot.kind == T_TRAY || tray_open)
+        gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, DOCK_RADIUS, 0xFFFFFF, tray_open ? 26 : 16);
+    gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, DOCK_RADIUS, 0xFFFFFF, 20);
+
+    int x = tr.x + 16;
+    gfx_image(s, x, tr.y + (DOCK_H - 16) / 2, &icons[ICON_NETWORK][ICON_16], 215);
+    x += 30;
+    /* a small procedural volume glyph: a speaker body + two sound arcs */
+    int vy = tr.y + DOCK_H / 2;
+    gfx_fill(s, x, vy - 4, 5, 8, TEXT_DIM);
+    gfx_line_aa(s, x + 5, vy - 4, x + 10, vy - 8, TEXT_DIM, 220);
+    gfx_line_aa(s, x + 5, vy + 4, x + 10, vy + 8, TEXT_DIM, 220);
+    gfx_line_aa(s, x + 10, vy - 8, x + 10, vy + 8, TEXT_DIM, 220);
+    gfx_circle_aa(s, x + 16, vy, 4, TEXT_DIM, 130);
+    gfx_circle_aa(s, x + 16, vy, 7, TEXT_DIM, 70);
 
     struct rtc_time tm;
     rtc_to_time(rtc_now(), &tm);
     char hm[8], date[16];
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
     ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
-    text_draw(s, W - 16 - text_width(&font_ui, hm), tb.y + 8, &font_ui, hm, TEXT);
-    text_draw(s, W - 16 - text_width(&font_ui, date), tb.y + 25, &font_ui, date, TEXT_DIM);
-    gfx_image(s, W - 118, tb.y + 16, &icons[ICON_NETWORK][ICON_16], 90);
+    int cx = tr.x + tr.w - 14;
+    text_draw(s, cx - text_width(&font_ui, hm), tr.y + 12, &font_ui, hm, TEXT);
+    text_draw(s, cx - text_width(&font_ui, date), tr.y + 30, &font_ui, date, TEXT_DIM);
+}
+
+static void qtile(struct surface *s, struct rect r, bool hv)
+{
+    gfx_rrect(s, r.x, r.y, r.w, r.h, CTRL_RADIUS, hv ? 0x2E323C : 0x262930, 255);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, CTRL_RADIUS, EDGE_PANEL, 255);
+}
+
+static void draw_quick_settings(struct surface *s)
+{
+    struct rect q = qs_rect();
+    if (rect_empty(rect_intersect(q, s->clip)))
+        return;
+    gfx_shadow(s, q.x, q.y + 4, q.w, q.h, PANEL_RADIUS, 16, 110);
+    if (qs_blur && qs_blur_w == q.w && qs_blur_h == q.h) {
+        struct surface bs = { .px = qs_blur, .w = q.w, .h = q.h, .stride = q.w, .clip = { 0, 0, q.w, q.h } };
+        gfx_copy_rounded(s, q.x, q.y, &bs, PANEL_RADIUS, CORNER_ALL);
+    }
+    gfx_rrect(s, q.x, q.y, q.w, q.h, PANEL_RADIUS, PANEL_BG, 238);
+    gfx_rrect_outline(s, q.x, q.y, q.w, q.h, PANEL_RADIUS, EDGE_PANEL, 255);
+
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof wst);
+    wifi_ctl(WIFI_STATUS, &wst, 1);
+    struct rect wr = qs_wifi_rect();
+    qtile(s, wr, hot.kind == T_QS_WIFI);
+    gfx_image(s, wr.x + 14, wr.y + 14, &icons[ICON_NETWORK][ICON_16], 220);
+    text_draw(s, wr.x + 40, wr.y + 8, &font_ui_bold, "Wi-Fi", TEXT);
+    const char *sub = wst.state == WIFI_S_CONNECTED ? wst.ssid :
+                      wst.state == WIFI_S_SCANNING  ? "Scanning..." :
+                      wst.state == WIFI_S_NONE      ? "Unavailable" : "Not connected";
+    text_draw(s, wr.x + 40, wr.y + 28, &font_ui, sub, TEXT_DIM);
+
+    struct rect th = qs_theme_rect();
+    qtile(s, th, hot.kind == T_QS_THEME);
+    text_draw(s, th.x + 14, th.y + (th.h - font_ui.line_h) / 2, &font_ui, dark_theme ? "Dark" : "Light", TEXT);
+    struct rect sw = { th.x + th.w - 56, th.y + (th.h - 24) / 2, 44, 24 };
+    gfx_rrect(s, sw.x, sw.y, sw.w, sw.h, 12, dark_theme ? ACCENT : 0x50545E, 255);
+    gfx_circle_aa(s, sw.x + (dark_theme ? sw.w - 12 : 12), sw.y + sw.h / 2, 9, 0xFFFFFF, 255);
+
+    struct rect br = qs_bright_rect();
+    text_draw(s, br.x, br.y, &font_ui, "Brightness", TEXT_DIM);
+    struct rect track = { br.x, br.y + 22, br.w, 6 };
+    gfx_rrect(s, track.x, track.y, track.w, track.h, 3, 0x33363F, 255);
+    int fillw = track.w * brightness / 100;
+    gfx_rrect(s, track.x, track.y, fillw, track.h, 3, ACCENT, 255);
+    gfx_circle_aa(s, track.x + fillw, track.y + 3, 7, 0xFFFFFF, 255);
+
+    static const char *const plabels[2] = { "Restart", "Shut down" };
+    static const int picons[2] = { ICON_REBOOT, ICON_POWER };
+    for (int i = 0; i < 2; i++) {
+        struct rect pr = qs_power_button_rect(i);
+        qtile(s, pr, hot.kind == T_QS_POWER && hot.index == i);
+        gfx_image(s, pr.x + 10, pr.y + (pr.h - 16) / 2, &icons[picons[i]][ICON_16], 220);
+        text_draw(s, pr.x + 34, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, plabels[i], TEXT);
+    }
 }
 
 static void draw_menu(struct surface *s)
@@ -1027,19 +1485,31 @@ static void draw_menu(struct surface *s)
     if (rect_empty(rect_intersect(menu_outer(), s->clip)))
         return;
     struct rect m = menu_rect();
-    uint64_t t = timer_ticks() - menu_t0;
-    int p = t >= ANIM_MS ? 256 : (int)(t * 256 / ANIM_MS);
-    int e = 256 - (256 - p) * (256 - p) / 256;
-    int dy = (256 - e) * 14 / 256;
+    int e, dy;
+    if (menu_open) {
+        uint64_t t = timer_ticks() - menu_t0;
+        int p = t >= MENU_ANIM_MS ? 256 : (int)(t * 256 / MENU_ANIM_MS);
+        e = 256 - (256 - p) * (256 - p) / 256;
+        dy = (256 - e) * 14 / 256;
+    } else {                                 /* closing: fade only, no slide */
+        uint64_t t = timer_ticks() - menu_close_t0;
+        int p = t >= MENU_ANIM_MS ? 256 : (int)(t * 256 / MENU_ANIM_MS);
+        e = 256 - p;
+        dy = 0;
+    }
     m.y += dy;
-    gfx_shadow(s, m.x, m.y + 4, m.w, m.h, 12, 16, 120);
-    gfx_rrect(s, m.x, m.y, m.w, m.h, 12, PANEL_BG, 248);
-    gfx_rrect_outline(s, m.x, m.y, m.w, m.h, 12, 0x3A3F4B, 255);
+    if (menu_blur && e > 0) {
+        struct surface bs = { .px = menu_blur, .w = m.w, .h = m.h, .stride = m.w, .clip = { 0, 0, m.w, m.h } };
+        gfx_copy_rounded(s, m.x, m.y, &bs, PANEL_RADIUS, CORNER_ALL);
+    }
+    gfx_shadow(s, m.x, m.y + 4, m.w, m.h, PANEL_RADIUS, 16, e * 120 / 256);
+    gfx_rrect(s, m.x, m.y, m.w, m.h, PANEL_RADIUS, PANEL_BG, e * 248 / 256);
+    gfx_rrect_outline(s, m.x, m.y, m.w, m.h, PANEL_RADIUS, EDGE_PANEL, e * 255 / 256);
 
     struct rect sb = search_rect();
     sb.y += dy;
-    gfx_rrect(s, sb.x, sb.y, sb.w, sb.h, 8, 0x2A2D35, 255);
-    gfx_rrect_outline(s, sb.x, sb.y, sb.w, sb.h, 8, search_len ? ACCENT : 0x3A3F4B, 255);
+    gfx_rrect(s, sb.x, sb.y, sb.w, sb.h, CTRL_RADIUS, 0x2A2D35, 255);
+    gfx_rrect_outline(s, sb.x, sb.y, sb.w, sb.h, CTRL_RADIUS, search_len ? ACCENT : EDGE_PANEL, 255);
     gfx_circle_aa(s, sb.x + 20, sb.y + 17, 6, TEXT_DIM, 255);
     gfx_circle_aa(s, sb.x + 20, sb.y + 17, 4, 0x2A2D35, 255);
     gfx_line_aa(s, sb.x + 24, sb.y + 21, sb.x + 28, sb.y + 25, TEXT_DIM, 255);
@@ -1083,9 +1553,9 @@ static void draw_menu(struct surface *s)
 
     if (power_popup) {
         struct rect pp = popup_rect();
-        gfx_shadow(s, pp.x, pp.y + 3, pp.w, pp.h, 10, 10, 120);
-        gfx_rrect(s, pp.x, pp.y, pp.w, pp.h, 10, 0x262930, 255);
-        gfx_rrect_outline(s, pp.x, pp.y, pp.w, pp.h, 10, 0x3A3F4B, 255);
+        gfx_shadow(s, pp.x, pp.y + 3, pp.w, pp.h, PANEL_RADIUS, 10, 120);
+        gfx_rrect(s, pp.x, pp.y, pp.w, pp.h, PANEL_RADIUS, 0x262930, 255);
+        gfx_rrect_outline(s, pp.x, pp.y, pp.w, pp.h, PANEL_RADIUS, EDGE_PANEL, 255);
         static const char *const labels[2] = { "Restart", "Shut down" };
         static const int picons[2] = { ICON_REBOOT, ICON_POWER };
         for (int i = 0; i < 2; i++) {
@@ -1107,6 +1577,12 @@ static struct rect cursor_rect(void)
 static void compose(struct rect r)
 {
     back->clip = r;
+    if (locked) {
+        draw_lock_screen(back);
+        back->clip = (struct rect){ 0, 0, W, H };
+        fb_blit((struct rect){ 0, 0, W, H });
+        return;
+    }
     for (int y = r.y; y < r.y + r.h; y++)
         memcpy(&back->px[(size_t)y * back->stride + r.x], &wallpaper[(size_t)y * W + r.x], (size_t)r.w * 4);
     draw_icons(back);
@@ -1121,15 +1597,24 @@ static void compose(struct rect r)
         if (w->anim)
             draw_animated(back, wi, wi == f);
         else
-            draw_window_at(back, wi, w->x, w->y, wi == f, 95);
+            draw_window_at(back, wi, w->x, w->y, wi == f,
+                           wi == f ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR);
     }
     if (drag_mode == DRAG_RESIZE) {
         gfx_rrect(back, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h, RADIUS, ACCENT, 36);
         gfx_rrect_outline(back, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h, RADIUS, ACCENT, 220);
     }
+    if (drag_mode == DRAG_MOVE && snap_preview) {
+        struct rect sr = snap_target(snap_preview);
+        gfx_rrect(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 46);
+        gfx_rrect_outline(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 200);
+    }
     draw_taskbar(back);
-    if (menu_open)
+    draw_tray(back);
+    if (menu_open || menu_closing)
         draw_menu(back);
+    if (tray_open)
+        draw_quick_settings(back);
     struct rect cr = cursor_rect();
     gfx_image(back, cr.x, cr.y, &cursors[cursor_shape], 255);
     back->clip = (struct rect){ 0, 0, W, H };
@@ -1141,6 +1626,19 @@ static void compose(struct rect r)
 static struct target hit_test(int x, int y)
 {
     struct target t = { T_NONE, -1, 0, 0, { 0, 0, 0, 0 } };
+    if (tray_open) {
+        if (rect_contains(qs_wifi_rect(), x, y))
+            return (struct target){ T_QS_WIFI, 0, 0, 0, qs_wifi_rect() };
+        if (rect_contains(qs_theme_rect(), x, y))
+            return (struct target){ T_QS_THEME, 0, 0, 0, qs_theme_rect() };
+        if (rect_contains(qs_bright_rect(), x, y))
+            return (struct target){ T_QS_BRIGHT, 0, 0, 0, qs_bright_rect() };
+        for (int i = 0; i < 2; i++)
+            if (rect_contains(qs_power_button_rect(i), x, y))
+                return (struct target){ T_QS_POWER, i, 0, 0, qs_power_button_rect(i) };
+        if (rect_contains(qs_rect(), x, y))
+            return (struct target){ T_QS, -1, 0, 0, qs_rect() };
+    }
     if (menu_open) {
         if (power_popup) {
             for (int i = 0; i < 2; i++)
@@ -1160,7 +1658,9 @@ static struct target hit_test(int x, int y)
             return (struct target){ T_MENU, -1, 0, 0, menu_rect() };
         }
     }
-    if (y >= H - TASKBAR_H) {
+    if (rect_contains(tray_rect(), x, y))
+        return (struct target){ T_TRAY, 0, 0, 0, tray_rect() };
+    if (rect_contains(taskbar_rect(), x, y)) {
         int list[MAXWIN];
         int n = taskbar_windows(list);
         if (rect_contains(task_item_rect(0, n), x, y))
@@ -1170,6 +1670,8 @@ static struct target hit_test(int x, int y)
                 return (struct target){ T_TASKWIN, list[k], 0, 0, task_item_rect(k + 1, n) };
         return (struct target){ T_TASKBAR, -1, 0, 0, taskbar_rect() };
     }
+    if (y >= H - TASKBAR_H)
+        return t;   /* empty band beside the dock/tray: desktop-neutral, not a click-through window hit */
     for (int i = nz - 1; i >= 0; i--) {
         int wi = zorder[i];
         struct gwin *w = &wins[wi];
@@ -1195,9 +1697,10 @@ static struct target hit_test(int x, int y)
             return (struct target){ T_WIN, wi, P_TITLE, 0, (struct rect){ fr.x, fr.y, fr.w, TITLE_H } };
         return (struct target){ T_WIN, wi, P_CLIENT, 0, client_rect(w) };
     }
-    for (int i = 0; i < APP_COUNT; i++)
-        if (rect_contains(icon_rect(i), x, y))
-            return (struct target){ T_ICON, i, 0, 0, icon_rect(i) };
+    if (show_desktop_icons)
+        for (int i = 0; i < APP_COUNT; i++)
+            if (rect_contains(icon_rect(i), x, y))
+                return (struct target){ T_ICON, i, 0, 0, icon_rect(i) };
     t.kind = T_DESKTOP;
     return t;
 }
@@ -1210,7 +1713,9 @@ static bool same_target(struct target a, struct target b)
 static bool hover_visual(struct target t)
 {
     return t.kind == T_ICON || t.kind == T_START || t.kind == T_TASKWIN || t.kind == T_MENU_ITEM ||
-           t.kind == T_POWER || t.kind == T_POPUP || (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
+           t.kind == T_POWER || t.kind == T_POPUP || t.kind == T_TRAY || t.kind == T_QS_WIFI ||
+           t.kind == T_QS_THEME || t.kind == T_QS_POWER ||
+           (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
 }
 
 static int shape_for(struct target t)
@@ -1230,14 +1735,23 @@ static int shape_for(struct target t)
     return CURSOR_ARROW;
 }
 
+/* dock/tray icons draw their tooltip above the pill, outside their own hit
+ * rect -- widen the hover damage upward so it actually repaints. */
+static struct rect hover_damage_rect(struct target t)
+{
+    if (t.kind == T_START || t.kind == T_TASKWIN)
+        return (struct rect){ t.r.x - 60, t.r.y - 40, t.r.w + 120, t.r.h + 40 };
+    return t.r;
+}
+
 static void update_hover(void)
 {
     struct target t = hit_test(mx, my);
     if (!same_target(t, hot)) {
         if (hover_visual(hot))
-            add_damage(hot.r);
+            add_damage(hover_damage_rect(hot));
         if (hover_visual(t))
-            add_damage(t.r);
+            add_damage(hover_damage_rect(t));
         hot = t;
     }
     int shape = drag_mode == DRAG_RESIZE ? cursor_shape : shape_for(t);
@@ -1261,6 +1775,11 @@ static void click(void)
         set_menu(false);
         return;
     }
+    if (tray_open && t.kind != T_QS && t.kind != T_QS_WIFI && t.kind != T_QS_THEME &&
+        t.kind != T_QS_BRIGHT && t.kind != T_QS_POWER && t.kind != T_TRAY) {
+        set_tray(false);
+        return;
+    }
     if (t.kind != T_ICON && selected_icon >= 0) {
         add_damage(icon_rect(selected_icon));
         selected_icon = -1;
@@ -1268,6 +1787,26 @@ static void click(void)
     switch (t.kind) {
     case T_START:
         set_menu(!menu_open);
+        break;
+    case T_TRAY:
+        set_tray(!tray_open);
+        break;
+    case T_QS_WIFI:
+        set_tray(false);
+        gui_launch(APP_SETTINGS);   /* known gap: lands on the default page, not Wi-Fi specifically */
+        break;
+    case T_QS_THEME:
+        dark_theme = !dark_theme;   /* visual toggle only: no live re-theme yet */
+        add_damage(qs_theme_rect());
+        break;
+    case T_QS_BRIGHT: {
+        struct rect br = qs_bright_rect();
+        brightness = clampi((mx - br.x) * 100 / br.w, 0, 100);
+        add_damage(qs_rect());
+        break;
+    }
+    case T_QS_POWER:
+        power_action(t.index);
         break;
     case T_TASKWIN: {
         struct gwin *w = &wins[t.index];
@@ -1313,11 +1852,24 @@ static void click(void)
             toggle_max(t.index);
         } else if (t.part == P_MIN) {
             minimize(t.index);
-        } else if (t.part == P_TITLE && !w->maximized) {
+        } else if (t.part == P_TITLE) {
+            if (w->maximized || w->snapped) {
+                /* pop back to the pre-snap/pre-maximize size, keeping the
+                 * cursor at the same relative spot in the titlebar so the
+                 * drag continues smoothly (dragging a snapped window away
+                 * restores its previous size). */
+                int rel = w->w ? clampi(mx - w->x, 0, w->w) : 0;
+                int frac_num = rel, frac_den = w->w ? w->w : 1;
+                w->maximized = false;
+                w->snapped = 0;
+                set_geometry(t.index, w->nx, w->ny, w->nw, w->nh);
+                mx = w->x + w->nw * frac_num / frac_den;
+            }
             drag_mode = DRAG_MOVE;
             drag_win = t.index;
             drag_dx = mx - w->x;
             drag_dy = my - w->y;
+            snap_preview = 0;
         } else if (t.part == P_EDGE) {
             drag_mode = DRAG_RESIZE;
             drag_win = t.index;
@@ -1346,6 +1898,27 @@ static void release(void)
         add_damage(rect_inset(drag_rect, -2));
         set_geometry(drag_win, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h);
     }
+    if (drag_mode == DRAG_MOVE && snap_preview && wins[drag_win].used && resizable(&wins[drag_win])) {
+        struct gwin *w = &wins[drag_win];
+        if (!w->maximized && !w->snapped) {
+            w->nx = w->x; w->ny = w->y; w->nw = w->w; w->nh = w->h;
+        }
+        struct rect r = snap_target(snap_preview);
+        if (snap_preview == 3) {
+            w->snapped = 0;
+            w->maximized = true;
+            set_geometry(drag_win, r.x, r.y, r.w, r.h);
+        } else {
+            w->maximized = false;
+            w->snapped = snap_preview;
+            set_geometry(drag_win, r.x, r.y, r.w, r.h);
+        }
+        add_damage(r);
+    }
+    if (snap_preview) {
+        add_damage(snap_target(snap_preview));
+        snap_preview = 0;
+    }
     drag_mode = DRAG_NONE;
 }
 
@@ -1353,10 +1926,18 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
 {
     if (!active)
         return;
+    bool down = buttons & 1, was_down = mbuttons & 1;
+    if (locked) {
+        mbuttons = buttons;
+        if (down && !was_down) {
+            locked = false;
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
     add_damage(cursor_rect());
     mx = clampi(mx + dx, 0, W - 1);
     my = clampi(my + dy, 0, H - 1);
-    bool down = buttons & 1, was_down = mbuttons & 1;
     mbuttons = buttons;
 
     if (drag_mode == DRAG_MOVE && down) {
@@ -1365,6 +1946,20 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         w->x = clampi(mx - drag_dx, 60 - w->w, W - 60);
         w->y = clampi(my - drag_dy, 0, H - TASKBAR_H - TITLE_H);
         add_damage(win_outer(w));
+        int side = 0;
+        if (my <= SNAP_MARGIN)
+            side = 3;
+        else if (mx <= SNAP_MARGIN)
+            side = 1;
+        else if (mx >= W - 1 - SNAP_MARGIN)
+            side = 2;
+        if (side != snap_preview) {
+            if (snap_preview)
+                add_damage(snap_target(snap_preview));
+            snap_preview = side;
+            if (side)
+                add_damage(snap_target(side));
+        }
     } else if (drag_mode == DRAG_RESIZE && down) {
         struct rect r = drag_start;
         int ddx = mx - drag_mx, ddy = my - drag_my;
@@ -1400,7 +1995,15 @@ void gui_tick(void)
     uint64_t minute = rtc_now() / 60;
     if (minute != last_minute) {
         last_minute = minute;
-        add_damage(clock_rect());
+        add_damage(locked ? (struct rect){ 0, 0, W, H } : tray_rect());
+    }
+    if (locked) {
+        if (damaged) {
+            damaged = false;
+            need_render = false;
+            compose(damage);
+        }
+        return;
     }
     if (now - last_blink >= BLINK_MS) {
         last_blink = now;
@@ -1417,8 +2020,15 @@ void gui_tick(void)
             animating = true;
             add_damage(anim_area(&wins[i]));
         }
-    if (menu_open && now - menu_t0 < ANIM_MS + FRAME_MS) {
+    if (menu_open && now - menu_t0 < MENU_ANIM_MS + FRAME_MS) {
         animating = true;
+        add_damage(menu_outer());
+    }
+    if (menu_closing) {
+        if (now - menu_close_t0 >= MENU_ANIM_MS)
+            menu_closing = false;
+        else
+            animating = true;
         add_damage(menu_outer());
     }
     if (!need_render && !animating)
@@ -1462,13 +2072,27 @@ void gui_init(void)
     wallpaper = kmalloc((size_t)W * H * 4);
     if (!wallpaper)
         return;
+    size_t dock_bytes = (size_t)(W - 2 * THEME_DOCK_MARGIN) * THEME_DOCK_H * 4;
+    dock_blur = kmalloc(dock_bytes);
+    dock_scratch = kmalloc(dock_bytes);
+    size_t tray_bytes = (size_t)TRAY_W * DOCK_H * 4;
+    tray_blur = kmalloc(tray_bytes);
+    tray_scratch = kmalloc(tray_bytes);
+    size_t menu_bytes = (size_t)MENU_W * MENU_H * 4;
+    menu_blur = kmalloc(menu_bytes);
+    menu_scratch = kmalloc(menu_bytes);
+    size_t qs_bytes = (size_t)QS_W * QS_H * 4;
+    qs_blur = kmalloc(qs_bytes);
+    qs_scratch = kmalloc(qs_bytes);
     build_wallpaper();
+    build_lock_blur();
     mx = W / 2;
     my = H / 2;
     drag_win = -1;
     hot.kind = T_NONE;
     refilter();
     active = true;
+    locked = true;
     console_suspend();
     add_damage((struct rect){ 0, 0, W, H });
 }
@@ -1542,6 +2166,7 @@ int gui_app_present(int id, const struct win_blit *b)
         return 0;
     for (int y = r.y; y < r.y + r.h; y++)
         memcpy(&w->content.px[y * w->content.stride + r.x], b->pixels + (size_t)y * b->stride + r.x, (size_t)r.w * 4);
+    w->presented = true;
     if (shown(w))
         add_damage((struct rect){ w->x + r.x, w->y + TITLE_H + r.y, r.w, r.h });
     return 0;
@@ -1592,7 +2217,7 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     if (!active)
         return -ENODEV;
     if (op == WINCTL_WALLPAPER) {
-        if (arg > 2)
+        if (arg >= NUM_WALLPAPERS)
             return -EINVAL;
         wallpaper_preset = (int)arg;
         build_wallpaper();
@@ -1601,6 +2226,11 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     }
     if (op == WINCTL_SCREEN)
         return (W << 16) | H;
+    if (op == WINCTL_SHOW_ICONS) {
+        show_desktop_icons = arg != 0;
+        add_damage((struct rect){ 0, 0, W, H });
+        return 0;
+    }
     struct gwin *w = app_win(id);
     if (!w)
         return -EBADF;
@@ -1628,6 +2258,13 @@ void gui_process_exit(int pid)
 
 void gui_app_key(int key, uint32_t mods)
 {
+    if (locked) {
+        if (key == '\n' || key == '\r' || key == ' ') {
+            locked = false;
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
     int f = focused();
     if (f < 0 || wins[f].kind != WIN_APP)
         return;

@@ -3,6 +3,20 @@
 #include <gui.h>
 #include <string.h>
 #include <monis.h>
+#include <monis/theme.h>
+
+/* Widget colours/radii come from the shared theme tokens (kernel and user
+ * apps draw the same chrome from the same source) rather than from the
+ * separate UI_* constants in <gui.h>, so a new theme.h is enough to
+ * re-skin every app. This is a token refactor only -- no new styling. */
+#define WCTRL_RADIUS  THEME_RADIUS_CONTROL
+#define WPANEL_RADIUS THEME_RADIUS_PANEL
+#define WACCENT       THEME_ACCENT
+#define WPANEL_BG     THEME_BG_PANEL
+#define WFIELD_BG     THEME_BG_TERM
+#define WTEXT         THEME_TEXT
+#define WTEXT_DIM     THEME_TEXT_DIM
+#define WBORDER       THEME_EDGE_PANEL
 
 void ui_feed(struct ui *ui, const struct win_event *ev)
 {
@@ -72,15 +86,15 @@ bool ui_button(struct ui *ui, int id, struct rect r, const char *label, bool pri
 {
     struct surface *s = &ui->win->s;
     bool fire = clicked(ui, id, r);
-    uint32_t bg = primary ? UI_ACCENT : UI_PANEL;
+    uint32_t bg = primary ? WACCENT : WPANEL_BG;
     if (ui_hover(ui, r))
         bg = rgb_mix(bg, 0xFFFFFF, primary ? 28 : 16);
     if (ui->active == id && ui->down)
         bg = rgb_mix(bg, 0x000000, 50);
-    gfx_rrect(s, r.x, r.y, r.w, r.h, 6, bg, 255);
+    gfx_rrect(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, bg, 255);
     if (!primary)
-        gfx_rrect_outline(s, r.x, r.y, r.w, r.h, 6, UI_BORDER, 255);
-    text_draw_center(s, r, &font_ui, label, UI_TEXT);
+        gfx_rrect_outline(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, WBORDER, 255);
+    text_draw_center(s, r, &font_ui, label, WTEXT);
     return fire;
 }
 
@@ -89,14 +103,14 @@ bool ui_tool_button(struct ui *ui, int id, struct rect r, const struct image *ic
     struct surface *s = &ui->win->s;
     bool fire = clicked(ui, id, r);
     if (ui_hover(ui, r))
-        gfx_rrect(s, r.x, r.y, r.w, r.h, 6, 0xFFFFFF, ui->active == id ? 30 : 18);
+        gfx_rrect(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, 0xFFFFFF, ui->active == id ? 30 : 18);
     int x = r.x + 8;
     if (icon) {
         gfx_image(s, x, r.y + (r.h - icon->h) / 2, icon, 255);
         x += icon->w + 6;
     }
     if (label)
-        text_draw(s, x, r.y + (r.h - font_ui.line_h) / 2, &font_ui, label, UI_TEXT);
+        text_draw(s, x, r.y + (r.h - font_ui.line_h) / 2, &font_ui, label, WTEXT);
     return fire;
 }
 
@@ -105,9 +119,9 @@ bool ui_row(struct ui *ui, int id, struct rect r, bool selected)
     struct surface *s = &ui->win->s;
     bool in = ui_hover(ui, r);
     if (selected)
-        gfx_rrect(s, r.x, r.y, r.w, r.h, 6, UI_ACCENT, 70);
+        gfx_rrect(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, WACCENT, 70);
     else if (in)
-        gfx_rrect(s, r.x, r.y, r.w, r.h, 6, 0xFFFFFF, 14);
+        gfx_rrect(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, 0xFFFFFF, 14);
     (void)id;
     return ui->pressed && in;
 }
@@ -135,8 +149,8 @@ bool ui_textbox(struct ui *ui, int id, struct rect r, char *buf, int cap, const 
             ui->key = 0;
         }
     }
-    gfx_rrect(s, r.x, r.y, r.w, r.h, 6, UI_FIELD, 255);
-    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, 6, focused ? UI_ACCENT : UI_BORDER, 255);
+    gfx_rrect(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, WFIELD_BG, 255);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, focused ? WACCENT : WBORDER, 255);
     int ty = r.y + (r.h - font_ui.line_h) / 2;
     struct surface clip = *s;
     clip.clip = rect_intersect(s->clip, rect_inset(r, 2));
@@ -145,14 +159,14 @@ bool ui_textbox(struct ui *ui, int id, struct rect r, char *buf, int cap, const 
         int x = r.x + 10;
         if (w > r.w - 24)
             x = r.x + r.w - 14 - w;           /* keep the end of long text visible */
-        text_draw(&clip, x, ty, &font_ui, buf, UI_TEXT);
+        text_draw(&clip, x, ty, &font_ui, buf, WTEXT);
         if (focused)
-            gfx_fill(&clip, x + w + 1, ty + 1, 1, font_ui.line_h - 1, UI_TEXT);
+            gfx_fill(&clip, x + w + 1, ty + 1, 1, font_ui.line_h - 1, WTEXT);
     } else {
         if (placeholder)
-            text_draw(&clip, r.x + 10, ty, &font_ui, placeholder, UI_DIM);
+            text_draw(&clip, r.x + 10, ty, &font_ui, placeholder, WTEXT_DIM);
         if (focused)
-            gfx_fill(&clip, r.x + 10, ty + 1, 1, font_ui.line_h - 1, UI_TEXT);
+            gfx_fill(&clip, r.x + 10, ty + 1, 1, font_ui.line_h - 1, WTEXT);
     }
     return enter;
 }
@@ -164,7 +178,7 @@ bool ui_toggle(struct ui *ui, int id, struct rect r, bool *value)
     if (fire)
         *value = !*value;
     int h = r.h, w = r.w;
-    gfx_rrect(s, r.x, r.y, w, h, h / 2, *value ? UI_ACCENT : 0x4A4F5C, 255);
+    gfx_rrect(s, r.x, r.y, w, h, h / 2, *value ? WACCENT : THEME_HOVER, 255);
     int kx = *value ? r.x + w - h + 3 : r.x + 3;
     gfx_circle_aa(s, kx + (h - 6) / 2, r.y + h / 2, (h - 6) / 2, 0xFFFFFF, 255);
     return fire;
@@ -172,6 +186,6 @@ bool ui_toggle(struct ui *ui, int id, struct rect r, bool *value)
 
 void ui_panel(struct surface *s, struct rect r)
 {
-    gfx_rrect(s, r.x, r.y, r.w, r.h, 10, UI_PANEL, 255);
-    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, 10, UI_BORDER, 255);
+    gfx_rrect(s, r.x, r.y, r.w, r.h, WPANEL_RADIUS, WPANEL_BG, 255);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, WPANEL_RADIUS, WBORDER, 255);
 }

@@ -49,7 +49,7 @@ enum {
     ICON_REBOOT, ICON_POWER, ICON_FILES, ICON_SETTINGS, ICON_BROWSER, ICON_FOLDER, ICON_FILE,
     ICON_FILE_TEXT, ICON_APP, ICON_USER, ICON_NETWORK, ICON_COUNT
 };
-enum { ICON_48, ICON_32, ICON_16 };
+enum { ICON_48, ICON_40, ICON_32, ICON_16 };
 enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSOR_RESIZE_NESW,
        CURSOR_TEXT, CURSOR_COUNT };
 
@@ -59,7 +59,7 @@ enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSO
 #define CORNER_BR  8
 #define CORNER_ALL 15
 
-extern const struct image icons[ICON_COUNT][3];
+extern const struct image icons[ICON_COUNT][4];  /* indexed by ICON_48/ICON_40/ICON_32/ICON_16 */
 extern const struct image cursors[CURSOR_COUNT];
 extern const struct font font_ui, font_ui_bold, font_title, font_large, font_mono;
 /* Extended UTF-8 web fonts (build/gen/webfonts.c, libgui.a only -- the
