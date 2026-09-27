@@ -151,11 +151,20 @@ def main():
             time.sleep(0.08)
         elif op == 'shot':
             ppm = os.path.join(outdir, arg + '.ppm')
-            monitor('screendump ' + ppm)
-            time.sleep(0.6)
+            for attempt in range(6):
+                if os.path.exists(ppm):
+                    os.remove(ppm)
+                monitor('screendump ' + ppm)
+                time.sleep(0.6 + 0.3 * attempt)
+                sz1 = os.path.getsize(ppm) if os.path.exists(ppm) else -1
+                time.sleep(0.3)
+                sz2 = os.path.getsize(ppm) if os.path.exists(ppm) else -1
+                if sz1 > 1000 and sz1 == sz2:
+                    break
             ppm_to_png(ppm, os.path.join(outdir, arg + '.png'))
-            os.remove(ppm)
-            print('shot', arg)
+            if not os.environ.get('KEEP_PPM'):
+                os.remove(ppm)
+            print('shot', arg, sz2)
         if qemu.poll() is not None:
             print('QEMU exited')
             break
