@@ -75,7 +75,7 @@ def main():
     else:
         media = ['-cdrom', iso]
     qemu = subprocess.Popen([
-        'qemu-system-x86_64', '-m', '512M', '-machine', 'pc', '-nic', 'user,model=e1000', *media,
+        'qemu-system-x86_64', '-m', '512M', '-machine', 'pc', '-vga', 'std', '-nic', 'user,model=e1000', *media,
         '-display', 'none', '-serial', f'file:{outdir}/serial.log',
         '-monitor', f'tcp:127.0.0.1:{port},server,nowait', '-no-reboot',
     ])

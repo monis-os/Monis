@@ -80,6 +80,7 @@ enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 
 struct gwin {
     bool used, minimized, maximized, closing, hidden, destroy_after;
+    int snapped;                      /* 0 none, 1 left half, 2 right half */
     int kind, icon, app;
     int x, y, w, h;
     int nx, ny, nw, nh;
@@ -136,6 +137,8 @@ static uint32_t *tray_blur, *tray_scratch;   /* blurred backdrop cache for the t
 static uint32_t *menu_blur, *menu_scratch;   /* blurred backdrop cache for the start menu */
 static uint32_t *qs_blur, *qs_scratch;       /* blurred backdrop cache for the quick-settings panel */
 static int qs_blur_w, qs_blur_h;
+static bool locked = true;                   /* plain sign-in screen shown until Enter/click */
+static uint32_t *lock_blur;                  /* one-time blurred copy of the wallpaper, full screen */
 static bool show_desktop_icons;              /* Settings > Appearance > "Show desktop icons" (off by default) */
 static bool dark_theme = true;               /* Quick Settings dark/light tile (visual toggle only for now) */
 static int brightness = 80;                  /* Quick Settings brightness slider (visual only) */
@@ -152,6 +155,8 @@ static int cursor_shape = CURSOR_ARROW;
 static struct target hot;
 static int drag_mode, drag_win, drag_dx, drag_dy, drag_edges, drag_mx, drag_my;
 static struct rect drag_start, drag_rect;
+static int snap_preview;   /* 0 none, 1 left, 2 right, 3 top (maximize), during DRAG_MOVE */
+#define SNAP_MARGIN 6
 static struct target last_click;
 static uint64_t last_click_tick;
 static int selected_icon = -1;
@@ -200,6 +205,17 @@ static struct rect button_rect(const struct gwin *w, int k)
     return (struct rect){ w->x + w->w - (k + 1) * BTN_W, w->y, BTN_W, TITLE_H };
 }
 static int taskbar_windows(int *list);
+
+/* target geometry for a snap side: 1 = left half, 2 = right half, 3 = full (maximize) */
+static struct rect snap_target(int side)
+{
+    int avail_h = H - TASKBAR_H;
+    if (side == 1)
+        return (struct rect){ 0, 0, W / 2, avail_h };
+    if (side == 2)
+        return (struct rect){ W / 2, 0, W - W / 2, avail_h };
+    return (struct rect){ 0, 0, W, avail_h };
+}
 
 /* the floating dock: a CENTRED pill sized to its content (start button +
  * one slot per open app), never full-width. */
@@ -673,10 +689,13 @@ static void toggle_max(int wi)
     if (!resizable(w))
         return;
     if (!w->maximized) {
-        w->nx = w->x;
-        w->ny = w->y;
-        w->nw = w->w;
-        w->nh = w->h;
+        if (!w->snapped) {
+            w->nx = w->x;
+            w->ny = w->y;
+            w->nw = w->w;
+            w->nh = w->h;
+        }
+        w->snapped = 0;
         w->maximized = true;
         set_geometry(wi, 0, 0, W, H - TASKBAR_H);
     } else {
@@ -865,7 +884,7 @@ static void set_tray(bool open)
 
 void gui_toggle_menu(void)
 {
-    if (active)
+    if (active && !locked)
         set_menu(!menu_open);
 }
 
@@ -1111,6 +1130,71 @@ static void build_wallpaper(void)
     build_dock_blur();
     build_tray_blur();
     build_menu_blur();
+}
+
+/* Built once (the wallpaper is static for the session): a heavily blurred
+ * full-screen copy for the plain sign-in screen. */
+static void build_lock_blur(void)
+{
+    if (lock_blur)
+        return;
+    lock_blur = kmalloc((size_t)W * H * 4);
+    if (!lock_blur)
+        return;
+    /* Blur a downsampled (1/4 size) copy -- box_blur_line is O(n*radius),
+     * so blurring the full 1920x1080 screen directly is far too slow for
+     * a one-time boot step. Blur small, then nearest-upscale back out. */
+    int dw = MAX(1, W / 4), dh = MAX(1, H / 4);
+    uint32_t *down = kmalloc((size_t)dw * dh * 4);
+    uint32_t *scratch = kmalloc((size_t)dw * dh * 4);
+    if (!down || !scratch) {
+        kfree(down);
+        kfree(scratch);
+        kfree(lock_blur);
+        lock_blur = NULL;
+        return;
+    }
+    for (int y = 0; y < dh; y++)
+        for (int x = 0; x < dw; x++)
+            down[(size_t)y * dw + x] = wallpaper[(size_t)MIN(y * 4, H - 1) * W + MIN(x * 4, W - 1)];
+    for (int y = 0; y < dh; y++)
+        box_blur_line(&down[(size_t)y * dw], &scratch[(size_t)y * dw], dw, 1, 6);
+    for (int x = 0; x < dw; x++)
+        box_blur_line(&scratch[x], &down[x], dh, dw, 6);
+    for (int y = 0; y < H; y++) {
+        int sy = MIN(y / 4, dh - 1);
+        for (int x = 0; x < W; x++)
+            lock_blur[(size_t)y * W + x] = down[(size_t)sy * dw + MIN(x / 4, dw - 1)];
+    }
+    kfree(down);
+    kfree(scratch);
+}
+
+/* Plain placeholder sign-in screen: blurred wallpaper, a clock, the date,
+ * and "Press Enter or click to sign in". No password, no further styling --
+ * this is a stand-in until the new design language lands. */
+static void draw_lock_screen(struct surface *s)
+{
+    if (lock_blur) {
+        for (int y = 0; y < H; y++)
+            memcpy(&s->px[(size_t)y * s->stride], &lock_blur[(size_t)y * W], (size_t)W * 4);
+    } else {
+        for (int y = 0; y < H; y++)
+            memcpy(&s->px[(size_t)y * s->stride], &wallpaper[(size_t)y * W], (size_t)W * 4);
+    }
+    gfx_rrect(s, 0, 0, W, H, 0, 0x000000, 90);
+
+    struct rtc_time tm;
+    rtc_to_time(rtc_now(), &tm);
+    char hm[8], date[24];
+    ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
+    ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
+
+    int cy = H / 2 - 100;
+    text_draw_center(s, (struct rect){ 0, cy, W, font_large.line_h }, &font_large, hm, 0xFFFFFF);
+    text_draw_center(s, (struct rect){ 0, cy + font_large.line_h + 8, W, 20 }, &font_ui, date, 0xD8DCE6);
+    text_draw_center(s, (struct rect){ 0, H / 2 + 60, W, 20 }, &font_ui,
+                      "Press Enter or click to sign in", 0xB8BEC9);
 }
 
 static void shadow_text(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c)
@@ -1493,6 +1577,12 @@ static struct rect cursor_rect(void)
 static void compose(struct rect r)
 {
     back->clip = r;
+    if (locked) {
+        draw_lock_screen(back);
+        back->clip = (struct rect){ 0, 0, W, H };
+        fb_blit((struct rect){ 0, 0, W, H });
+        return;
+    }
     for (int y = r.y; y < r.y + r.h; y++)
         memcpy(&back->px[(size_t)y * back->stride + r.x], &wallpaper[(size_t)y * W + r.x], (size_t)r.w * 4);
     draw_icons(back);
@@ -1513,6 +1603,11 @@ static void compose(struct rect r)
     if (drag_mode == DRAG_RESIZE) {
         gfx_rrect(back, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h, RADIUS, ACCENT, 36);
         gfx_rrect_outline(back, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h, RADIUS, ACCENT, 220);
+    }
+    if (drag_mode == DRAG_MOVE && snap_preview) {
+        struct rect sr = snap_target(snap_preview);
+        gfx_rrect(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 46);
+        gfx_rrect_outline(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 200);
     }
     draw_taskbar(back);
     draw_tray(back);
@@ -1757,11 +1852,24 @@ static void click(void)
             toggle_max(t.index);
         } else if (t.part == P_MIN) {
             minimize(t.index);
-        } else if (t.part == P_TITLE && !w->maximized) {
+        } else if (t.part == P_TITLE) {
+            if (w->maximized || w->snapped) {
+                /* pop back to the pre-snap/pre-maximize size, keeping the
+                 * cursor at the same relative spot in the titlebar so the
+                 * drag continues smoothly (dragging a snapped window away
+                 * restores its previous size). */
+                int rel = w->w ? clampi(mx - w->x, 0, w->w) : 0;
+                int frac_num = rel, frac_den = w->w ? w->w : 1;
+                w->maximized = false;
+                w->snapped = 0;
+                set_geometry(t.index, w->nx, w->ny, w->nw, w->nh);
+                mx = w->x + w->nw * frac_num / frac_den;
+            }
             drag_mode = DRAG_MOVE;
             drag_win = t.index;
             drag_dx = mx - w->x;
             drag_dy = my - w->y;
+            snap_preview = 0;
         } else if (t.part == P_EDGE) {
             drag_mode = DRAG_RESIZE;
             drag_win = t.index;
@@ -1790,6 +1898,27 @@ static void release(void)
         add_damage(rect_inset(drag_rect, -2));
         set_geometry(drag_win, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h);
     }
+    if (drag_mode == DRAG_MOVE && snap_preview && wins[drag_win].used && resizable(&wins[drag_win])) {
+        struct gwin *w = &wins[drag_win];
+        if (!w->maximized && !w->snapped) {
+            w->nx = w->x; w->ny = w->y; w->nw = w->w; w->nh = w->h;
+        }
+        struct rect r = snap_target(snap_preview);
+        if (snap_preview == 3) {
+            w->snapped = 0;
+            w->maximized = true;
+            set_geometry(drag_win, r.x, r.y, r.w, r.h);
+        } else {
+            w->maximized = false;
+            w->snapped = snap_preview;
+            set_geometry(drag_win, r.x, r.y, r.w, r.h);
+        }
+        add_damage(r);
+    }
+    if (snap_preview) {
+        add_damage(snap_target(snap_preview));
+        snap_preview = 0;
+    }
     drag_mode = DRAG_NONE;
 }
 
@@ -1797,10 +1926,18 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
 {
     if (!active)
         return;
+    bool down = buttons & 1, was_down = mbuttons & 1;
+    if (locked) {
+        mbuttons = buttons;
+        if (down && !was_down) {
+            locked = false;
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
     add_damage(cursor_rect());
     mx = clampi(mx + dx, 0, W - 1);
     my = clampi(my + dy, 0, H - 1);
-    bool down = buttons & 1, was_down = mbuttons & 1;
     mbuttons = buttons;
 
     if (drag_mode == DRAG_MOVE && down) {
@@ -1809,6 +1946,20 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         w->x = clampi(mx - drag_dx, 60 - w->w, W - 60);
         w->y = clampi(my - drag_dy, 0, H - TASKBAR_H - TITLE_H);
         add_damage(win_outer(w));
+        int side = 0;
+        if (my <= SNAP_MARGIN)
+            side = 3;
+        else if (mx <= SNAP_MARGIN)
+            side = 1;
+        else if (mx >= W - 1 - SNAP_MARGIN)
+            side = 2;
+        if (side != snap_preview) {
+            if (snap_preview)
+                add_damage(snap_target(snap_preview));
+            snap_preview = side;
+            if (side)
+                add_damage(snap_target(side));
+        }
     } else if (drag_mode == DRAG_RESIZE && down) {
         struct rect r = drag_start;
         int ddx = mx - drag_mx, ddy = my - drag_my;
@@ -1844,7 +1995,15 @@ void gui_tick(void)
     uint64_t minute = rtc_now() / 60;
     if (minute != last_minute) {
         last_minute = minute;
-        add_damage(tray_rect());
+        add_damage(locked ? (struct rect){ 0, 0, W, H } : tray_rect());
+    }
+    if (locked) {
+        if (damaged) {
+            damaged = false;
+            need_render = false;
+            compose(damage);
+        }
+        return;
     }
     if (now - last_blink >= BLINK_MS) {
         last_blink = now;
@@ -1926,12 +2085,14 @@ void gui_init(void)
     qs_blur = kmalloc(qs_bytes);
     qs_scratch = kmalloc(qs_bytes);
     build_wallpaper();
+    build_lock_blur();
     mx = W / 2;
     my = H / 2;
     drag_win = -1;
     hot.kind = T_NONE;
     refilter();
     active = true;
+    locked = true;
     console_suspend();
     add_damage((struct rect){ 0, 0, W, H });
 }
@@ -2097,6 +2258,13 @@ void gui_process_exit(int pid)
 
 void gui_app_key(int key, uint32_t mods)
 {
+    if (locked) {
+        if (key == '\n' || key == '\r' || key == ' ') {
+            locked = false;
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
     int f = focused();
     if (f < 0 || wins[f].kind != WIN_APP)
         return;
