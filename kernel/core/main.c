@@ -79,6 +79,10 @@ static void parse_multiboot(uint64_t mbi_phys)
             }
             break;
         }
+        case MB2_TAG_EFI32:
+        case MB2_TAG_EFI64:
+            bootinfo.boot_efi = true;
+            break;
         case MB2_TAG_ACPI_NEW:
         case MB2_TAG_ACPI_OLD:
             if (tag->type == MB2_TAG_ACPI_NEW || !bootinfo.has_rsdp) {
