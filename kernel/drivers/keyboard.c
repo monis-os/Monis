@@ -132,6 +132,10 @@ static void set_leds(void)
 static bool nav_key(uint8_t code)
 {
     bool shift = shift_l || shift_r;
+    if (gui_active() && ctrl && alt && (code == 0x4B || code == 0x4D)) {   /* Ctrl+Alt+Left/Right */
+        gui_switch_workspace(code == 0x4D ? 1 : -1);
+        return true;
+    }
     if (gui_menu_open()) {
         if (code == 0x48) { gui_menu_key(MENU_KEY_UP); return true; }
         if (code == 0x50) { gui_menu_key(MENU_KEY_DOWN); return true; }
@@ -230,6 +234,7 @@ static void handle_scancode(uint8_t sc)
         if (alt && code == 0x0F) { gui_cycle_focus(); return; }     /* Alt+Tab  */
         if (alt && code == 0x3E) { gui_close_focused(); return; }   /* Alt+F4   */
         if (ctrl && code == 0x01) { gui_toggle_menu(); return; }    /* Ctrl+Esc */
+        if (ctrl && code == 0x39) { gui_toggle_menu(); return; }    /* Ctrl+Space */
         if (gui_menu_open()) {
             if (code == 0x1C) { gui_menu_key(MENU_KEY_ENTER); return; }
             if (code == 0x01) { gui_menu_key(MENU_KEY_ESC); return; }

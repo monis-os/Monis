@@ -387,6 +387,28 @@ void gfx_image(struct surface *s, int x, int y, const struct image *img, int alp
     }
 }
 
+/* Like gfx_image, but paints `tint` wherever the image has coverage instead
+ * of the image's own (usually white) RGB -- the Rail icon family is a single
+ * monochrome line-glyph set recoloured at draw time (docs/design/rail.md
+ * #1: text.dim idle, text.hi hover, the app's accent when focused). */
+void gfx_image_tint(struct surface *s, int x, int y, const struct image *img, uint32_t tint, int alpha)
+{
+    struct rect c = rect_intersect(s->clip, (struct rect){ x, y, img->w, img->h });
+    for (int py = c.y; py < c.y + c.h; py++) {
+        const uint32_t *src = &img->px[(py - y) * img->w];
+        uint32_t *dst = &s->px[py * s->stride];
+        for (int px = c.x; px < c.x + c.w; px++) {
+            uint32_t p = src[px - x];
+            int a = (int)(p >> 24);
+            if (alpha < 255)
+                a = a * alpha / 255;
+            if (!a)
+                continue;
+            dst[px] = a >= 255 ? tint : blend(dst[px], tint, a256(a));
+        }
+    }
+}
+
 void gfx_copy_rounded(struct surface *dst, int x, int y, const struct surface *src, int r, int corners)
 {
     struct rect c = rect_intersect(dst->clip, (struct rect){ x, y, src->w, src->h });

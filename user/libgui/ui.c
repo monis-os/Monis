@@ -12,11 +12,11 @@
 #define WCTRL_RADIUS  THEME_RADIUS_CONTROL
 #define WPANEL_RADIUS THEME_RADIUS_PANEL
 #define WACCENT       THEME_ACCENT
-#define WPANEL_BG     THEME_BG_PANEL
-#define WFIELD_BG     THEME_BG_TERM
+#define WPANEL_BG     THEME_SURFACE_WINDOW
+#define WFIELD_BG     THEME_SURFACE_RAISED
 #define WTEXT         THEME_TEXT
 #define WTEXT_DIM     THEME_TEXT_DIM
-#define WBORDER       THEME_EDGE_PANEL
+#define WBORDER       THEME_LINE
 
 void ui_feed(struct ui *ui, const struct win_event *ev)
 {
@@ -94,7 +94,7 @@ bool ui_button(struct ui *ui, int id, struct rect r, const char *label, bool pri
     gfx_rrect(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, bg, 255);
     if (!primary)
         gfx_rrect_outline(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, WBORDER, 255);
-    text_draw_center(s, r, &font_ui, label, WTEXT);
+    text_draw_center(s, r, &font_ui, label, primary ? THEME_ACCENT_INK : WTEXT);
     return fire;
 }
 
@@ -178,7 +178,7 @@ bool ui_toggle(struct ui *ui, int id, struct rect r, bool *value)
     if (fire)
         *value = !*value;
     int h = r.h, w = r.w;
-    gfx_rrect(s, r.x, r.y, w, h, h / 2, *value ? WACCENT : THEME_HOVER, 255);
+    gfx_rrect(s, r.x, r.y, w, h, h / 2, *value ? WACCENT : THEME_SURFACE_RAISED, 255);
     int kx = *value ? r.x + w - h + 3 : r.x + 3;
     gfx_circle_aa(s, kx + (h - 6) / 2, r.y + h / 2, (h - 6) / 2, 0xFFFFFF, 255);
     return fire;

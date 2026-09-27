@@ -21,22 +21,23 @@ static int page_icons[PAGE_COUNT] = {
     ICON_MONITOR, ICON_SETTINGS, ICON_FOLDER, ICON_NETWORK, ICON_INFO
 };
 
-#define NUM_WALLPAPERS 6
+/* docs/design/rail.md #6: "Graphite Glow" (default), "Ember", "Slate", "Night" */
+#define NUM_WALLPAPERS 4
 static const char *const wallpaper_names[NUM_WALLPAPERS] = {
-    "Bloom", "Night", "Sunset", "Forest", "Aurora", "Modern Blue"
+    "Graphite Glow", "Ember", "Slate", "Night"
 };
 static const uint32_t wallpaper_base_a[NUM_WALLPAPERS] = {
-    0x0B1020, 0x0B1A3A, 0x2A1030, 0x0A2A20, 0x1A1533, 0x101827
+    0x0E0F11, 0x0E0F11, 0x0E0F11, 0x0E0F11
 };
 static const uint32_t wallpaper_base_b[NUM_WALLPAPERS] = {
-    0x060811, 0x241C55, 0x60204A, 0x1E4E38, 0x0A0818, 0x090D14
+    0x0E0F11, 0x0E0F11, 0x0E0F11, 0x090A0B
 };
 static const uint32_t wallpaper_glow[NUM_WALLPAPERS] = {
-    0x7C3AED, 0x3D8BFD, 0xFF7A45, 0x3FB950, 0x6C5CE7, 0x2563EB
+    0xF5A524, 0xE8833A, 0x2A2C32, 0xF5A524
 };
 
 static int cur_page = PAGE_APPEARANCE;
-static int cur_wallpaper = 0;              /* 0 = Bloom, the default */
+static int cur_wallpaper = 0;              /* 0 = Graphite Glow, the default */
 static int cur_keymap = KEYMAP_US;
 static int show_icons = 0;                 /* Settings > Appearance > "Show desktop icons" (off by default) */
 static int dirty_seen = 0;

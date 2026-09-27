@@ -23,17 +23,31 @@ FONTDIRS = [
     "/usr/share/fonts/truetype/dejavu/",
     "/mnt/d/Darela/.venv/Lib/site-packages/matplotlib/mpl-data/fonts/ttf/",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "fonts", "inter") + "/",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "fonts", "jetbrains-mono") + "/",
 ]
 
-# Modern UI type: Inter (OFL, see third_party/fonts/inter/README.md) at the
-# sizes the desktop actually needs. font_mono keeps DejaVu Sans Mono --
-# Inter has no monospace face and the terminal needs fixed 8px glyph cells.
+# Modern UI type per docs/design/rail.md #1: Inter (OFL, see
+# third_party/fonts/inter/README.md) at 11 caps / 13 body / 15 emphasis /
+# 20 section / 28 display / 72 lock clock. The Inter zip we have only ships
+# Regular/Medium/SemiBold/Bold static faces (no Light) -- font_clock falls
+# back to Regular per the spec's own fallback instruction.
+# font_mono stays DejaVu Sans Mono: the terminal's cell grid (gui.c
+# render_cell: 8x16px cells) is calibrated to it and swapping metrics is out
+# of scope for R1 (see docs/design/rail.md #2 "otherwise leave it and note").
+# JetBrains Mono (OFL, see third_party/fonts/jetbrains-mono/README.md) covers
+# the rail's time/day readout and other numeric UI at 11/13/15.
 UI_FONTS = [
     ("font_ui", "Inter-Regular.ttf", 13),
     ("font_ui_bold", "Inter-SemiBold.ttf", 13),
+    ("font_caps", "Inter-SemiBold.ttf", 11),
     ("font_title", "Inter-SemiBold.ttf", 15),
+    ("font_section", "Inter-SemiBold.ttf", 20),
     ("font_large", "Inter-SemiBold.ttf", 28),
+    ("font_clock", "Inter-Regular.ttf", 72),
     ("font_mono", "DejaVuSansMono.ttf", 13),
+    ("font_jbm11", "JetBrainsMono-Regular.ttf", 11),
+    ("font_jbm13", "JetBrainsMono-Regular.ttf", 13),
+    ("font_jbm15", "JetBrainsMono-Regular.ttf", 15),
 ]
 
 WEB_FONTS = [

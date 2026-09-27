@@ -20,6 +20,7 @@ void gui_toggle_menu(void);
 bool gui_menu_open(void);
 void gui_menu_key(int key);
 void gui_menu_char(char c);
+void gui_switch_workspace(int dir);   /* -1 previous, +1 next: Ctrl+Alt+Left/Right */
 int gui_launch(int app);
 void gui_owner_exited(void *win);
 

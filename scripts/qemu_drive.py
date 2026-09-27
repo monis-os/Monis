@@ -67,6 +67,7 @@ def ppm_to_png(ppm_path, png_path):
 
 def main():
     iso, outdir, script = sys.argv[1:4]
+    outdir = os.path.abspath(outdir)   # screendump paths must be stable regardless of QEMU's own cwd
     os.makedirs(outdir, exist_ok=True)
     port = 45000 + os.getpid() % 5000
     if iso.endswith('.img'):
@@ -91,8 +92,31 @@ def main():
         sys.exit('cannot connect to the QEMU monitor')
     sock.settimeout(0.2)
 
+    def reconnect():
+        nonlocal sock
+        try:
+            sock.close()
+        except OSError:
+            pass
+        for _ in range(30):
+            try:
+                sock = socket.create_connection(('127.0.0.1', port))
+                sock.settimeout(0.2)
+                return True
+            except OSError:
+                time.sleep(0.1)
+        return False
+
     def monitor(cmd):
-        sock.sendall((cmd + '\n').encode())
+        try:
+            sock.sendall((cmd + '\n').encode())
+        except OSError:
+            if not reconnect():
+                return
+            try:
+                sock.sendall((cmd + '\n').encode())
+            except OSError:
+                return
         time.sleep(0.04)
         try:
             while sock.recv(65536):
@@ -117,7 +141,8 @@ def main():
         for _ in range(12):
             monitor('mouse_move -127 -127')
 
-    for raw in open(script):
+    try:
+      for raw in open(script):
         line = raw.rstrip('\n')
         if not line.strip() or line.lstrip().startswith('#'):
             continue
@@ -151,28 +176,42 @@ def main():
             time.sleep(0.08)
         elif op == 'shot':
             ppm = os.path.join(outdir, arg + '.ppm')
-            for attempt in range(6):
+            sz2 = -1
+            for attempt in range(12):
                 if os.path.exists(ppm):
                     os.remove(ppm)
                 monitor('screendump ' + ppm)
-                time.sleep(0.6 + 0.3 * attempt)
+                time.sleep(0.6 + 0.3 * min(attempt, 6))
                 sz1 = os.path.getsize(ppm) if os.path.exists(ppm) else -1
                 time.sleep(0.3)
                 sz2 = os.path.getsize(ppm) if os.path.exists(ppm) else -1
                 if sz1 > 1000 and sz1 == sz2:
                     break
-            ppm_to_png(ppm, os.path.join(outdir, arg + '.png'))
-            if not os.environ.get('KEEP_PPM'):
+                if attempt == 5:      # persistent failure: the monitor connection may have died
+                    reconnect()
+            try:
+                if sz2 > 1000:
+                    ppm_to_png(ppm, os.path.join(outdir, arg + '.png'))
+                else:
+                    print('shot', arg, 'FAILED: no valid ppm after retries (sz=%d)' % sz2)
+            except (FileNotFoundError, ValueError) as e:
+                print('shot', arg, 'FAILED:', e)
+            if not os.environ.get('KEEP_PPM') and os.path.exists(ppm):
                 os.remove(ppm)
             print('shot', arg, sz2)
         if qemu.poll() is not None:
             print('QEMU exited')
             break
+    except Exception as e:                       # never leak a running QEMU process
+        print('driver script error:', e)
     try:
         monitor('quit')
     except OSError:
         pass
-    qemu.wait(timeout=10)
+    try:
+        qemu.wait(timeout=10)
+    except Exception:
+        qemu.kill()
 
 
 if __name__ == '__main__':
