@@ -10,6 +10,7 @@ stored as 8-bit coverage bitmaps plus metrics. "web" fonts additionally carry
 a sorted table of extra Unicode code points (Latin-1 Supplement, Latin
 Extended-A and common punctuation/symbols) at glyph indices 256...
 """
+import os
 import struct
 import sys
 from PIL import Image, ImageDraw, ImageFont
@@ -21,13 +22,17 @@ from PIL import Image, ImageDraw, ImageFont
 FONTDIRS = [
     "/usr/share/fonts/truetype/dejavu/",
     "/mnt/d/Darela/.venv/Lib/site-packages/matplotlib/mpl-data/fonts/ttf/",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "fonts", "inter") + "/",
 ]
 
+# Modern UI type: Inter (OFL, see third_party/fonts/inter/README.md) at the
+# sizes the desktop actually needs. font_mono keeps DejaVu Sans Mono --
+# Inter has no monospace face and the terminal needs fixed 8px glyph cells.
 UI_FONTS = [
-    ("font_ui", "DejaVuSans.ttf", 13),
-    ("font_ui_bold", "DejaVuSans-Bold.ttf", 13),
-    ("font_title", "DejaVuSans-Bold.ttf", 14),
-    ("font_large", "DejaVuSans.ttf", 22),
+    ("font_ui", "Inter-Regular.ttf", 13),
+    ("font_ui_bold", "Inter-SemiBold.ttf", 13),
+    ("font_title", "Inter-SemiBold.ttf", 15),
+    ("font_large", "Inter-SemiBold.ttf", 28),
     ("font_mono", "DejaVuSansMono.ttf", 13),
 ]
 

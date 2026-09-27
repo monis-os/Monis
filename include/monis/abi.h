@@ -374,7 +374,8 @@ struct win_event {
 #define WINCTL_SET_TITLE 1   /* arg = const char *                      */
 #define WINCTL_CLOSE     2
 #define WINCTL_SCREEN    3   /* -> (width << 16) | height               */
-#define WINCTL_WALLPAPER 4   /* id 0, arg = preset 0..2                 */
+#define WINCTL_WALLPAPER 4   /* id 0, arg = preset 0..5                 */
+#define WINCTL_SHOW_ICONS 5  /* id 0, arg = 0/1: show desktop icons     */
 
 #define WNOHANG       1
 #define WEXITSTATUS(s) (((s) >> 8) & 0xff)
