@@ -28,6 +28,14 @@ above (the Monis build has no glibc toolchain of its own).
 - `forkexec.c`: `posix_spawn()` of `/linux/bin/busybox echo ...` + `waitpid()`.
 
 Installed at `/linux/bin/{glibc-hello,threads,forkexec}` by the Makefile.
+
+`sigtest.c`: static glibc, built the same way, for WP-200 (Stage 4: signals).
+Exercises raise/kill/sigprocmask, a SIGSEGV handler that `siglongjmp`s out,
+alarm(1) interrupting `pause()`/`read()` and SA_RESTART resuming `read()`,
+SIGCHLD + waitpid WIFEXITED/WIFSIGNALED, a handler running on a sigaltstack,
+tgkill targeting a specific thread, SIGPIPE ignored -> EPIPE, and an FPU
+value surviving a round trip through a handler. Prints "sigtest ok" and
+exits 0 iff every case passed. Installed at `/linux/bin/sigtest`.
 Static glibc's startup/pthread/posix_spawn path needs several syscalls musl
 BusyBox never touched; the list actually required, found by `strace`-ing
 these binaries on the WSL host and cross-checking against

@@ -254,7 +254,7 @@ ssize_t tty_read(struct file *f, void *buf, size_t n)
             return -EAGAIN;
         if (current->killed)
             return -EINTR;
-        if (signal_check_interrupt() && !current->last_sig_restart)
+        if (signal_check_interrupt())
             return -EINTR;
         sleep_on(t);
     }

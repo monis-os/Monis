@@ -380,7 +380,7 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_pause: {
         static char pause_chan;
         for (;;) {
-            if (signal_check_interrupt()) { ret = -EINTR; break; }
+            if (signal_check_interrupt_ret2(-EINTR, false)) { ret = -EINTR; break; }  /* pause() never restarts */
             if (current->killed) { ret = -EINTR; break; }
             sleep_on(&pause_chan);
         }
@@ -878,7 +878,7 @@ void linux_syscall(struct regs *r)
         uint64_t until = timer_ticks() + (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
         ret = 0;
         while (timer_ticks() < until && !current->killed) {
-            if (signal_check_interrupt()) { ret = -EINTR; break; }   /* always EINTR+remaining, no auto-restart */
+            if (signal_check_interrupt_ret2(-EINTR, false)) { ret = -EINTR; break; }   /* always EINTR+remaining, no auto-restart */
             current->wake_tick = until;
             sleep_on(&nanosleep_chan);
         }

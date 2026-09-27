@@ -41,7 +41,7 @@ ssize_t pipe_read(struct pipe *p, void *buf, size_t n)
             return 0;
         if (current->killed)
             return -EINTR;
-        if (signal_check_interrupt() && !current->last_sig_restart)
+        if (signal_check_interrupt())
             return -EINTR;
         sleep_on(p);
     }
@@ -67,7 +67,7 @@ ssize_t pipe_write(struct pipe *p, const void *buf, size_t n)
             wakeup(p);
             if (current->killed)
                 return done ? (ssize_t)done : -EINTR;
-            if (signal_check_interrupt() && !current->last_sig_restart)
+            if (signal_check_interrupt_ret(done ? (ssize_t)done : -EINTR))
                 return done ? (ssize_t)done : -EINTR;
             sleep_on(p);
             continue;

@@ -748,7 +748,7 @@ int proc_waitpid(int pid, int *ustatus, int options)
             return 0;
         if (current->killed)
             return -EINTR;
-        if (signal_check_interrupt() && !current->last_sig_restart)
+        if (signal_check_interrupt())
             return -EINTR;
         sleep_on(current);
     }

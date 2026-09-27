@@ -483,7 +483,7 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec
+$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/netsurf $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
@@ -499,6 +499,7 @@ $(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $
 > @cp third_party/linux-bin/glibc-hello $(B)/rootfs/linux/bin/glibc-hello
 > @cp third_party/linux-bin/threads $(B)/rootfs/linux/bin/threads
 > @cp third_party/linux-bin/forkexec $(B)/rootfs/linux/bin/forkexec
+> @cp third_party/linux-bin/sigtest $(B)/rootfs/linux/bin/sigtest
 > @chmod 755 $(B)/rootfs/bin/* $(B)/rootfs/linux/bin/*
 > @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0644 --exclude=./bin --exclude=./linux/bin -cf $@ -C $(B)/rootfs .
 > @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./bin

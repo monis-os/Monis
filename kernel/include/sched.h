@@ -97,7 +97,6 @@ struct task {
     uint64_t sigaltstack_size;
     uint32_t sigaltstack_flags;  /* LINUX_SS_DISABLE, or 0 */
     bool on_sigaltstack;
-    bool last_sig_restart;       /* SA_RESTART of the signal signal_check_interrupt() just delivered */
     uint64_t itimer_real_deadline; /* ITIMER_REAL, absolute ms tick; 0 = disarmed */
     uint64_t itimer_real_interval_ms;
 
@@ -162,6 +161,8 @@ void signal_send_group(int pgid, int sig, const struct minimal_siginfo *si);
 bool signal_deliverable(struct task *t);
 void signal_deliver_pending(struct regs *r);
 bool signal_check_interrupt(void);   /* true: a handler was staged or the task terminated (NORETURN) */
+bool signal_check_interrupt_ret(int64_t ret_if_interrupted);  /* same, but rax = this on a caught signal */
+bool signal_check_interrupt_ret2(int64_t ret_if_interrupted, bool allow_restart);  /* allow_restart=false: never SA_RESTART */
 int sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t sigsetsize);
 int sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t sigsetsize);
 int sys_rt_sigpending(uint64_t set, uint64_t sigsetsize);

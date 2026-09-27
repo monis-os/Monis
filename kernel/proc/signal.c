@@ -162,10 +162,26 @@ static void linux_siginfo_fill(struct linux_siginfo *info, int sig, const struct
 }
 
 /* Builds a Linux x86_64 rt_sigframe on the user (or altstack) stack and
- * diverts `r` to run the handler; rt_sigreturn (below) undoes this. */
-static void deliver_to_handler(struct task *t, struct regs *r, int sig,
-                                struct k_sigaction *ka, const struct minimal_siginfo *si)
+ * diverts `r` to run the handler; rt_sigreturn (below) undoes this.
+ *
+ * `in_syscall`: this signal is interrupting a syscall that is still blocked
+ * in the kernel (signal_check_interrupt_ret(), not the ordinary return-to-
+ * user path). With SA_RESTART, real Linux transparently restarts such a
+ * syscall by rewinding rip 2 bytes - back onto the `syscall`/`int 0x80`
+ * opcode itself (both exactly 2 bytes) - before entering the handler, so
+ * that rt_sigreturn's resume address re-executes the whole syscall with its
+ * original arguments (still sitting in rdi/rsi/rdx/r10/r8/r9/rax, since nothing
+ * here has touched them yet). Without SA_RESTART, rip stays at the real
+ * post-syscall return address and rax is `ret_if_interrupted` - the value the
+ * blocked syscall is about to return - snapshotted now because that's the
+ * only value rt_sigreturn will ever restore into rax. */
+static void deliver_to_handler(struct task *t, struct regs *r, int sig, struct k_sigaction *ka,
+                                const struct minimal_siginfo *si, bool in_syscall,
+                                bool allow_restart, int64_t ret_if_interrupted)
 {
+    bool restart = in_syscall && allow_restart && (ka->flags & LINUX_SA_RESTART);
+    if (in_syscall && !restart)
+        r->rax = (uint64_t)ret_if_interrupted;
     uint64_t sp;
     bool use_altstack = (ka->flags & LINUX_SA_ONSTACK) && t->sigaltstack_size &&
                          !(t->sigaltstack_flags & LINUX_SS_DISABLE) && !t->on_sigaltstack;
@@ -206,7 +222,8 @@ static void deliver_to_handler(struct task *t, struct regs *r, int sig,
 
     if (use_altstack)
         t->on_sigaltstack = true;
-    t->last_sig_restart = (ka->flags & LINUX_SA_RESTART) != 0;
+    if (restart)
+        mc->rip = r->rip - 2;   /* rewind onto the syscall opcode; mc->rax keeps the syscall number */
 
     uint64_t newblocked = t->sig_blocked | ka->mask;
     if (!(ka->flags & LINUX_SA_NODEFER))
@@ -229,8 +246,7 @@ static void deliver_to_handler(struct task *t, struct regs *r, int sig,
     r->rflags &= ~(1ULL << 8);   /* TF off entering the handler */
 }
 
-/* Called on every return to user mode for a PERS_LINUX task (sched.c). */
-void signal_deliver_pending(struct regs *r)
+static void deliver_pending_common(struct regs *r, bool in_syscall, bool allow_restart, int64_t ret_if_interrupted)
 {
     struct task *t = current;
     if (!t->sighand)
@@ -249,24 +265,48 @@ void signal_deliver_pending(struct regs *r)
                 continue;
             task_exit_signaled(sig, act == A_CORE); /* NORETURN */
         }
-        deliver_to_handler(t, r, sig, ka, &si);
+        deliver_to_handler(t, r, sig, ka, &si, in_syscall, allow_restart, ret_if_interrupted);
         return;
     }
 }
 
+/* Called on every return to user mode for a PERS_LINUX task (sched.c). */
+void signal_deliver_pending(struct regs *r)
+{
+    deliver_pending_common(r, false, false, 0);
+}
+
 /* For blocking syscalls: delivers (or terminates on) the next pending signal
- * right now rather than waiting for the eventual return-to-user, so a caught
- * signal's SA_RESTART can decide - inline, without a round trip through
- * userspace - whether the blocking loop above should retry or return -EINTR.
- * Returns false if nothing was pending. */
-bool signal_check_interrupt(void)
+ * right now rather than waiting for the eventual return-to-user. The caller
+ * always simply returns `ret_if_interrupted` (or its own equivalent, e.g. a
+ * partial byte count) once this returns true - what actually happens on
+ * resume (a plain -EINTR/short count, or a transparent SA_RESTART restart of
+ * the whole syscall) is entirely decided inside deliver_to_handler() via the
+ * rt_sigframe it built, not by anything the caller does differently.
+ *
+ * `allow_restart` = false forces -EINTR/`ret_if_interrupted` even if the
+ * signal's handler has SA_RESTART: real Linux never auto-restarts pause(2),
+ * nanosleep(2) (which reports the remaining time instead) or futex(2)
+ * FUTEX_WAIT (signal(7)), unlike read/write/wait4 on the default variant.
+ *
+ * Returns false if nothing was pending (caller keeps blocking as normal). */
+bool signal_check_interrupt_ret2(int64_t ret_if_interrupted, bool allow_restart)
 {
     struct task *t = current;
     if (t->personality != PERS_LINUX || !signal_deliverable(t))
         return false;
-    t->last_sig_restart = false;
-    signal_deliver_pending(t->tf);   /* NORETURN if the signal's default action terminates */
+    deliver_pending_common(t->tf, true, allow_restart, ret_if_interrupted);  /* NORETURN if the action terminates */
     return true;
+}
+
+bool signal_check_interrupt_ret(int64_t ret_if_interrupted)
+{
+    return signal_check_interrupt_ret2(ret_if_interrupted, true);
+}
+
+bool signal_check_interrupt(void)
+{
+    return signal_check_interrupt_ret2(-EINTR, true);
 }
 
 int sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t sigsetsize)
@@ -347,7 +387,11 @@ int sys_rt_sigsuspend(uint64_t set, uint64_t sigsetsize)
         schedule();
         current->wait_chan = NULL;
     }
-    signal_check_interrupt();          /* stages the handler frame (or terminates), NORETURN on term */
+    /* sigsuspend(2) never auto-restarts, even for an SA_RESTART handler
+     * (there is nothing sensible to "restart" - the whole point of the call
+     * is to be interrupted): stages the handler frame (or terminates), and
+     * is NORETURN on the terminating path. */
+    signal_check_interrupt_ret2(-EINTR, false);
     current->sig_blocked = saved;
     return -EINTR;
 }
