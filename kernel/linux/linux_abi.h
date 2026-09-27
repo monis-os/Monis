@@ -263,6 +263,8 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_fstatfs         138
 #define LINUX_SYS_arch_prctl      158
 #define LINUX_SYS_gettid          186
+#define LINUX_SYS_tkill           200
+#define LINUX_SYS_tgkill          234
 #define LINUX_SYS_time            201
 #define LINUX_SYS_clock_gettime   228
 #define LINUX_SYS_clock_nanosleep 230

@@ -16,6 +16,7 @@ static bool need_resched;
 static uint64_t slice_start;
 static uint64_t last_status;
 static char sleep_chan;               /* wait channel for timed sleeps */
+static struct task *reap_pending;     /* a TASK_DEAD thread freed once we're off its kstack */
 
 void sched_init(void)
 {
@@ -49,6 +50,15 @@ static struct task *pick_next(void)
 
 void schedule(void)
 {
+    /* Free a TASK_DEAD thread from a previous call: we're guaranteed to no
+     * longer be running on its kernel stack by the time schedule() is
+     * called again (WP-195). */
+    if (reap_pending) {
+        struct task *dead = reap_pending;
+        reap_pending = NULL;
+        task_reap(dead);
+    }
+
     need_resched = false;
     struct task *prev = current;
     struct task *next = pick_next();
@@ -56,7 +66,9 @@ void schedule(void)
     if (next == prev)
         return;
 
-    if (prev->state == TASK_RUNNING)
+    if (prev->state == TASK_DEAD)
+        reap_pending = prev;
+    else if (prev->state == TASK_RUNNING)
         prev->state = TASK_READY;
     next->state = TASK_RUNNING;
     current = next;

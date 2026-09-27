@@ -60,6 +60,7 @@ static struct task *task_alloc(const char *name)
     }
     t->pid = next_pid++;
     t->pgid = t->pid;
+    t->tgid = t->pid;            /* a fresh thread group of one; clone(CLONE_THREAD) overrides this */
     strlcpy(t->name, name, sizeof t->name);
     memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
     t->start_tick = timer_ticks();
@@ -100,6 +101,14 @@ static void task_unlink(struct task *t)
             return;
         }
     }
+}
+
+/* Frees a TASK_DEAD thread (a non-leader thread that exited); called from
+ * schedule() once it is safely off that thread's own kernel stack. */
+void task_reap(struct task *t)
+{
+    task_unlink(t);
+    task_free(t);
 }
 
 /* Native Monis stack: argc, argv[0..argc-1], NULL, envp NULL; rsp 16-byte aligned. */
@@ -468,6 +477,16 @@ void task_exit(int code)
         mm_unref(t);
     }
 
+    if (t->pid != t->tgid) {
+        /* A non-leader thread exiting via exit(2): Linux never reports this
+         * to the parent's wait4 (WP-195, Stage 3) - proc_waitpid only ever
+         * considers pid==tgid. It self-reaps via schedule()'s reap_pending
+         * once execution has moved off this task's own kernel stack. */
+        t->state = TASK_DEAD;
+        schedule();
+        panic("dead thread %d was scheduled", t->pid);
+    }
+
     struct task *init = task_find(1);
     for (struct task *c = task_list; c; c = c->next) {
         if (c->ppid == t->pid && c != t) {
@@ -486,6 +505,27 @@ void task_exit(int code)
     panic("zombie task %d was scheduled", t->pid);
 }
 
+/* exit_group(2): kills every other thread in the calling task's group (they
+ * die on their next return to user mode / wake, via task_exit's TASK_DEAD
+ * path above), then exits the calling thread itself. If the caller is the
+ * thread-group leader its zombie/exit status becomes visible to wait4 as
+ * soon as task_exit() below runs - the other threads were never visible to
+ * wait4 in the first place (WP-195). */
+NORETURN void proc_exit_group(int code)
+{
+    struct task *t = current;
+    for (struct task *o = task_list; o; o = o->next) {
+        if (o != t && o->tgid == t->tgid && o->state != TASK_ZOMBIE && o->state != TASK_DEAD) {
+            o->killed = true;
+            o->kill_code = code;
+            if (o->state == TASK_SLEEPING)
+                o->state = TASK_READY;
+        }
+    }
+    sched_request();
+    task_exit(code);
+}
+
 int proc_waitpid(int pid, int *ustatus, int options)
 {
     for (;;) {
@@ -493,6 +533,8 @@ int proc_waitpid(int pid, int *ustatus, int options)
         for (struct task *t = task_list; t; t = t->next) {
             if (t->ppid != current->pid || t == current || t->pid == 0)
                 continue;
+            if (t->pid != t->tgid)
+                continue;          /* threads are never reported to the parent's wait (WP-195) */
             if (pid > 0 && t->pid != pid)
                 continue;
             have_child = true;
@@ -515,10 +557,35 @@ int proc_waitpid(int pid, int *ustatus, int options)
     }
 }
 
+/* kill(2): targets every thread in pid's thread group, not just its leader
+ * task (WP-195, Stage 3). */
 int proc_kill(int pid, int code)
 {
-    struct task *t = task_find(pid);
-    if (!t || t->pid == 0 || t->state == TASK_ZOMBIE)
+    if (pid == 0)
+        return -ESRCH;
+    if (pid == 1)
+        return -EPERM;
+    int n = 0;
+    for (struct task *t = task_list; t; t = t->next) {
+        if (t->tgid != pid || t->state == TASK_ZOMBIE || t->state == TASK_DEAD)
+            continue;
+        t->killed = true;
+        t->kill_code = code;
+        if (t->state == TASK_SLEEPING)
+            t->state = TASK_READY;
+        n++;
+    }
+    if (!n)
+        return -ESRCH;
+    sched_request();
+    return 0;
+}
+
+/* tgkill(2): targets exactly thread `tid`, verifying it belongs to `tgid`. */
+int proc_tgkill(int tgid, int tid, int code)
+{
+    struct task *t = task_find(tid);
+    if (!t || t->pid == 0 || t->tgid != tgid || t->state == TASK_ZOMBIE || t->state == TASK_DEAD)
         return -ESRCH;
     if (t->pid == 1)
         return -EPERM;
@@ -528,6 +595,15 @@ int proc_kill(int pid, int code)
         t->state = TASK_READY;
     sched_request();
     return 0;
+}
+
+/* tkill(2): the legacy single-thread-targeted kill, no tgid check. */
+int proc_tkill(int tid, int code)
+{
+    struct task *t = task_find(tid);
+    if (!t)
+        return -ESRCH;
+    return proc_tgkill(t->tgid, tid, code);
 }
 
 int proc_kill_group(int pgid, int code)

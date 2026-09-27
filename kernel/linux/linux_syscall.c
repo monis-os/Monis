@@ -439,11 +439,13 @@ void linux_syscall(struct regs *r)
         ret = current->pid;
         break;
     case LINUX_SYS_exit:
+        task_exit((int)a1);      /* exits only the calling thread (WP-195) */
+        return; /* unreachable */
     case LINUX_SYS_exit_group:
-        task_exit((int)a1);
+        proc_exit_group((int)a1);
         return; /* unreachable */
     case LINUX_SYS_getpid:
-        ret = current->pid;
+        ret = current->tgid;
         break;
     case LINUX_SYS_gettid:
         ret = current->pid;
@@ -535,6 +537,12 @@ void linux_syscall(struct regs *r)
     }
     case LINUX_SYS_kill:
         ret = ((int64_t)a1 < 0) ? proc_kill_group(-(int)(int64_t)a1, (int)a2) : proc_kill((int)a1, (int)a2);
+        break;
+    case LINUX_SYS_tgkill:
+        ret = proc_tgkill((int)a1, (int)a2, (int)a3);
+        break;
+    case LINUX_SYS_tkill:
+        ret = proc_tkill((int)a1, (int)a2);
         break;
     case LINUX_SYS_lstat:
         ret = do_stat_path(a1, a2);

@@ -9,7 +9,10 @@
 #define USER_STACK_SIZE  (256 * 1024ULL)          /* eagerly pre-faulted top of the stack VMA */
 #define USER_STACK_VMA_SIZE (8ULL * 1024 * 1024)  /* full VMA_STACK reservation (WP-193) */
 
-enum task_state { TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_ZOMBIE };
+enum task_state { TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_ZOMBIE, TASK_DEAD };
+/* TASK_DEAD: a non-leader thread that called exit(2) (WP-195). Never visible
+ * to wait4 (proc_waitpid only considers pid==tgid); it self-reaps via
+ * schedule()'s reap_pending once it is safely off its own kernel stack. */
 
 #define PERS_MONIS  0   /* native Monis ABI: int 0x80, kernel/include/monis/abi.h */
 #define PERS_LINUX  1   /* Linux-compatible ABI, dispatched to linux_syscall()    */
@@ -36,6 +39,7 @@ struct fs_info {
 struct task {
     uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, must stay first */
     int pid, ppid, pgid;
+    int tgid;                    /* pid of the thread-group leader; == pid outside clone(CLONE_THREAD) */
     enum task_state state;
     char name[32];
     struct mm *mm;               /* address space, shared by the thread group; NULL = kernel-only */
@@ -93,7 +97,11 @@ int proc_fork(void);
 int proc_exec(const char *path, char *const kargv[], int argc);
 NORETURN void task_exit(int code);
 int proc_waitpid(int pid, int *ustatus, int options);
-int proc_kill(int pid, int code);
+int proc_kill(int pid, int code);          /* targets every thread in pid's thread group */
+int proc_tgkill(int tgid, int tid, int code);
+int proc_tkill(int tid, int code);
+NORETURN void proc_exit_group(int code);
 int proc_kill_group(int pgid, int code);
 int64_t proc_sbrk(int64_t incr);
 int fd_alloc(struct task *t, struct file *f);
+void task_reap(struct task *t);      /* unlinks + frees a TASK_DEAD thread (sched.c, WP-195) */
