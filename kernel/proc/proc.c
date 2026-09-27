@@ -6,6 +6,7 @@
 #include "elf.h"
 #include "drivers.h"
 #include "tty.h"
+#include "../linux/linux_abi.h"
 
 void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image) */
 
@@ -58,6 +59,7 @@ static struct task *task_alloc(const char *name)
     }
     t->pid = next_pid++;
     t->pgid = t->pid;
+    t->mmap_next = 0x50000000ULL;   /* anonymous mmap() bump allocator, see linux_syscall.c */
     strlcpy(t->name, name, sizeof t->name);
     memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
     t->start_tick = timer_ticks();
@@ -100,6 +102,109 @@ static void task_unlink(struct task *t)
     }
 }
 
+/* Native Monis stack: argc, argv[0..argc-1], NULL, envp NULL; rsp 16-byte aligned. */
+static uint64_t setup_monis_stack(char *const argv[], int argc)
+{
+    uint64_t sp = USER_STACK_TOP;
+    uint64_t uargv[MAX_ARGS + 1];
+    for (int i = argc - 1; i >= 0; i--) {
+        size_t len = strlen(argv[i]) + 1;
+        sp -= len;
+        memcpy((void *)sp, argv[i], len);
+        uargv[i] = sp;
+    }
+    uargv[argc] = 0;
+    sp = ALIGN_DOWN(sp, 16);
+    if ((argc + 3) & 1)
+        sp -= 8;
+    sp -= 8;
+    *(uint64_t *)sp = 0;
+    sp -= (uint64_t)(argc + 1) * 8;
+    memcpy((void *)sp, uargv, (size_t)(argc + 1) * 8);
+    sp -= 8;
+    *(uint64_t *)sp = (uint64_t)argc;
+    return sp;
+}
+
+#define LINUX_NENV 3   /* PATH, HOME, TERM */
+#define AUXV_MAX   17  /* entries below, plus the terminating AT_NULL pair */
+
+/* Linux SysV ABI initial stack: argc, argv[], NULL, envp[], NULL, auxv[], AT_NULL,
+ * then the strings/AT_RANDOM/AT_PLATFORM the pointers above refer to. 16-byte aligned. */
+static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t phdr_vaddr,
+                                   char *const argv[], int argc)
+{
+    static const char *const envp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux" };
+    uint64_t sp = USER_STACK_TOP;
+    uint64_t uargv[MAX_ARGS + 1], uenvp[LINUX_NENV + 1];
+
+    for (int i = argc - 1; i >= 0; i--) {
+        size_t len = strlen(argv[i]) + 1;
+        sp -= len;
+        memcpy((void *)sp, argv[i], len);
+        uargv[i] = sp;
+    }
+    for (int i = LINUX_NENV - 1; i >= 0; i--) {
+        size_t len = strlen(envp[i]) + 1;
+        sp -= len;
+        memcpy((void *)sp, envp[i], len);
+        uenvp[i] = sp;
+    }
+    uargv[argc] = 0;
+    uenvp[LINUX_NENV] = 0;
+
+    static const char platform[] = "x86_64";
+    sp -= sizeof platform;
+    uint64_t at_platform = sp;
+    memcpy((void *)sp, platform, sizeof platform);
+
+    sp = ALIGN_DOWN(sp, 16);
+    sp -= 16;
+    uint64_t at_random = sp;
+    for (int i = 0; i < 16; i++)
+        ((uint8_t *)sp)[i] = (uint8_t)(timer_ticks() * 2654435761u + i * 97);
+
+    uint64_t auxv[2 * AUXV_MAX];
+    int n = 0;
+#define AUX(t, v) do { auxv[n++] = (t); auxv[n++] = (uint64_t)(v); } while (0)
+    AUX(LINUX_AT_PHDR, phdr_vaddr + eh->e_phoff);
+    AUX(LINUX_AT_PHENT, eh->e_phentsize);
+    AUX(LINUX_AT_PHNUM, eh->e_phnum);
+    AUX(LINUX_AT_PAGESZ, PAGE_SIZE);
+    AUX(LINUX_AT_BASE, 0);
+    AUX(LINUX_AT_ENTRY, base + eh->e_entry);
+    AUX(LINUX_AT_UID, 0);
+    AUX(LINUX_AT_EUID, 0);
+    AUX(LINUX_AT_GID, 0);
+    AUX(LINUX_AT_EGID, 0);
+    AUX(LINUX_AT_SECURE, 0);
+    AUX(LINUX_AT_RANDOM, at_random);
+    AUX(LINUX_AT_HWCAP, 0);
+    AUX(LINUX_AT_CLKTCK, 100);
+    AUX(LINUX_AT_PLATFORM, at_platform);
+    AUX(LINUX_AT_NULL, 0);
+#undef AUX
+
+    /* Total pushed below sp so far must leave (argc+1 + LINUX_NENV+1 + n + 1[argc]) * 8
+     * bytes 16-byte aligned at the final sp. */
+    uint64_t below = (uint64_t)(1 + (argc + 1) + (LINUX_NENV + 1)) * 8 + (uint64_t)n * 8;
+    sp = ALIGN_DOWN(sp - below, 16) + below;   /* pre-align so sp after all pushes is 16-aligned */
+
+    sp -= (uint64_t)n * 8;
+    memcpy((void *)sp, auxv, (size_t)n * 8);
+    sp -= 8;
+    *(uint64_t *)sp = 0;                              /* envp NULL */
+    sp -= (uint64_t)LINUX_NENV * 8;
+    memcpy((void *)sp, uenvp, (size_t)LINUX_NENV * 8);
+    sp -= 8;
+    *(uint64_t *)sp = 0;                              /* argv NULL */
+    sp -= (uint64_t)argc * 8;
+    memcpy((void *)sp, uargv, (size_t)argc * 8);
+    sp -= 8;
+    *(uint64_t *)sp = (uint64_t)argc;
+    return sp;
+}
+
 /* Build a new address space containing the ELF program at `path` with argv on its stack. */
 static int load_image(const char *path, char *const argv[], int argc, struct image *img)
 {
@@ -126,12 +231,15 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
      * dynamic linker is needed, which Monis does not have yet. */
     const uint64_t base = (eh->e_type == ET_DYN) ? 0x400000 : 0;
     int personality = PERS_LINUX;
+    uint64_t ehdr_vaddr = 0;   /* p_vaddr of the PT_LOAD segment covering file offset 0 */
     const Elf64_Phdr *phdrs0 = (const Elf64_Phdr *)(data + eh->e_phoff);
     for (int i = 0; i < eh->e_phnum; i++) {
         if (phdrs0[i].p_type == PT_INTERP)
             return -ENOEXEC;
         if (phdrs0[i].p_type == PT_NOTE)
             personality = scan_personality(data, size, &phdrs0[i]);
+        if (phdrs0[i].p_type == PT_LOAD && phdrs0[i].p_offset == 0)
+            ehdr_vaddr = phdrs0[i].p_vaddr;
     }
 
     uint64_t pml4 = vmm_new_space();
@@ -189,25 +297,11 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
         }
     }
 
-    /* Stack at entry: argc, argv[0..argc-1], NULL, envp NULL; rsp 16-byte aligned. */
-    uint64_t sp = USER_STACK_TOP;
-    uint64_t uargv[MAX_ARGS + 1];
-    for (int i = argc - 1; i >= 0; i--) {
-        size_t len = strlen(argv[i]) + 1;
-        sp -= len;
-        memcpy((void *)sp, argv[i], len);
-        uargv[i] = sp;
-    }
-    uargv[argc] = 0;
-    sp = ALIGN_DOWN(sp, 16);
-    if ((argc + 3) & 1)
-        sp -= 8;
-    sp -= 8;
-    *(uint64_t *)sp = 0;
-    sp -= (uint64_t)(argc + 1) * 8;
-    memcpy((void *)sp, uargv, (size_t)(argc + 1) * 8);
-    sp -= 8;
-    *(uint64_t *)sp = (uint64_t)argc;
+    uint64_t sp;
+    if (personality == PERS_LINUX)
+        sp = setup_linux_stack(eh, base, base + ehdr_vaddr, argv, argc);
+    else
+        sp = setup_monis_stack(argv, argc);
 
     write_cr3(saved_cr3);
     img->pml4 = pml4;
@@ -282,6 +376,7 @@ int proc_fork(void)
     c->tty = p->tty;
     c->personality = p->personality;     /* fork keeps the personality and fs_base */
     c->fs_base = p->fs_base;
+    c->mmap_next = p->mmap_next;
     for (int i = 0; i < MAX_FDS; i++)
         if (p->fds[i])
             c->fds[i] = file_dup(p->fds[i]);
@@ -305,6 +400,7 @@ int proc_exec(const char *path, char *const argv[], int argc)
     vmm_free_space(old);
     current->brk_start = current->brk = img.brk;
     current->personality = img.personality;
+    current->mmap_next = 0x50000000ULL;
     current->fs_base = 0;                /* exec resets fs_base; MSR takes effect now, not at
                                            * the next context switch, since we're still `current` */
     wrmsr(0xC0000100, 0);

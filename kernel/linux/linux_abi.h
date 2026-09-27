@@ -192,6 +192,17 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_prlimit64       302
 #define LINUX_SYS_getrandom       318
 
+/* mmap: anonymous only (linux_syscall() rejects file-backed mappings) */
+#define LINUX_PROT_READ   0x1
+#define LINUX_PROT_WRITE  0x2
+#define LINUX_PROT_EXEC   0x4
+#define LINUX_MAP_SHARED    0x01
+#define LINUX_MAP_PRIVATE   0x02
+#define LINUX_MAP_FIXED     0x10
+#define LINUX_MAP_ANONYMOUS 0x20
+
+#define LINUX_AT_FDCWD (-100)
+
 #define LINUX_ARCH_SET_GS 0x1001
 #define LINUX_ARCH_SET_FS 0x1002
 #define LINUX_ARCH_GET_FS 0x1003

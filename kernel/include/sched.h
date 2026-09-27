@@ -34,6 +34,7 @@ struct task {
     uint64_t wake_tick;
     uint64_t fs_base;           /* FS segment base (user TLS), swapped on context switch */
     int personality;            /* PERS_MONIS / PERS_LINUX, from the ELF PT_NOTE; kept by fork */
+    uint64_t mmap_next;         /* bump allocator for linux_syscall's anonymous mmap() */
     int exit_code;
     bool killed;
     int kill_code;
