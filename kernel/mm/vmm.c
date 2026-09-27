@@ -3,6 +3,7 @@
 #include "mm.h"
 #include "lib.h"
 #include "arch.h"
+#include "sched.h"
 
 uint64_t kernel_pml4;
 static uint64_t hhdm_size;
@@ -284,13 +285,27 @@ bool vmm_user_ok(uint64_t pml4, uint64_t va, uint64_t len, bool write)
         return true;
     if (va >= USER_TOP || len > USER_TOP - va)
         return false;
+    /* VMA-aware only for the caller's own address space (always true today -
+     * every call site passes current->pml4); anything else falls back to the
+     * old present-pages-only check. */
+    struct task *t = (current && current->pml4 == pml4) ? current : NULL;
     for (uint64_t p = ALIGN_DOWN(va, PAGE_SIZE); p < va + len; p += PAGE_SIZE) {
         uint64_t e = vmm_query(pml4, p);
-        if (!(e & PTE_P) || !(e & PTE_U))
-            return false;
-        if (write && !(e & PTE_W)) {
-            if (!(e & PTE_COW) || !vmm_resolve_cow(pml4, p))
+        if (!(e & PTE_P) || !(e & PTE_U)) {
+            /* Not yet faulted in: a valid mmap'd-but-untouched page must be
+             * accepted and faulted in here, not rejected (e.g. read() into a
+             * fresh mmap buffer). */
+            if (!t || !vmm_fault(t, p, write, false))
                 return false;
+            continue;
+        }
+        if (write && !(e & PTE_W)) {
+            if (e & PTE_COW) {
+                if (!vmm_resolve_cow(pml4, p))
+                    return false;
+            } else if (!t || !vmm_fault(t, p, write, false)) {
+                return false;
+            }
         }
     }
     return true;

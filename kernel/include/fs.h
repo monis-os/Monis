@@ -60,6 +60,8 @@ void vfs_counts(uint32_t *files, uint32_t *dirs, uint64_t *bytes);
 uint64_t vfs_generation(void);              /* bumps on every change */
 struct file *file_dup(struct file *f);
 void file_close(struct file *f);
+void vfs_iref(struct inode *i);    /* extra reference on an inode (e.g. a file-backed mmap) */
+void vfs_iput(struct inode *i);    /* drop it; frees the inode if unlinked and now unreferenced */
 
 /* pipe.c */
 int pipe_create(struct file **rd, struct file **wr);

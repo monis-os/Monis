@@ -96,26 +96,61 @@ static int64_t do_open(uint64_t pathp, int flags)
     return fd;
 }
 
-/* Fills [addr, addr+len) with fresh zeroed, writable pages, bumping mmap_next. */
-static int64_t anon_mmap(uint64_t len)
+/* mmap()/munmap()/mprotect(): real VMAs + demand paging (WP-193, Stage 2 of
+ * docs/design/linux-compat.md). Placement below 0x7F0000000000, below the
+ * stack gap; the physical pages themselves come from the page fault handler
+ * (kernel/mm/vma.c: vmm_fault), except MAP_POPULATE which prefaults now. */
+#define LX_MMAP_TOP 0x00007F0000000000ULL
+
+static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flags, uint64_t fd, uint64_t off)
 {
+    if (len == 0)
+        return -EINVAL;
     len = ALIGN_UP(len, PAGE_SIZE);
-    uint64_t addr = current->mmap_next;
-    uint64_t nx = vmm_nx();
-    for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE) {
-        uint64_t pa = pmm_alloc_zero();
-        if (!pa || vmm_map(current->pml4, va, pa, PTE_U | PTE_W | nx) < 0) {
-            if (pa)
-                pmm_free(pa);
-            for (uint64_t u = addr; u < va; u += PAGE_SIZE) {
-                uint64_t f = vmm_unmap(current->pml4, u);
-                if (f)
-                    pmm_free(f);
-            }
-            return -ENOMEM;
-        }
+    uint32_t vprot = (uint32_t)prot & (VMA_PROT_READ | VMA_PROT_WRITE | VMA_PROT_EXEC);
+    bool anon = flags & LINUX_MAP_ANONYMOUS;
+    bool shared = flags & LINUX_MAP_SHARED;
+    bool fixed = flags & LINUX_MAP_FIXED;
+    bool fixed_ne = flags & LINUX_MAP_FIXED_NOREPLACE;
+    struct inode *ino = NULL;
+
+    if (!anon) {
+        if (off & (PAGE_SIZE - 1))
+            return -EINVAL;
+        struct file *f = lx_getf(fd);
+        if (!f || !f->ino)
+            return -EBADF;
+        if (shared && (vprot & VMA_PROT_WRITE))
+            return -ENODEV;    /* writable MAP_SHARED needs a page cache: later (M4) */
+        ino = f->ino;
     }
-    current->mmap_next += len;
+
+    uint64_t addr;
+    if (fixed || fixed_ne) {
+        if (!hint || ALIGN_DOWN(hint, PAGE_SIZE) != hint || hint >= USER_TOP || len > USER_TOP - hint)
+            return -EINVAL;
+        addr = hint;
+        if (fixed_ne && vma_overlaps(current, addr, addr + len))
+            return -EEXIST;
+        if (fixed)
+            vma_remove_range(current, addr, addr + len);
+    } else if (hint && ALIGN_DOWN(hint, PAGE_SIZE) == hint && hint < USER_TOP && len <= USER_TOP - hint &&
+               !vma_overlaps(current, hint, hint + len)) {
+        addr = hint;
+    } else {
+        addr = vma_find_gap_topdown(current, LX_MMAP_TOP, len);
+        if (!addr)
+            return -ENOMEM;
+    }
+
+    if (!vma_insert(current, addr, addr + len, vprot,
+                     anon ? VMA_ANON : (VMA_FILE | (shared ? VMA_SHARED : 0)), ino, anon ? 0 : off))
+        return -ENOMEM;
+
+    if (flags & LINUX_MAP_POPULATE)
+        for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE)
+            if (!vmm_fault(current, va, false, false))
+                break;
     return (int64_t)addr;
 }
 
@@ -155,6 +190,7 @@ static void log_unimplemented(uint64_t n)
 void linux_syscall(struct regs *r)
 {
     uint64_t n = r->rax, a1 = r->rdi, a2 = r->rsi, a3 = r->rdx, a4 = r->r10;
+    uint64_t a5 = r->r8, a6 = r->r9;   /* 6-arg syscalls: mmap(fd, off), etc (WP-193) */
     int64_t ret;
 
     switch (n) {
@@ -268,28 +304,44 @@ void linux_syscall(struct regs *r)
         ret = (int64_t)used;
         break;
     }
-    case LINUX_SYS_mmap: {
-        int flags = (int)a4;
-        if (!(flags & LINUX_MAP_ANONYMOUS)) { ret = -ENOSYS; break; }
-        ret = anon_mmap(a2);
+    case LINUX_SYS_mmap:
+        ret = do_mmap(a1, a2, a3, a4, a5, a6);
         break;
-    }
     case LINUX_SYS_munmap: {
-        uint64_t len = ALIGN_UP(a2, PAGE_SIZE);
-        for (uint64_t va = ALIGN_DOWN(a1, PAGE_SIZE); va < a1 + len; va += PAGE_SIZE) {
-            uint64_t f = vmm_unmap(current->pml4, va);
-            if (f)
-                page_unref(f);
-        }
+        uint64_t start = ALIGN_DOWN(a1, PAGE_SIZE), end = ALIGN_UP(a1 + a2, PAGE_SIZE);
+        if (!a2 || start >= USER_TOP) { ret = -EINVAL; break; }
+        vma_remove_range(current, start, end > USER_TOP ? USER_TOP : end);
         ret = 0;
         break;
     }
+    case LINUX_SYS_mprotect: {
+        uint64_t start = a1, end = ALIGN_UP(a1 + a2, PAGE_SIZE);
+        if (!a2 || start != ALIGN_DOWN(start, PAGE_SIZE) || start >= USER_TOP) { ret = -EINVAL; break; }
+        uint64_t cur = start;
+        bool covered = true;
+        while (cur < end) {
+            struct vma *v = vma_find(current, cur);
+            if (!v) { covered = false; break; }
+            cur = v->end;
+        }
+        ret = covered ? (vma_protect(current, start, end, (uint32_t)a3 &
+                          (VMA_PROT_READ | VMA_PROT_WRITE | VMA_PROT_EXEC)) == 0 ? 0 : -ENOMEM) : -ENOMEM;
+        break;
+    }
+    case LINUX_SYS_mremap:
+        /* MREMAP_MAYMOVE is not implemented: musl/glibc realloc() falls back
+         * to malloc+copy+free on ENOMEM, which works fine here. */
+        ret = -ENOMEM;
+        break;
     case LINUX_SYS_brk: {
         uint64_t old = current->brk;
         if (a1 == 0) { ret = (int64_t)old; break; }
-        int64_t delta = (int64_t)a1 - (int64_t)old;
-        int64_t r1 = proc_sbrk(delta);
-        ret = (r1 < 0) ? (int64_t)old : (int64_t)a1;
+        uint64_t maxbrk = USER_STACK_TOP - USER_STACK_VMA_SIZE - (16ULL << 20);
+        if (a1 < current->brk_start || a1 > maxbrk) { ret = (int64_t)old; break; }
+        /* Linux brk is lazy: only the heap VMA moves, pages come on fault. */
+        vma_heap_sync(current, ALIGN_UP(current->brk_start, PAGE_SIZE), ALIGN_UP(a1, PAGE_SIZE));
+        current->brk = a1;
+        ret = (int64_t)a1;
         break;
     }
     case LINUX_SYS_rt_sigaction:

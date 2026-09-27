@@ -207,8 +207,10 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_lstat           6
 #define LINUX_SYS_lseek           8
 #define LINUX_SYS_mmap            9
+#define LINUX_SYS_mprotect        10
 #define LINUX_SYS_munmap          11
 #define LINUX_SYS_brk             12
+#define LINUX_SYS_mremap          25
 #define LINUX_SYS_rt_sigaction    13
 #define LINUX_SYS_rt_sigprocmask  14
 #define LINUX_SYS_poll            7
@@ -292,14 +294,20 @@ int monis_to_linux_errno(int e);
 
 #define LINUX_WNOHANG 1
 
-/* mmap: anonymous only (linux_syscall() rejects file-backed mappings) */
+/* mmap: real VMAs + demand paging (WP-193). PROT_* values double as VMA_PROT_* */
 #define LINUX_PROT_READ   0x1
 #define LINUX_PROT_WRITE  0x2
 #define LINUX_PROT_EXEC   0x4
-#define LINUX_MAP_SHARED    0x01
-#define LINUX_MAP_PRIVATE   0x02
-#define LINUX_MAP_FIXED     0x10
-#define LINUX_MAP_ANONYMOUS 0x20
+#define LINUX_MAP_SHARED           0x01
+#define LINUX_MAP_PRIVATE          0x02
+#define LINUX_MAP_FIXED            0x10
+#define LINUX_MAP_ANONYMOUS        0x20
+#define LINUX_MAP_NORESERVE      0x4000
+#define LINUX_MAP_POPULATE      0x08000
+#define LINUX_MAP_STACK         0x20000
+#define LINUX_MAP_FIXED_NOREPLACE 0x100000
+#define LINUX_MAP_GROWSDOWN        0x100
+#define LINUX_MREMAP_MAYMOVE  1
 
 #define LINUX_AT_FDCWD (-100)
 

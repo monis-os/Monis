@@ -541,6 +541,17 @@ struct file *file_dup(struct file *f)
     return f;
 }
 
+void vfs_iref(struct inode *i)
+{
+    i->open_count++;
+}
+
+void vfs_iput(struct inode *i)
+{
+    if (--i->open_count == 0 && i->unlinked)
+        inode_free(i);
+}
+
 void file_close(struct file *f)
 {
     if (--f->refs > 0)

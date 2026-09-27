@@ -17,6 +17,7 @@ static int next_pid = 1;
 struct image {
     uint64_t pml4, entry, sp, brk;
     int personality;
+    struct vma *vmas;
 };
 
 /* Scan PT_NOTE payloads for the Monis identity note; its presence means
@@ -248,7 +249,13 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
     uint64_t saved_cr3 = vmm_current();
     write_cr3(pml4);                     /* copy straight into the new space */
 
-    const uint64_t limit = USER_STACK_TOP - USER_STACK_SIZE;
+    /* VMAs are built on a scratch task (no struct task exists for this image
+     * yet) and handed to the caller in img->vmas. */
+    struct task scratch = {0};
+    scratch.pml4 = pml4;
+
+    const uint64_t stack_base = USER_STACK_TOP - USER_STACK_VMA_SIZE;
+    const uint64_t limit = stack_base;
     uint64_t nx = vmm_nx(), top = 0;
     const Elf64_Phdr *phdrs = phdrs0;
     for (int i = 0; i < eh->e_phnum; i++) {
@@ -281,13 +288,33 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
         memcpy((void *)vaddr, data + ph->p_offset, ph->p_filesz);
         memset((void *)(vaddr + ph->p_filesz), 0, ph->p_memsz - ph->p_filesz);
         top = MAX(top, vaddr + ph->p_memsz);
+
+        uint32_t vprot = VMA_PROT_READ | VMA_PROT_WRITE | ((ph->p_flags & PF_X) ? VMA_PROT_EXEC : 0);
+        uint64_t vstart = ALIGN_DOWN(vaddr, PAGE_SIZE), vend = ALIGN_UP(vaddr + ph->p_memsz, PAGE_SIZE);
+        /* Adjacent PT_LOAD segments occasionally share a page-aligned boundary
+         * page; every byte of every segment is already eagerly resident above,
+         * so a small overlap here only affects mprotect/fork bookkeeping, not
+         * correctness of the mapping itself - skip the insert rather than
+         * corrupt the sorted list. */
+        if (!vma_overlaps(&scratch, vstart, vend) &&
+            !vma_insert(&scratch, vstart, vend, vprot, VMA_ANON, NULL, 0)) {
+            err = -ENOMEM;
+            goto fail;
+        }
     }
     if (!top || base + eh->e_entry < 0x1000 || base + eh->e_entry >= top) {
         err = -ENOEXEC;
         goto fail;
     }
 
-    for (uint64_t va = limit; va < USER_STACK_TOP; va += PAGE_SIZE) {
+    if (!vma_insert(&scratch, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
+                     VMA_STACK, NULL, 0)) {
+        err = -ENOMEM;
+        goto fail;
+    }
+    /* Eagerly pre-fault only the top of the stack VMA (enough for the initial
+     * argv/envp/auxv setup below); the rest of the 8 MiB is demand-paged. */
+    for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE; va < USER_STACK_TOP; va += PAGE_SIZE) {
         uint64_t pa = pmm_alloc_zero();
         if (!pa || vmm_map(pml4, va, pa, PTE_U | PTE_W | nx) < 0) {
             if (pa)
@@ -309,10 +336,12 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
     img->sp = sp;
     img->brk = ALIGN_UP(top, PAGE_SIZE);
     img->personality = personality;
+    img->vmas = scratch.vmas;
     return 0;
 
 fail:
     write_cr3(saved_cr3);
+    vma_free_all(&scratch);
     vmm_free_space(pml4);
     return err;
 }
@@ -342,6 +371,7 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
     t->pml4 = img.pml4;
     t->brk_start = t->brk = img.brk;
     t->personality = img.personality;
+    t->vmas = img.vmas;
     t->ppid = ppid;
     t->tty = tty;
     t->cwd = vfs_root();
@@ -365,6 +395,11 @@ int proc_fork(void)
         return -ENOMEM;
     c->pml4 = vmm_clone_space(p->pml4);
     if (!c->pml4) {
+        task_free(c);
+        return -ENOMEM;
+    }
+    if (vma_clone_list(c, p) < 0) {
+        vmm_free_space(c->pml4);
         task_free(c);
         return -ENOMEM;
     }
@@ -400,6 +435,8 @@ int proc_exec(const char *path, char *const argv[], int argc)
     current->pml4 = img.pml4;
     write_cr3(img.pml4);
     vmm_free_space(old);
+    vma_free_all(current);
+    current->vmas = img.vmas;
     current->brk_start = current->brk = img.brk;
     current->personality = img.personality;
     current->mmap_next = 0x50000000ULL;
@@ -433,6 +470,7 @@ void task_exit(int code)
         vmm_free_space(t->pml4);
         t->pml4 = 0;
     }
+    vma_free_all(t);
 
     struct task *init = task_find(1);
     for (struct task *c = task_list; c; c = c->next) {
@@ -539,6 +577,9 @@ int64_t proc_sbrk(int64_t incr)
         }
     }
     current->brk = newbrk;
+    /* proc_sbrk stays eager (pages above are already mapped/unmapped); keep
+     * the heap VMA's bounds in sync so mmap/mprotect/fork see the true extent. */
+    vma_heap_sync(current, ALIGN_UP(current->brk_start, PAGE_SIZE), ALIGN_UP(newbrk, PAGE_SIZE));
     return (int64_t)old;
 }
 

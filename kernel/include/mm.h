@@ -50,6 +50,42 @@ static inline uint64_t vmm_current(void)
     return v & PTE_ADDR;
 }
 
+/* vma.c: per-task VMA list, demand paging (WP-193). prot/flags share the
+ * Linux PROT and MAP numbering (see linux_abi.h) so callers don't translate. */
+#define VMA_PROT_READ  0x1
+#define VMA_PROT_WRITE 0x2
+#define VMA_PROT_EXEC  0x4
+
+#define VMA_ANON   0x1
+#define VMA_FILE   0x2
+#define VMA_SHARED 0x4
+#define VMA_STACK  0x8
+
+struct inode;
+struct task;
+
+struct vma {
+    uint64_t start, end;        /* page-aligned, half-open [start,end) */
+    uint32_t prot;               /* VMA_PROT_* */
+    uint32_t flags;              /* VMA_* */
+    struct inode *ino;           /* VMA_FILE: backing file (a ref is held) */
+    uint64_t off;                /* VMA_FILE: file offset of `start` */
+    struct vma *next;             /* sorted by start, singly linked */
+};
+
+struct vma *vma_find(struct task *t, uint64_t addr);
+struct vma *vma_insert(struct task *t, uint64_t start, uint64_t end, uint32_t prot,
+                        uint32_t flags, struct inode *ino, uint64_t off);
+int vma_split(struct task *t, uint64_t addr);      /* 0 on success (or addr already a boundary) */
+void vma_remove_range(struct task *t, uint64_t start, uint64_t end);
+void vma_free_all(struct task *t);                 /* frees list + inode refs; does not touch PTEs */
+int vma_clone_list(struct task *dst, struct task *src);
+bool vma_overlaps(struct task *t, uint64_t start, uint64_t end);
+uint64_t vma_find_gap_topdown(struct task *t, uint64_t below, uint64_t len);
+bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec);
+int vma_protect(struct task *t, uint64_t start, uint64_t end, uint32_t prot);
+void vma_heap_sync(struct task *t, uint64_t start, uint64_t new_end);
+
 /* heap.c: kernel heap */
 void *kmalloc(size_t n);
 void *kzalloc(size_t n);

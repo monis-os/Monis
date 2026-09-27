@@ -1,0 +1,269 @@
+/* Per-task VMA list, demand paging, and the mechanics behind Linux mmap/munmap/
+ * mprotect (WP-193, M2 stage 2). ELF PT_LOAD segments, the brk heap, the user
+ * stack and every mmap() are all VMAs; Stage 3 will move this list into a
+ * shared struct mm for threads, so every access goes through these functions
+ * rather than task->vmas directly. */
+#include "mm.h"
+#include "fs.h"
+#include "sched.h"
+#include "lib.h"
+
+struct vma *vma_find(struct task *t, uint64_t addr)
+{
+    for (struct vma *v = t->vmas; v; v = v->next)
+        if (addr >= v->start && addr < v->end)
+            return v;
+    return NULL;
+}
+
+bool vma_overlaps(struct task *t, uint64_t start, uint64_t end)
+{
+    for (struct vma *v = t->vmas; v; v = v->next)
+        if (start < v->end && end > v->start)
+            return true;
+    return false;
+}
+
+/* Inserts a new VMA in sorted order. Caller must ensure [start,end) does not
+ * overlap an existing VMA (vma_remove_range first for MAP_FIXED). */
+struct vma *vma_insert(struct task *t, uint64_t start, uint64_t end, uint32_t prot,
+                        uint32_t flags, struct inode *ino, uint64_t off)
+{
+    struct vma *n = kzalloc(sizeof *n);
+    if (!n)
+        return NULL;
+    n->start = start;
+    n->end = end;
+    n->prot = prot;
+    n->flags = flags;
+    n->ino = ino;
+    n->off = off;
+    if (ino)
+        vfs_iref(ino);
+
+    struct vma **pp = &t->vmas;
+    while (*pp && (*pp)->start < start)
+        pp = &(*pp)->next;
+    n->next = *pp;
+    *pp = n;
+    return n;
+}
+
+/* Split the VMA covering `addr` into two adjacent VMAs at `addr`. No-op (0) if
+ * addr already is a boundary or unmapped; -1 only on allocation failure. */
+int vma_split(struct task *t, uint64_t addr)
+{
+    struct vma *v = vma_find(t, addr);
+    if (!v || addr == v->start)
+        return 0;
+    struct vma *n = kzalloc(sizeof *n);
+    if (!n)
+        return -1;
+    n->start = addr;
+    n->end = v->end;
+    n->prot = v->prot;
+    n->flags = v->flags;
+    n->ino = v->ino;
+    n->off = v->ino ? v->off + (addr - v->start) : 0;
+    if (n->ino)
+        vfs_iref(n->ino);
+    v->end = addr;
+    n->next = v->next;
+    v->next = n;
+    return 0;
+}
+
+static void vma_unmap_pages(struct task *t, uint64_t start, uint64_t end)
+{
+    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
+        uint64_t f = vmm_unmap(t->pml4, va);
+        if (f)
+            page_unref(f);
+    }
+}
+
+/* Splits at both ends, then unlinks and frees every VMA (or VMA remnant) fully
+ * inside [start,end), unmapping and unref'ing its present pages. */
+void vma_remove_range(struct task *t, uint64_t start, uint64_t end)
+{
+    vma_split(t, start);
+    vma_split(t, end);
+    struct vma **pp = &t->vmas;
+    while (*pp) {
+        struct vma *v = *pp;
+        if (v->start >= start && v->end <= end && v->start < end) {
+            vma_unmap_pages(t, v->start, v->end);
+            *pp = v->next;
+            if (v->ino)
+                vfs_iput(v->ino);
+            kfree(v);
+        } else {
+            pp = &v->next;
+        }
+    }
+}
+
+void vma_free_all(struct task *t)
+{
+    struct vma *v = t->vmas;
+    while (v) {
+        struct vma *next = v->next;
+        if (v->ino)
+            vfs_iput(v->ino);
+        kfree(v);
+        v = next;
+    }
+    t->vmas = NULL;
+}
+
+int vma_clone_list(struct task *dst, struct task *src)
+{
+    struct vma **pp = &dst->vmas;
+    for (struct vma *v = src->vmas; v; v = v->next) {
+        struct vma *n = kzalloc(sizeof *n);
+        if (!n) {
+            vma_free_all(dst);
+            return -1;
+        }
+        *n = *v;
+        n->next = NULL;
+        if (n->ino)
+            vfs_iref(n->ino);
+        *pp = n;
+        pp = &n->next;
+    }
+    return 0;
+}
+
+/* Update prot on [start,end) (already split to VMA boundaries by the caller's
+ * mprotect path) and fix up present PTEs: keep COW pages read-only (COW
+ * resolution re-checks the VMA's prot when it makes the page writable), plain
+ * present pages get W set/cleared and NX set/cleared directly. */
+int vma_protect(struct task *t, uint64_t start, uint64_t end, uint32_t prot)
+{
+    vma_split(t, start);
+    vma_split(t, end);
+    bool any = false;
+    uint64_t nx = vmm_nx();
+    for (struct vma *v = t->vmas; v; v = v->next) {
+        if (v->start >= end || v->end <= start)
+            continue;
+        if (v->start < start || v->end > end)
+            continue;   /* only whole VMAs after the split above are touched */
+        any = true;
+        v->prot = prot;
+        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE) {
+            uint64_t e = vmm_query(t->pml4, va);
+            if (!(e & PTE_P))
+                continue;
+            uint64_t flags = e & PTE_ADDR;
+            uint64_t bits = PTE_U;
+            if (e & PTE_COW) {
+                bits |= PTE_COW;                 /* stays read-only; COW resolves against the new prot */
+            } else if (prot & VMA_PROT_WRITE) {
+                bits |= PTE_W;
+            }
+            if (!(prot & VMA_PROT_EXEC))
+                bits |= nx;
+            vmm_map(t->pml4, va, flags, bits);
+        }
+    }
+    return any ? 0 : -1;
+}
+
+/* Grows or shrinks the single contiguous heap VMA starting at `start` (both
+ * page-aligned) to end at `new_end`. Used by both the eager Monis brk/sbrk
+ * (which maps/unmaps pages itself, then calls this to keep the VMA in sync)
+ * and the lazy Linux brk (pages come on fault; only the VMA moves). */
+void vma_heap_sync(struct task *t, uint64_t start, uint64_t new_end)
+{
+    struct vma *v = vma_find(t, start);
+    uint64_t old_end = v ? v->end : start;
+    if (new_end > old_end) {
+        if (v)
+            v->end = new_end;
+        else
+            vma_insert(t, start, new_end, VMA_PROT_READ | VMA_PROT_WRITE, VMA_ANON, NULL, 0);
+    } else if (new_end < old_end) {
+        vma_remove_range(t, new_end, old_end);
+    }
+}
+
+/* Top-down placement for mmap() with no hint: the highest gap of `len` bytes
+ * strictly below `below`, page-aligned. Small VMA counts make an O(n log n)
+ * scan-and-sort unnecessary; walk candidate addresses against the sorted list. */
+uint64_t vma_find_gap_topdown(struct task *t, uint64_t below, uint64_t len)
+{
+    uint64_t candidate = ALIGN_DOWN(below - len, PAGE_SIZE);
+    for (;;) {
+        struct vma *hit = NULL;
+        for (struct vma *v = t->vmas; v; v = v->next) {
+            if (candidate < v->end && candidate + len > v->start) {
+                hit = v;
+                break;
+            }
+        }
+        if (!hit)
+            return candidate;
+        if (hit->start < PAGE_SIZE || hit->start - PAGE_SIZE < len)
+            return 0;                    /* out of address space */
+        candidate = ALIGN_DOWN(hit->start - len, PAGE_SIZE);
+    }
+}
+
+/* The not-present-page and stale-protection fault path (mmap demand paging).
+ * Called from the page fault handler for both real user-mode faults and
+ * kernel-mode faults on user addresses taken while a syscall is copying to a
+ * user buffer (vmm_user_ok already handles COW; this handles "never faulted
+ * yet"). Returns false when the access isn't covered by any VMA or violates
+ * its protection - the caller treats that as a fatal fault (SIGSEGV). */
+bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec)
+{
+    struct vma *v = vma_find(t, va);
+    if (!v)
+        return false;
+    if (write && !(v->prot & VMA_PROT_WRITE))
+        return false;
+    if (exec && !(v->prot & VMA_PROT_EXEC))
+        return false;
+
+    uint64_t page = ALIGN_DOWN(va, PAGE_SIZE);
+    uint64_t nx = vmm_nx();
+    uint64_t existing = vmm_query(t->pml4, page);
+    if (existing & PTE_P) {
+        /* Present already: only a stale write-permission bit (e.g. mprotect
+         * widened the VMA after the page was mapped) is fixed up here; a COW
+         * write fault is resolved by vmm_resolve_cow before this is reached. */
+        if (write && !(existing & PTE_W) && !(existing & PTE_COW)) {
+            uint64_t bits = (existing & (PTE_U | PTE_NX)) | PTE_W;
+            vmm_map(t->pml4, page, existing & PTE_ADDR, bits);
+            return true;
+        }
+        return false;
+    }
+
+    uint64_t pa = pmm_alloc_zero();
+    if (!pa)
+        return false;
+    if (v->flags & VMA_FILE) {
+        uint64_t file_off = v->off + (page - v->start);
+        if (file_off < v->ino->size) {
+            uint64_t n = v->ino->size - file_off;
+            if (n > PAGE_SIZE)
+                n = PAGE_SIZE;
+            memcpy(P2V(pa), v->ino->data + file_off, n);
+        }
+        /* tail (and everything past EOF) stays zero, courtesy of pmm_alloc_zero */
+    }
+
+    uint64_t bits = PTE_U;
+    if (v->prot & VMA_PROT_WRITE)
+        bits |= PTE_W;
+    if (!(v->prot & VMA_PROT_EXEC))
+        bits |= nx;
+    if (vmm_map(t->pml4, page, pa, bits) < 0) {
+        pmm_free(pa);
+        return false;
+    }
+    return true;
+}

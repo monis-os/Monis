@@ -6,7 +6,8 @@
 #define MAX_FDS          16
 #define TIME_SLICE_MS    10
 #define USER_STACK_TOP   0x00007FFFFFFF0000ULL
-#define USER_STACK_SIZE  (256 * 1024ULL)
+#define USER_STACK_SIZE  (256 * 1024ULL)          /* eagerly pre-faulted top of the stack VMA */
+#define USER_STACK_VMA_SIZE (8ULL * 1024 * 1024)  /* full VMA_STACK reservation (WP-193) */
 
 enum task_state { TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_ZOMBIE };
 
@@ -16,6 +17,7 @@ enum task_state { TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_ZOMBIE };
 struct file;
 struct inode;
 struct tty;
+struct vma;
 
 struct task {
     uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, must stay first */
@@ -27,6 +29,7 @@ struct task {
     uint64_t ksp;               /* saved kernel rsp while switched out */
     struct regs *tf;            /* user trap frame at the top of kstack */
     uint64_t brk_start, brk;
+    struct vma *vmas;           /* sorted VMA list (WP-193); NULL for the idle/kernel-only task */
     struct file *fds[MAX_FDS];
     struct inode *cwd;
     struct tty *tty;                /* controlling terminal */

@@ -102,10 +102,22 @@ void isr_dispatch(struct regs *r)
          * kernel writing into a user buffer on its behalf (e.g. a syscall that
          * didn't pre-resolve it through uok()/vmm_user_ok). Everything else keeps
          * today's behaviour. */
-        if (v == 14 && (r->err & 3) == 3 && current && current->pid > 0) {
+        if (v == 14 && current && current->pid > 0) {
             uint64_t fault_va = read_cr2();
-            if (fault_va < USER_TOP && vmm_resolve_cow(current->pml4, fault_va))
-                return;
+            bool write = r->err & 2;
+            bool present = r->err & 1;
+            if (fault_va < USER_TOP) {
+                if (present && write && vmm_resolve_cow(current->pml4, fault_va))
+                    return;
+                /* Demand paging (WP-193): a not-present fault (or a present
+                 * write fault whose VMA prot was widened after mapping) inside
+                 * a VMA is resolved here, whether taken in user mode or in
+                 * kernel mode while a syscall copies to/from a user buffer
+                 * that wasn't pre-faulted through vmm_user_ok(). */
+                bool exec = !present && (r->err & (1ULL << 4));   /* I/D bit: instruction fetch */
+                if (vmm_fault(current, fault_va, write, exec))
+                    return;
+            }
         }
         if (from_user && current->pid > 0)
             user_fault(r);
