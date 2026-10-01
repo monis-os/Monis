@@ -1,14 +1,32 @@
 #!/usr/bin/env python3
-"""mkusbimg.py - Convert a hybrid ISO into a USB disk image with a MonisFS data partition."""
+"""mkusbimg.py - Convert a hybrid ISO into a USB disk image with a MonisFS
+data partition, and (WP-199) an optional EFI System Partition so the same
+stick boots both BIOS (via the ISO's own El Torito boot) and UEFI."""
 
 import argparse
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 
 
-def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64) -> None:
+def _build_esp_bytes(efi_file: str, sectors: int) -> bytes:
+    """Builds `sectors` 512-byte sectors of FAT32 ESP content (via mtools)
+    holding EFI/BOOT/BOOTX64.EFI, and returns them as raw bytes."""
+    with tempfile.TemporaryDirectory() as td:
+        img = os.path.join(td, "esp.img")
+        with open(img, "wb") as f:
+            f.truncate(sectors * 512)
+        subprocess.run(["mformat", "-i", img, "-F", "::"], check=True)
+        subprocess.run(["mmd", "-i", img, "::EFI"], check=True)
+        subprocess.run(["mmd", "-i", img, "::EFI/BOOT"], check=True)
+        subprocess.run(["mcopy", "-i", img, efi_file, "::EFI/BOOT/BOOTX64.EFI"], check=True)
+        with open(img, "rb") as f:
+            return f.read()
+
+
+def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = None, esp_mb: int = 48) -> None:
     if data_mb <= 0:
         sys.exit("Error: --data-mb must be greater than 0")
 
@@ -37,29 +55,43 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64) -> None:
     sectors = data_mb * 2048
     new_end = start_lba + sectors
 
-    # Inspect 4 MBR partition entries at offset 446
-    free_entry_idx = None
-    for i in range(4):
-        offset = 446 + i * 16
-        entry_bytes = iso_data[offset : offset + 16]
-        if entry_bytes == b"\x00" * 16:
-            if free_entry_idx is None:
-                free_entry_idx = i
-        else:
+    # If an ESP is requested, it is laid out right after the MonisFS data
+    # partition (its own aligned region, entirely separate from the data
+    # partition's LBA range).
+    esp_start_lba = None
+    esp_sectors = None
+    if efi_file is not None:
+        esp_sectors = esp_mb * 2048
+        esp_start_lba = new_end
+
+    def check_overlap(cand_lba, cand_end, label):
+        for i in range(4):
+            offset = 446 + i * 16
+            entry_bytes = iso_data[offset : offset + 16]
+            if entry_bytes == b"\x00" * 16:
+                continue
             ent_lba, ent_count = struct.unpack_from("<II", entry_bytes, 8)
             ent_end = ent_lba + ent_count
-            if (ent_count > 0 and max(ent_lba, start_lba) < min(ent_end, new_end)) or (
-                ent_count == 0 and start_lba <= ent_lba < new_end
+            if (ent_count > 0 and max(ent_lba, cand_lba) < min(ent_end, cand_end)) or (
+                ent_count == 0 and cand_lba <= ent_lba < cand_end
             ):
                 sys.exit(
-                    f"Error: Existing partition {i} [LBA {ent_lba}, {ent_end}) overlaps new partition [LBA {start_lba}, {new_end})"
+                    f"Error: Existing partition {i} [LBA {ent_lba}, {ent_end}) overlaps {label} [LBA {cand_lba}, {cand_end})"
                 )
 
-    if free_entry_idx is None:
-        sys.exit("Error: No free MBR partition entry exists")
+    check_overlap(start_lba, new_end, "new MonisFS data partition")
+    if esp_start_lba is not None:
+        check_overlap(esp_start_lba, esp_start_lba + esp_sectors, "new ESP")
 
-    # Fill the first free MBR entry:
+    # Find free MBR partition entries at offset 446 (4 entries of 16 bytes).
+    free_entries = [i for i in range(4) if iso_data[446 + i * 16 : 446 + i * 16 + 16] == b"\x00" * 16]
+    needed = 2 if efi_file is not None else 1
+    if len(free_entries) < needed:
+        sys.exit(f"Error: need {needed} free MBR partition entries, only {len(free_entries)} available")
+
+    # Fill a free MBR entry for the MonisFS data partition:
     # status 0x00, CHS 0xFE 0xFF 0xFF for both CHS fields, type 0x7F, start_lba, sectors
+    data_entry_idx = free_entries[0]
     new_entry = struct.pack(
         "<B3sB3sII",
         0x00,
@@ -69,8 +101,25 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64) -> None:
         start_lba,
         sectors,
     )
-    target_offset = 446 + free_entry_idx * 16
+    target_offset = 446 + data_entry_idx * 16
     iso_data[target_offset : target_offset + 16] = new_entry
+
+    if efi_file is not None:
+        # ESP entry: type 0xEF (EFI System Partition), not marked bootable
+        # (the ISO's own El Torito entry stays the boot flag for BIOS; OVMF
+        # scans the GPT/MBR partition table for an ESP by type regardless of
+        # the boot flag).
+        esp_entry_idx = free_entries[1]
+        esp_entry = struct.pack(
+            "<B3sB3sII",
+            0x00,
+            b"\xfe\xff\xff",
+            0xEF,
+            b"\xfe\xff\xff",
+            esp_start_lba,
+            esp_sectors,
+        )
+        iso_data[446 + esp_entry_idx * 16 : 446 + esp_entry_idx * 16 + 16] = esp_entry
 
     # MonisFS superblock layout (512 bytes):
     # offset  0: b'MONISFS1'
@@ -93,6 +142,11 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64) -> None:
     )
     superblock = superblock.ljust(512, b"\x00")
 
+    esp_bytes = None
+    if efi_file is not None:
+        esp_bytes = _build_esp_bytes(efi_file, esp_sectors)
+        assert len(esp_bytes) == esp_sectors * 512
+
     # Write output atomically using a temporary file in the target directory
     out_dir = os.path.dirname(os.path.abspath(out_path))
     if out_dir:
@@ -114,6 +168,8 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64) -> None:
                 else:
                     f.write(b"\x00" * to_write)
                 remaining_bytes -= to_write
+            if esp_bytes is not None:
+                f.write(esp_bytes)
             f.flush()
             os.fsync(f.fileno())
 
@@ -126,7 +182,10 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64) -> None:
             except OSError:
                 pass
 
-    print(f"{out_path}: data partition at LBA {start_lba}, {data_mb} MiB")
+    msg = f"{out_path}: data partition at LBA {start_lba}, {data_mb} MiB"
+    if efi_file is not None:
+        msg += f"; ESP at LBA {esp_start_lba}, {esp_mb} MiB"
+    print(msg)
 
 
 def main() -> None:
@@ -141,9 +200,21 @@ def main() -> None:
         default=64,
         help="Size of data partition in MiB (default: 64)",
     )
+    parser.add_argument(
+        "--efi",
+        metavar="BOOTX64.EFI",
+        default=None,
+        help="Also add a FAT32 EFI System Partition (type 0xEF) holding EFI/BOOT/BOOTX64.EFI at this path (WP-199)",
+    )
+    parser.add_argument(
+        "--esp-mb",
+        type=int,
+        default=48,
+        help="Size of the ESP in MiB when --efi is given (default: 48)",
+    )
 
     args = parser.parse_args()
-    mkusbimg(args.iso, args.out, data_mb=args.data_mb)
+    mkusbimg(args.iso, args.out, data_mb=args.data_mb, efi_file=args.efi, esp_mb=args.esp_mb)
 
 
 if __name__ == "__main__":

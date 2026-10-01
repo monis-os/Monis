@@ -13,6 +13,8 @@ enum {
     MB2_TAG_FRAMEBUFFER = 8,
     MB2_TAG_ACPI_OLD    = 14,
     MB2_TAG_ACPI_NEW    = 15,
+    MB2_TAG_EFI32       = 11,
+    MB2_TAG_EFI64       = 12,
 };
 
 struct mb2_tag         { uint32_t type, size; };
@@ -63,6 +65,7 @@ struct bootinfo {
     bool has_rsdp;
     uint32_t mem_lower_kb, mem_upper_kb;
     struct boot_fb fb;
+    bool boot_efi;  /* true if GRUB reported an EFI system table (booted via UEFI) */
 };
 
 extern struct bootinfo bootinfo;

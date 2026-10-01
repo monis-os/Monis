@@ -16,6 +16,7 @@ Script lines (one action per line, '#' starts a comment):
 Serial output goes to <outdir>/serial.log.
 """
 import os
+import shlex
 import socket
 import struct
 import subprocess
@@ -70,13 +71,23 @@ def main():
     outdir = os.path.abspath(outdir)   # screendump paths must be stable regardless of QEMU's own cwd
     os.makedirs(outdir, exist_ok=True)
     port = 45000 + os.getpid() % 5000
-    if iso.endswith('.img'):
+    if iso == '-':
+        # WP-199: caller supplies the full -drive/-pflash/... args itself via
+        # QEMU_EXTRA_ARGS (e.g. an EFI ESP image booted through OVMF); no
+        # default media is added here.
+        media = []
+    elif iso.endswith('.img'):
         media = ['-device', 'usb-ehci,id=ehci', '-drive', f'if=none,id=stick,format=raw,file={iso}',
                  '-device', 'usb-storage,bus=ehci.0,drive=stick,bootindex=0']
     else:
         media = ['-cdrom', iso]
+    extra = shlex.split(os.environ.get('QEMU_EXTRA_ARGS', ''))
     qemu = subprocess.Popen([
+<<<<<<< HEAD
         'qemu-system-x86_64', '-m', '512M', '-machine', 'pc', '-vga', 'std', '-nic', 'user,model=e1000', *media,
+=======
+        'qemu-system-x86_64', '-m', '512M', '-machine', 'pc', '-nic', 'user,model=e1000', *media, *extra,
+>>>>>>> worktree-agent-af94dbc2708775820
         '-display', 'none', '-serial', f'file:{outdir}/serial.log',
         '-monitor', f'tcp:127.0.0.1:{port},server,nowait', '-no-reboot',
     ])

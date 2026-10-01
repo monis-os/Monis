@@ -15,10 +15,18 @@ mb2_header:
     dd MB2_ARCH
     dd mb2_header_end - mb2_header
     dd 0x100000000 - (MB2_MAGIC + MB2_ARCH + (mb2_header_end - mb2_header))
+<<<<<<< HEAD
     ; framebuffer request: 1920x1080x32, optional (text mode is accepted too).
     ; This is only a hint for bootloaders that pick the mode themselves;
     ; GRUB with the multiboot2 loader honours boot/grub.cfg's gfxpayload
     ; list instead, which carries the real fallback chain.
+=======
+    ; framebuffer request: 1920x1080x32 (the Tulpar's native panel; also
+    ; matches OVMF/GOP's EDID-preferred mode under QEMU), optional -- GRUB's
+    ; multiboot2 loader negotiates the actual mode from this header tag, not
+    ; from grub.cfg's `gfxpayload` (that variable is for the Linux boot
+    ; protocol); text mode is still accepted when a menu entry asks for it.
+>>>>>>> worktree-agent-af94dbc2708775820
     align 8, db 0
     dw 5
     dw 1
