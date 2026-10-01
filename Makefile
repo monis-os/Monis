@@ -483,7 +483,7 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 $(shell find third_party/linux-sysroot -type f 2>/dev/null)
+$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo $(shell find third_party/linux-sysroot -type f 2>/dev/null)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/netsurf $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
@@ -503,10 +503,11 @@ $(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $
 > @cp third_party/linux-bin/dyn-hello $(B)/rootfs/linux/bin/dyn-hello
 > @cp third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 $(B)/rootfs/linux/bin/
 > @if [ -d third_party/linux-sysroot ]; then cp -r third_party/linux-sysroot/. $(B)/rootfs/linux/; fi
+> @mkdir -p $(B)/rootfs/linux/usr/libexec && cp third_party/linux-bin/monis-wayland $(B)/rootfs/linux/usr/libexec/monis-wayland && cp third_party/linux-bin/wl-demo $(B)/rootfs/linux/bin/wl-demo
 > @chmod 755 $(B)/rootfs/bin/* $(B)/rootfs/linux/bin/*
-> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0644 --exclude=./bin --exclude=./linux/bin -cf $@ -C $(B)/rootfs .
+> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0644 --exclude=./bin --exclude=./linux/bin --exclude=./linux/usr/libexec -cf $@ -C $(B)/rootfs .
 > @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./bin
-> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./linux/bin
+> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./linux/bin ./linux/usr/libexec
 
 $(ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @echo "  ISO     $@"

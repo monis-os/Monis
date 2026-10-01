@@ -139,7 +139,7 @@ static uint64_t setup_monis_stack(char *const argv[], int argc)
     return sp;
 }
 
-#define LINUX_NENV 3   /* PATH, HOME, TERM */
+#define LINUX_NENV 7   /* PATH, HOME, TERM + the Wayland session (WP-204) */
 #define AUXV_MAX   20  /* entries below, plus the terminating AT_NULL pair */
 
 /* Linux SysV ABI initial stack: argc, argv[], NULL, envp[], NULL, auxv[], AT_NULL,
@@ -150,7 +150,8 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
                                    uint64_t interp_base, const char *execfn,
                                    char *const argv[], int argc)
 {
-    static const char *const envp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux" };
+    static const char *const envp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux",
+        "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/tmp/xdg", "GDK_BACKEND=wayland", "XDG_DATA_DIRS=/usr/share" };
     uint64_t sp = USER_STACK_TOP;
     uint64_t uargv[MAX_ARGS + 1], uenvp[LINUX_NENV + 1];
 

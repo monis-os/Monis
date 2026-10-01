@@ -13,6 +13,7 @@
 #include "linux_abi.h"
 #include "linux_ext.h"
 #include "monis/abi.h"
+#include "gui.h"
 
 bool lx_ok(uint64_t p, uint64_t n, bool write)
 {
@@ -180,12 +181,74 @@ static int64_t do_epoll_wait(uint64_t epfd, uint64_t evp, int64_t max, int64_t t
 #define LX_O_CLOEXEC 02000000
 #define LX_O_NONBLOCK 04000
 
+/* ---- M4 window bridge (WP-204) ----------------------------------------------
+ * Private Linux syscall numbers 0x4D00+n (far above any real Linux syscall)
+ * map 1:1 to the Monis window syscalls, so the Wayland server (a Linux
+ * program) can own Monis windows. Only the compositor binary may use them:
+ * otherwise any Linux program could open windows behind its back. */
+#define LX_BRIDGE_BASE 0x4D00u
+static bool bridge_allowed(void)
+{
+    return !strcmp(current->exe, "/linux/usr/libexec/monis-wayland") ||
+           !strcmp(current->exe, "/usr/libexec/monis-wayland");
+}
+
+static int64_t bridge_syscall(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3)
+{
+    if (!bridge_allowed())
+        return -EPERM;
+    switch (n - LX_BRIDGE_BASE) {
+    case 0: { /* win_create(const struct win_desc *) */
+        if (!lok(a1, sizeof(struct win_desc), false))
+            return -EFAULT;
+        struct win_desc d;
+        memcpy(&d, (const void *)a1, sizeof d);
+        d.title[sizeof d.title - 1] = 0;
+        return gui_app_create(&d);
+    }
+    case 1: { /* win_present(id, const struct win_blit *) */
+        if (!lok(a2, sizeof(struct win_blit), false))
+            return -EFAULT;
+        struct win_blit b;
+        memcpy(&b, (const void *)a2, sizeof b);
+        if (b.w <= 0 || b.h <= 0 || b.x < 0 || b.y < 0 || b.stride <= 0 || b.stride > 8192 || b.h > 8192 || b.x + b.w > b.stride)
+            return -EINVAL;
+        uint64_t start = (uint64_t)b.pixels + ((uint64_t)b.y * (uint64_t)b.stride + (uint64_t)b.x) * 4;
+        uint64_t len = ((uint64_t)(b.h - 1) * (uint64_t)b.stride + (uint64_t)b.w) * 4;
+        if (!lok(start, len, false))
+            return -EFAULT;
+        return gui_app_present((int)a1, &b);
+    }
+    case 2: /* win_event(id, struct win_event *, timeout_ms) */
+        if (!lok(a2, sizeof(struct win_event), true))
+            return -EFAULT;
+        return gui_app_event((int)a1, (struct win_event *)a2, (int)(int64_t)a3);
+    case 3: /* win_ctl(id, op, arg) */
+        if (a2 == WINCTL_SET_TITLE) {
+            char title[PATH_MAX];
+            int err = lx_copy_path(title, a3);
+            if (err)
+                return err;
+            return gui_app_ctl((int)a1, (int)a2, (uint64_t)title);
+        }
+        return gui_app_ctl((int)a1, (int)a2, a3);
+    }
+    return -ENOSYS;
+}
+
 bool lx_ext_syscall(struct regs *r, int64_t *ret)
 {
     uint64_t n = r->rax, a1 = r->rdi, a2 = r->rsi, a3 = r->rdx, a4 = r->r10, a5 = r->r8, a6 = r->r9;
     (void)a5;
 
+    if (n >= LX_BRIDGE_BASE && n < LX_BRIDGE_BASE + 4) {
+        *ret = bridge_syscall(n, a1, a2, a3);
+        return true;
+    }
     switch (n) {
+    case 73:  /* flock(fd, op): single-machine advisory locking, nothing can conflict (libwayland's socket lock) */
+        *ret = lx_getf(a1) ? 0 : -EBADF;
+        return true;
     case 7:   /* poll(fds, nfds, timeout_ms) */
         *ret = do_poll(a1, a2, (int32_t)a3 < 0 ? -1 : (int32_t)a3);
         return true;

@@ -59,10 +59,28 @@ int main(void)
     }
 
     if (si.flags & SYSINFO_GUI) {
-        /* The desktop starts programs itself; they are our children. */
-        for (;;)
-            if (wait(NULL) < 0)
+        /* The desktop starts programs itself; they are our children. We also keep the
+         * Wayland server (WP-204, a Linux program owning Monis windows through the
+         * private bridge syscalls) running so Linux GUI apps can open windows. */
+        pid_t wl = -1;
+        int wl_starts = 0;
+        for (;;) {
+            if (wl < 0 && wl_starts < 5) {
+                wl_starts++;
+                wl = fork();
+                if (wl == 0) {
+                    setpgid(0, 0);
+                    char *wargs[] = { "/linux/usr/libexec/monis-wayland", NULL };
+                    execv(wargs[0], wargs);
+                    _exit(127);
+                }
+            }
+            pid_t done = wait(NULL);
+            if (done < 0)
                 msleep(1000);
+            else if (done == wl)
+                wl = -1;
+        }
     }
 
     for (;;) {
