@@ -17,3 +17,5 @@ ls -l ../monis-wayland
 wayland-scanner client-header $P/stable/xdg-shell/xdg-shell.xml $G/xdg-shell-client-protocol.h
 gcc -O2 -Wall -I$G -o ../wl-demo wl-demo.c $G/xdg-shell-protocol.c $(pkg-config --cflags --libs wayland-client) -lm
 strip ../wl-demo
+gcc -O2 -Wall -o ../gtk-hello gtk-hello.c $(pkg-config --cflags --libs gtk+-3.0)
+strip ../gtk-hello

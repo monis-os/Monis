@@ -26,3 +26,8 @@ struct inode *lx_lookup(const char *path, int *err);
 struct file *lx_open(const char *path, int flags, int *err);
 bool lx_ok(uint64_t p, uint64_t n, bool write);
 int lx_install_fd(struct file *f, bool cloexec);        /* takes the file: closes it on failure */
+
+/* linux_pty.c (WP-204) */
+struct file *pty_open(const char *path, int flags, int *err);  /* NULL: not a pty path */
+bool pty_is(const struct file *f);
+int64_t pty_ioctl(struct file *f, uint64_t req, uint64_t arg);

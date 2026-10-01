@@ -246,6 +246,16 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
         return true;
     }
     switch (n) {
+    case 90: case 91: case 92: case 93: case 94: case 260: case 268:
+        /* chmod/fchmod/chown/fchown/lchown/fchownat/fchmodat: no permission model, accepted */
+        *ret = 0;
+        return true;
+    case 122: case 123:   /* setfsuid/setfsgid: returns the previous id (always root) */
+        *ret = 0;
+        return true;
+    case 86: case 265:    /* link/linkat: no hard links (fontconfig falls back to mkdir locks on EPERM) */
+        *ret = -EPERM;
+        return true;
     case 73:  /* flock(fd, op): single-machine advisory locking, nothing can conflict (libwayland's socket lock) */
         *ret = lx_getf(a1) ? 0 : -EBADF;
         return true;

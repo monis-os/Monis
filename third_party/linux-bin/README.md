@@ -96,3 +96,25 @@ WP-203 (M4 prerequisites): `wp203` (wp203.c, dynamic glibc) is the kernel-plumbi
 test: `wp203 poll|epoll|unix|shm|misc|all`, PASS/FAIL lines go to stdout and
 /dev/kmsg (serial log). Covers poll/select/epoll/eventfd/timerfd, AF_UNIX
 (SCM_RIGHTS), memfd/MAP_SHARED/shm_open/mremap, symlinks, /proc/self, statx, getdents.
+
+## WP-204 (M4: Wayland bridge)
+
+`monis-wayland` (installed at `/linux/usr/libexec/monis-wayland`), `wl-demo`, `gtk-hello`:
+built on the WSL host (Debian 13) from `monis-wayland-src/` with `build.sh`; checked in prebuilt.
+`monis-wayland` links Debian's `libwayland-server` (MIT) and `libffi`; its xkb keymap text is generated
+at development time with libxkbcommon (`gen_keymap.c` -> `keymap_us.h`, MIT) so no xkb-data ships.
+The WSL host already had the Debian 13 dev packages installed through apt (libwayland-dev 1.23.1-3,
+libwayland-bin, wayland-protocols 1.44-1, libxkbcommon-dev 1.7.0-2, libgtk-3-dev 3.24.49-3, ...); the
+runtime libraries in `third_party/linux-sysroot/lib/x86_64-linux-gnu` are stripped copies of the host's
+Debian 13 libs (found with `ldd`). `ptytest.c`: pty smoke test (posix_openpt + bash -i).
+
+Downloaded .debs (only from deb.debian.org, sha256 checked against the Debian `Packages` index,
+extracted with `dpkg-deb -x`; the binary `foot` and `libfcft`/`libutf8proc` come from these):
+
+- https://deb.debian.org/debian/pool/main/f/foot/foot_1.21.0-2_amd64.deb `8170fbd28c85e02a72af32393c2b2d420a2ff91264b12218f6d2c819419d44e2` (MIT)
+- https://deb.debian.org/debian/pool/main/f/foot/foot-terminfo_1.21.0-2_all.deb `06453b790eb52ea9073153652396db1ea21efed489763706020c37e000dd70ad`
+- https://deb.debian.org/debian/pool/main/f/fcft/libfcft4t64_3.3.1-1_amd64.deb `306d595314f20069ca95ebac52a1cdc39d85b209a54684a473518b5733c34104` (MIT)
+- https://deb.debian.org/debian/pool/main/u/utf8proc/libutf8proc3_2.9.0-1+b2_amd64.deb `d26d6916c35a74bc6a0d51e6efef222c3c096405a8fb65a229fd33ebad3ad500` (MIT)
+- https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb `86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12` (DejaVu licence; DejaVuSans*.ttf)
+
+`DejaVuSansMono*.ttf` come from the host's `fonts-dejavu-mono` package (same upstream release).

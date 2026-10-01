@@ -62,3 +62,52 @@ M4 Wayland display server in Monis → M5 GTK apps, Firefox.
   /dev/{null,zero,urandom,tty}, eventfd, timerfd, epoll, AF_UNIX sockets (needed by M3/M4).
 
 Every stage: make rc=0, make test PASS, QEMU check of Monis apps + BusyBox, commit on main.
+
+## M4: Wayland bridge (WP-204)
+
+Linux GUI apps open windows on the Monis desktop through a Wayland server that is itself a Linux
+process owning Monis windows.
+
+### Window bridge syscalls
+Private Linux syscall numbers (far above any real one) map 1:1 to the Monis window syscalls
+(`kernel/linux/linux_ext.c`, no `kernel/gui` change):
+
+| Linux nr | Monis call |
+|---|---|
+| 0x4D00 | `win_create(struct win_desc *)` (SYS_WIN_CREATE) |
+| 0x4D01 | `win_present(id, struct win_blit *)` |
+| 0x4D02 | `win_event(id, struct win_event *, timeout_ms)` |
+| 0x4D03 | `win_ctl(id, op, arg)` (title, close, `WINCTL_SCREEN` = screen size) |
+
+Only a process whose `task.exe` is `/linux/usr/libexec/monis-wayland` (or `/usr/libexec/...`) may use
+them; anything else gets `-EPERM`, so a random Linux program cannot open Monis windows behind the
+compositor. The Linux default environment now carries `WAYLAND_DISPLAY=wayland-0`,
+`XDG_RUNTIME_DIR=/tmp/xdg`, `GDK_BACKEND=wayland`, `GTK_CSD=0` (the Monis Rail chrome frames the windows),
+`NO_AT_BRIDGE=1`, `GSETTINGS_BACKEND=memory`, `GTK_A11Y=none`, `LANG=C.UTF-8`, `XDG_DATA_DIRS`.
+`/bin/init` starts the server when the desktop is up (and restarts it up to 5 times if it dies).
+
+### monis-wayland (`third_party/linux-bin/monis-wayland-src/`)
+libwayland-server on a `wl_event_loop`; a 4 ms timer polls `WIN_EVENT(timeout 0)` for every window and
+every 16 ms fires frame callbacks. Globals: wl_compositor (v4), wl_shm (libwayland's own, ARGB/XRGB8888),
+wl_subcompositor (roles accepted, not composited), wl_output (screen size, 60 Hz), wl_seat v7 (pointer
+enter/leave/motion/button/axis with surface-local coordinates; keyboard with an embedded "us" XKB keymap
+sent as a regular file because Monis can only mmap MAP_PRIVATE files; repeat disabled because Monis
+delivers press events only and the server synthesizes press+release), xdg_wm_base v4 (toplevel = one
+`WIN_RESIZABLE` Monis window; title -> `WINCTL_SET_TITLE`; `WEV_RESIZE` -> configure; `WEV_CLOSE` ->
+`xdg_toplevel.close`, forced after 1.5 s), xdg_popup (menus are composited into the parent's Monis window
+because the window API has no positioned borderless windows; a click outside sends `popup_done`),
+zxdg_decoration_manager_v1 (always server-side), wl_data_device_manager (stub). Commit copies the damaged
+rect of the shm buffer into a persistent per-surface copy, presents it with `WIN_PRESENT`, and releases
+the buffer at once. Keys: Monis ASCII/WK_* -> evdev codes (+ shift/ctrl/alt modifiers).
+A `-DHOST_FAKE` build runs the same server on the WSL host with PPM dumps and scripted input; foot was
+debugged that way before the first QEMU boot.
+
+### Kernel pieces that apps needed
+`linux_pty.c`: /dev/ptmx + /dev/pts/N with a small line discipline (needed by foot); flock stub;
+chmod/chown family accepted; link -> EPERM (fontconfig falls back to mkdir locks); shm objects up to 1 GiB
+(sparse); `LANG=C.UTF-8` with the Debian C.utf8 locale in the sysroot.
+
+### Gaps
+No subsurface compositing, no xdg-output / viewporter / fractional scale / cursor-shape (clients use
+client-side cursors drawn into their own surface, not the Monis cursor), no clipboard (data device is a
+stub), keyboard layout is "us" only, no key release/repeat timing, no GL (shm only), no icon theme.

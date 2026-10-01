@@ -7,7 +7,7 @@
 #include "lib.h"
 #include "monis/abi.h"
 
-#define SHM_MAX (256ULL << 20)
+#define SHM_MAX (1ULL << 30)   /* sparse: frames are allocated on first touch (foot asks for 512 MiB pools) */
 
 struct shm *shm_new(uint64_t size)
 {

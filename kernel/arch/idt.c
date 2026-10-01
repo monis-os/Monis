@@ -3,6 +3,7 @@
 #include "lib.h"
 #include "sched.h"
 #include "mm.h"
+#include "fs.h"
 
 struct idt_gate {
     uint16_t off_lo;
@@ -81,7 +82,13 @@ static void user_fault(struct regs *r)
         kprintf(" at %p (%s, %s)", (void *)read_cr2(),
                 (r->err & 2) ? "write" : "read",
                 (r->err & 1) ? "protection violation" : "page not mapped");
-    kprintf(", rip=%p\x1b[0m\n", (void *)r->rip);
+    kprintf(", rip=%p", (void *)r->rip);
+    if (t->mm) {   /* which mapping was the code in? (shared libraries: name + file offset) */
+        struct vma *v = vma_find(t, r->rip);
+        if (v)
+            kprintf(" [%s+%p]", v->ino ? v->ino->name : "anon", (void *)(r->rip - v->start + v->off));
+    }
+    kprintf("\x1b[0m\n");
 
     int sig = 11;                                     /* SIGSEGV (also #GP and anything else) */
     int code = 0;

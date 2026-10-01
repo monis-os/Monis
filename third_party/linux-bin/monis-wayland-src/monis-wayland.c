@@ -24,6 +24,7 @@
 #include "xdg-shell-server-protocol.h"
 #include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "keymap_us.h"
+#define KEYMAP_SIZE (sizeof keymap_text - 1)   /* text + one NUL */
 
 /* ---- Monis window ABI (include/monis/abi.h) ---- */
 #define WIN_RESIZABLE 0x1
@@ -674,7 +675,7 @@ static void seat_get_keyboard(struct wl_client *c, struct wl_resource *r, uint32
     if (!sr->res) { free(sr); wl_client_post_no_memory(c); return; }
     wl_resource_set_implementation(sr->res, &keyboard_impl, sr, seat_res_destroy);
     wl_list_insert(&S.kbds, &sr->link);
-    wl_keyboard_send_keymap(sr->res, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, S.keymap_fd, sizeof keymap_text);
+    wl_keyboard_send_keymap(sr->res, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, S.keymap_fd, KEYMAP_SIZE);
     if (wl_resource_get_version(sr->res) >= 4) wl_keyboard_send_repeat_info(sr->res, 0, 0);
 }
 static void seat_get_touch(struct wl_client *c, struct wl_resource *r, uint32_t id) { (void)c; (void)r; (void)id; }
@@ -946,6 +947,9 @@ static void do_key(struct toplevel *t, int key, uint32_t mods)
     if (key >= 1 && key <= 26 && key != 8 && key != 9 && key != 10 && key != 13) {
         for (int i = 0; ks_lo[i]; i++) if (ks_lo[i] == key + 96) code = ks_code[i];
     }
+    static int nlog;
+    if (nlog++ < 40) fprintf(stderr, "mw: key %d mods %u -> evdev %d (kbd_focus %s, %d keyboards)\n", key, mods, code,
+                             S.kbd_surf == t->s ? "same" : "other", wl_list_length(&S.kbds));
     if (!code) return;
     kbd_focus(t->s);
     struct surface *s = S.kbd_surf;
@@ -1049,11 +1053,23 @@ static int tick(void *data)
     return 0;
 }
 
-static int make_keymap_fd(void)
+/* The keymap is sent as a regular file (clients mmap it MAP_PRIVATE, which Monis only
+ * supports for files, not memfds). */
+static int make_keymap_fd(const char *dir)
 {
-    int fd = memfd_create("keymap", MFD_CLOEXEC);
-    if (fd < 0) { perror("memfd_create"); exit(1); }
-    if (write(fd, keymap_text, sizeof keymap_text) != (ssize_t)sizeof keymap_text) { perror("keymap write"); exit(1); }
+    char path[256];
+    snprintf(path, sizeof path, "%s/.keymap", dir);
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { perror("keymap open"); exit(1); }
+    if (write(fd, keymap_text, KEYMAP_SIZE) != (ssize_t)KEYMAP_SIZE) { perror("keymap write"); exit(1); }
+    close(fd);
+    fd = open(path, O_RDONLY);
+    if (fd < 0) { perror("keymap reopen"); exit(1); }
+    /* self-check: a private mapping of the file must show the same text (clients do exactly this) */
+    void *m = mmap(NULL, KEYMAP_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+    fprintf(stderr, "monis-wayland: keymap %s (%zu bytes)\n",
+            m != MAP_FAILED && !memcmp(m, keymap_text, KEYMAP_SIZE) ? "mmap ok" : "mmap MISMATCH/FAILED", (size_t)KEYMAP_SIZE);
+    if (m != MAP_FAILED) munmap(m, KEYMAP_SIZE);
     return fd;
 }
 
@@ -1071,7 +1087,8 @@ int main(void)
     int sz = win_ctl(0, WINCTL_SCREEN, 0);
     S.sw = sz > 0 ? (sz >> 16) & 0xFFFF : 1024;
     S.sh = sz > 0 ? sz & 0xFFFF : 768;
-    S.keymap_fd = make_keymap_fd();
+    S.keymap_fd = make_keymap_fd(rt);
+    mkdir("/tmp/fontconfig", 0777);
     wl_display_init_shm(S.dpy);
     wl_global_create(S.dpy, &wl_compositor_interface, 4, NULL, comp_bind);
     wl_global_create(S.dpy, &wl_subcompositor_interface, 1, NULL, subc_bind);

@@ -106,6 +106,10 @@ struct file *lx_open(const char *path, int flags, int *err)
     struct file *pf = lx_proc_open(path, flags, err);
     if (pf)
         return pf;
+    *err = 0;
+    pf = pty_open(path, flags, err);
+    if (pf || *err)
+        return pf;
     char ov[PATH_MAX];
     if (linux_overlay_path(path, ov, sizeof ov)) {
         struct file *f = vfs_open(ov, flags, err);
@@ -539,6 +543,7 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_ioctl: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
+        if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); break; }
         if (a2 == LINUX_TIOCGWINSZ) {
             /* Both structs start with two little-endian u16 (ws_row, ws_col); the Monis
              * ioctl writes those straight into the caller's (user) buffer, which is at
