@@ -77,6 +77,9 @@ bool linux_overlay_path(const char *path, char *out, size_t outsz)
  * calling vfs_* directly. */
 struct inode *lx_lookup(const char *path, int *err)
 {
+    struct inode *pi = lx_proc_lookup(path, err);
+    if (pi)
+        return pi;
     char ov[PATH_MAX];
     if (linux_overlay_path(path, ov, sizeof ov)) {
         struct inode *ino = vfs_lookup(ov, err);
@@ -86,8 +89,23 @@ struct inode *lx_lookup(const char *path, int *err)
     return vfs_lookup(path, err);
 }
 
+/* Like lx_lookup() but the final component is not followed (lstat, readlink). */
+struct inode *lx_lookup_nf(const char *path, int *err)
+{
+    char ov[PATH_MAX];
+    if (linux_overlay_path(path, ov, sizeof ov)) {
+        struct inode *ino = vfs_lookup_nofollow(ov, err);
+        if (ino)
+            return ino;
+    }
+    return vfs_lookup_nofollow(path, err);
+}
+
 struct file *lx_open(const char *path, int flags, int *err)
 {
+    struct file *pf = lx_proc_open(path, flags, err);
+    if (pf)
+        return pf;
     char ov[PATH_MAX];
     if (linux_overlay_path(path, ov, sizeof ov)) {
         struct file *f = vfs_open(ov, flags, err);
@@ -147,7 +165,7 @@ static int lx_rename(const char *oldp, const char *newp)
     return vfs_rename(oldp, newp);
 }
 
-static void stat_to_linux(const struct stat *m, struct linux_stat *l)
+void stat_to_linux(const struct stat *m, struct linux_stat *l)
 {
     memset(l, 0, sizeof *l);
     l->st_ino = m->st_ino;
@@ -166,13 +184,13 @@ static void stat_to_linux(const struct stat *m, struct linux_stat *l)
     l->st_ctime = m->st_mtime;
 }
 
-static int do_stat_path(uint64_t pathp, uint64_t statp)
+static int do_stat_path(uint64_t pathp, uint64_t statp, bool follow)
 {
     char path[PATH_MAX];
     int err = lx_copy_path(path, pathp);
     if (err)
         return err;
-    struct inode *ino = lx_lookup(path, &err);
+    struct inode *ino = follow ? lx_lookup(path, &err) : lx_lookup_nf(path, &err);
     if (!ino)
         return err;
     if (!lok(statp, sizeof(struct linux_stat), true))
@@ -368,7 +386,7 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_stat:
-        ret = do_stat_path(a1, a2);
+        ret = do_stat_path(a1, a2, true);
         break;
     case LINUX_SYS_newfstatat:
         if (!lok(a2, 1, false)) { ret = -EFAULT; break; }
@@ -383,7 +401,7 @@ void linux_syscall(struct regs *r)
             memcpy((void *)a3, &ls, sizeof ls);
             ret = 0;
         } else {
-            ret = do_stat_path(a2, a3);
+            ret = do_stat_path(a2, a3, !(a4 & 0x100));
         }
         break;
     case LINUX_SYS_fstat: {
@@ -423,14 +441,18 @@ void linux_syscall(struct regs *r)
             /* Buffer full: this entry was already consumed from the directory's cursor and
              * is dropped. Fine for the small directories this loader deals with; a real
              * implementation would need vfs_readdir to support an unget/peek. */
-            if (used + reclen > a3)
+            if (used + reclen > a3) {
+                f->off--;                 /* not consumed: the next call returns it (WP-203) */
+                if (!used) { ret = -EINVAL; goto done; }
                 break;
+            }
             struct linux_dirent64 *ld = (struct linux_dirent64 *)(buf + used);
             ld->d_ino = d.d_ino;
-            ld->d_off = (int64_t)(used + reclen);
+            ld->d_off = (int64_t)f->off;
             ld->d_reclen = (uint16_t)reclen;
             ld->d_type = d.d_type == DT_DIR ? LINUX_DT_DIR : d.d_type == DT_CHR ? LINUX_DT_CHR :
-                         d.d_type == DT_FIFO ? LINUX_DT_FIFO : LINUX_DT_REG;
+                         d.d_type == DT_FIFO ? LINUX_DT_FIFO :
+                         d.d_type == DT_LNK ? LINUX_DT_LNK : LINUX_DT_REG;
             memcpy(ld->d_name, d.d_name, namelen);
             used += reclen;
         }
@@ -778,7 +800,7 @@ void linux_syscall(struct regs *r)
         ret = 0;
         break;
     case LINUX_SYS_lstat:
-        ret = do_stat_path(a1, a2);
+        ret = do_stat_path(a1, a2, false);
         break;
     case LINUX_SYS_fcntl: {
         struct file *f = lx_getf(a1);
@@ -897,10 +919,6 @@ void linux_syscall(struct regs *r)
         ret = err ? err : lx_rename(oldp, newp);
         break;
     }
-    case LINUX_SYS_readlink:
-    case LINUX_SYS_readlinkat:
-        ret = -EINVAL; /* MonisFS has no symlinks */
-        break;
     case LINUX_SYS_umask: {
         uint32_t old = current->fs->umask;
         current->fs->umask = (uint32_t)a1 & 0777;

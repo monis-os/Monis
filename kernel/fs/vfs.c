@@ -108,16 +108,22 @@ static int next_comp(const char **p, char *name)
     return n;
 }
 
-struct inode *vfs_lookup(const char *path, int *err)
+/* Path walk. Symlinks are followed in every non-final component, and in the
+ * final one when follow_last (or a trailing slash) says so; at most 40
+ * expansions (K_ELOOP past that). A relative link target is resolved from the
+ * directory that contains the link, an absolute one from the root. */
+static struct inode *walk(const char *path0, bool follow_last, int *err)
 {
-    if (!path[0]) {
+    if (!path0[0]) {
         *err = -ENOENT;
         return NULL;
     }
-    struct inode *cur = start_dir(path);
-    const char *p = path;
+    char buf[PATH_MAX], tmp[PATH_MAX];
+    strlcpy(buf, path0, sizeof buf);
+    struct inode *cur = start_dir(buf);
+    const char *p = buf;
     char name[NAME_MAX + 1];
-    int n;
+    int n, links = 0;
     while ((n = next_comp(&p, name)) != 0) {
         if (n < 0) {
             *err = -ENAMETOOLONG;
@@ -138,14 +144,82 @@ struct inode *vfs_lookup(const char *path, int *err)
             *err = -ENOENT;
             return NULL;
         }
+        if (S_ISLNK(c->mode)) {
+            const char *q = p;
+            while (*q == '/')
+                q++;
+            bool more = *q != 0 || *p == '/';
+            if (more || follow_last) {
+                if (++links > 40) {
+                    *err = -K_ELOOP;
+                    return NULL;
+                }
+                if (!c->data || !c->size) {
+                    *err = -ENOENT;
+                    return NULL;
+                }
+                int w = ksnprintf(tmp, sizeof tmp, "%s%s", (const char *)c->data, p);
+                if (w < 0 || (size_t)w >= sizeof tmp) {
+                    *err = -ENAMETOOLONG;
+                    return NULL;
+                }
+                memcpy(buf, tmp, (size_t)w + 1);
+                p = buf;
+                if (buf[0] == '/')
+                    cur = root;
+                continue;
+            }
+        }
         cur = c;
     }
-    size_t len = strlen(path);
-    if (path[len - 1] == '/' && !S_ISDIR(cur->mode)) {
+    size_t len = strlen(buf);
+    if (len && buf[len - 1] == '/' && !S_ISDIR(cur->mode)) {
         *err = -ENOTDIR;
         return NULL;
     }
     return cur;
+}
+
+struct inode *vfs_lookup(const char *path, int *err)
+{
+    return walk(path, true, err);
+}
+
+struct inode *vfs_lookup_nofollow(const char *path, int *err)
+{
+    return walk(path, false, err);
+}
+
+int vfs_symlink(const char *target, const char *linkpath)
+{
+    size_t l = strlen(target);
+    if (!l)
+        return -ENOENT;
+    if (l >= PATH_MAX)
+        return -ENAMETOOLONG;
+    int err = 0;
+    struct inode *i = vfs_create(linkpath, S_IFLNK | 0777, NULL, &err);
+    if (!i)
+        return err;
+    i->data = kmalloc(l + 1);
+    if (!i->data) {
+        vfs_unlink(linkpath);
+        return -ENOMEM;
+    }
+    memcpy(i->data, target, l + 1);
+    i->size = l;
+    i->cap = l + 1;
+    return 0;
+}
+
+int vfs_readlink(const struct inode *i, char *buf, size_t n)
+{
+    if (!S_ISLNK(i->mode))
+        return -EINVAL;
+    if (n > i->size)
+        n = i->size;
+    memcpy(buf, i->data, n);
+    return (int)n;
 }
 
 /* Resolves the directory part of path and copies the final component to leaf. */
@@ -263,7 +337,7 @@ int vfs_mkdir_p(const char *path)
 int vfs_unlink(const char *path)
 {
     int err = 0;
-    struct inode *i = vfs_lookup(path, &err);
+    struct inode *i = vfs_lookup_nofollow(path, &err);
     if (!i)
         return err;
     if (i == root)
@@ -289,7 +363,7 @@ int vfs_unlink(const char *path)
 int vfs_rename(const char *oldpath, const char *newpath)
 {
     int err = 0;
-    struct inode *src = vfs_lookup(oldpath, &err);
+    struct inode *src = vfs_lookup_nofollow(oldpath, &err);
     if (!src)
         return err;
     if (src == root)
@@ -331,7 +405,12 @@ int vfs_rename(const char *oldpath, const char *newpath)
 
 struct file *vfs_open(const char *path, int flags, int *err)
 {
-    struct inode *i = vfs_lookup(path, err);
+    bool nofollow = flags & 0x20000;        /* O_NOFOLLOW (Linux numbering) */
+    struct inode *i = nofollow ? vfs_lookup_nofollow(path, err) : vfs_lookup(path, err);
+    if (i && nofollow && S_ISLNK(i->mode)) {
+        *err = -K_ELOOP;
+        return NULL;
+    }
     if (!i) {
         if (!(flags & O_CREAT) || *err != -ENOENT)
             return NULL;
@@ -480,7 +559,7 @@ int vfs_readdir(struct file *f, struct dirent *d)
     }
     memset(d, 0, sizeof *d);
     d->d_ino = e->ino;
-    d->d_type = S_ISDIR(e->mode) ? DT_DIR : S_ISCHR(e->mode) ? DT_CHR : DT_REG;
+    d->d_type = S_ISDIR(e->mode) ? DT_DIR : S_ISCHR(e->mode) ? DT_CHR : S_ISLNK(e->mode) ? DT_LNK : DT_REG;
     strlcpy(d->d_name, name, sizeof d->d_name);
     f->off++;
     return 1;

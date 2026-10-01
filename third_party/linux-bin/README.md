@@ -91,3 +91,8 @@ and via the overlay at /bin) run on Monis. New syscalls: prctl
 unimplemented but benign (glibc falls back): rseq, clone3, statx, socket,
 getsockname (libselinux probing), lgetxattr/llistxattr. readlink of
 /proc/self/exe is NOT implemented (MonisFS has no symlinks; nothing tested needed it).
+
+WP-203 (M4 prerequisites): `wp203` (wp203.c, dynamic glibc) is the kernel-plumbing
+test: `wp203 poll|epoll|unix|shm|misc|all`, PASS/FAIL lines go to stdout and
+/dev/kmsg (serial log). Covers poll/select/epoll/eventfd/timerfd, AF_UNIX
+(SCM_RIGHTS), memfd/MAP_SHARED/shm_open/mremap, symlinks, /proc/self, statx, getdents.

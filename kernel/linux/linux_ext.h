@@ -8,6 +8,13 @@ struct inode;
 
 int lx_fcntl_ext(struct file *f, uint64_t cmd, uint64_t arg);
 int64_t lx_mremap(uint64_t old, uint64_t oldlen, uint64_t newlen, uint64_t flags, uint64_t newaddr);
+struct stat;
+struct linux_stat;
+void stat_to_linux(const struct stat *m, struct linux_stat *l);
+struct inode *lx_lookup_nf(const char *path, int *err);
+struct inode *lx_proc_lookup(const char *path, int *err);
+struct file *lx_proc_open(const char *path, int flags, int *err);
+bool lx_fs_syscall(struct regs *r, int64_t *ret);
 bool lx_mem_syscall(struct regs *r, int64_t *ret);
 bool lx_sock_syscall(struct regs *r, int64_t *ret);
 bool lx_ext_syscall(struct regs *r, int64_t *ret);      /* true: handled, *ret is the result */

@@ -84,6 +84,9 @@ struct file {
 void vfs_init(void);
 struct inode *vfs_root(void);
 struct inode *vfs_lookup(const char *path, int *err);
+struct inode *vfs_lookup_nofollow(const char *path, int *err);
+int vfs_symlink(const char *target, const char *linkpath);
+int vfs_readlink(const struct inode *i, char *buf, size_t n);
 struct inode *vfs_create(const char *path, uint32_t mode, const struct dev_ops *dev, int *err);
 int vfs_mkdir(const char *path);
 int vfs_mkdir_p(const char *path);

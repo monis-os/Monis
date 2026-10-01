@@ -83,6 +83,18 @@ void initrd_load(const void *data, size_t len, uint32_t *nfiles, uint32_t *ndirs
                 if (h->typeflag == '5') {
                     if (vfs_mkdir_p(path) == 0)
                         (*ndirs)++;
+                } else if (h->typeflag == '2') {
+                    char parent[PATH_MAX], target[101];
+                    memcpy(target, h->linkname, 100);
+                    target[100] = 0;
+                    strlcpy(parent, path, sizeof parent);
+                    char *sl = strrchr(parent, '/');
+                    if (sl && sl != parent) {
+                        *sl = 0;
+                        vfs_mkdir_p(parent);
+                    }
+                    if (vfs_symlink(target, path) == 0)
+                        (*nfiles)++;
                 } else if (h->typeflag == '0' || h->typeflag == 0) {
                     char parent[PATH_MAX];
                     strlcpy(parent, path, sizeof parent);

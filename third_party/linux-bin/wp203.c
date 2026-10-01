@@ -445,7 +445,125 @@ static void t_shm(void)
     waitpid(c, &st, 0);
     CHECK(px[0] == 0xC0FFEE, "wl_shm-style: memfd passed over AF_UNIX, peer verified+wrote (0x%x)", px[0]);
 }
-/*@@MISC@@*/
+#include <dirent.h>
+#include <sys/stat.h>
+
+static void t_misc(void)
+{
+    int r;
+    char b[300];
+    unlink("/tmp/wp_l1"); unlink("/tmp/wp_loop1"); unlink("/tmp/wp_loop2"); unlink("/tmp/wp_dl");
+    int fd = open("/tmp/wp_target", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    write(fd, "0123456789", 10);
+    close(fd);
+    r = symlink("wp_target", "/tmp/wp_l1");
+    CHECK(r == 0, "symlink r=%d errno=%d", r, errno);
+    ssize_t n = readlink("/tmp/wp_l1", b, sizeof b);
+    CHECK(n == 9 && !strncmp(b, "wp_target", 9), "readlink -> %.*s (%zd)", (int)(n > 0 ? n : 0), b, n);
+    struct stat st, ls;
+    CHECK(lstat("/tmp/wp_l1", &ls) == 0 && S_ISLNK(ls.st_mode) && ls.st_size == 9, "lstat is a symlink (size %ld)", (long)ls.st_size);
+    CHECK(stat("/tmp/wp_l1", &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 10, "stat follows the link (size %ld)", (long)st.st_size);
+    fd = open("/tmp/wp_l1", O_RDONLY);
+    char c10[11] = { 0 };
+    read(fd, c10, 10);
+    close(fd);
+    CHECK(!strcmp(c10, "0123456789"), "open through symlink reads target");
+    fd = open("/tmp/wp_l1", O_RDONLY | O_NOFOLLOW);
+    CHECK(fd == -1 && errno == ELOOP, "O_NOFOLLOW on a link -> ELOOP (errno %d)", errno);
+    symlink("/tmp/wp_loop2", "/tmp/wp_loop1");
+    symlink("/tmp/wp_loop1", "/tmp/wp_loop2");
+    fd = open("/tmp/wp_loop1", O_RDONLY);
+    CHECK(fd == -1 && errno == ELOOP, "symlink loop -> ELOOP (errno %d)", errno);
+    mkdir("/tmp/wp_d", 0755);
+    fd = open("/tmp/wp_d/f", O_CREAT | O_WRONLY, 0644);
+    close(fd);
+    symlink("wp_d", "/tmp/wp_dl");
+    fd = open("/tmp/wp_dl/f", O_RDONLY);
+    CHECK(fd >= 0, "open through directory symlink");
+    close(fd);
+    r = chdir("/tmp/wp_dl");
+    char cwd[128];
+    getcwd(cwd, sizeof cwd);
+    CHECK(r == 0 && !strcmp(cwd, "/tmp/wp_d"), "chdir through symlink, cwd=%s", cwd);
+    chdir("/");
+    unlink("/tmp/wp_l1");
+    CHECK(stat("/tmp/wp_target", &st) == 0 && lstat("/tmp/wp_l1", &ls) == -1, "unlink(symlink) leaves the target");
+
+    n = readlink("/proc/self/exe", b, sizeof b - 1);
+    if (n > 0) b[n] = 0;
+    CHECK(n > 0 && strstr(b, "wp203"), "readlink /proc/self/exe = %s", n > 0 ? b : "?");
+    fd = open("/proc/self/maps", O_RDONLY);
+    char mb[4096];
+    int tot = 0;
+    for (;;) {
+        int k = (int)read(fd, mb + tot, sizeof mb - 1 - tot);
+        if (k <= 0) break;
+        tot += k;
+    }
+    mb[tot] = 0;
+    close(fd);
+    CHECK(tot > 0 && strstr(mb, "[stack]") && strstr(mb, "rw-p"), "/proc/self/maps (%d bytes) has [stack], rw-p; exe named: %s", tot, strstr(mb, "wp203") ? "yes" : "no");
+    out("INFO maps first line: %.70s", mb);
+    fd = open("/tmp/wp_target", O_RDONLY);
+    char fl[40];
+    snprintf(fl, sizeof fl, "/proc/self/fd/%d", fd);
+    n = readlink(fl, b, sizeof b - 1);
+    if (n > 0) b[n] = 0;
+    CHECK(n > 0 && !strcmp(b, "/tmp/wp_target"), "readlink %s = %s", fl, n > 0 ? b : "?");
+    close(fd);
+
+    int u = open("/dev/urandom", O_RDONLY);
+    unsigned char rnd[16] = { 0 };
+    int ru = (int)read(u, rnd, 16), nz = 0;
+    for (int i = 0; i < 16; i++) nz |= rnd[i];
+    close(u);
+    int z = open("/dev/zero", O_RDONLY);
+    char zb[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    int rz = (int)read(z, zb, 8);
+    close(z);
+    int nl = open("/dev/null", O_WRONLY);
+    int wn = (int)write(nl, "abc", 3);
+    close(nl);
+    int rd = open("/dev/random", O_RDONLY);
+    CHECK(ru == 16 && nz && rz == 8 && !zb[0] && wn == 3 && rd >= 0, "/dev/urandom, zero, null, random");
+    close(rd);
+
+    struct statx sx;
+    r = statx(AT_FDCWD, "/tmp/wp_target", 0, STATX_BASIC_STATS, &sx);
+    CHECK(r == 0 && sx.stx_size == 10 && S_ISREG(sx.stx_mode), "statx size=%llu mode=%o", (unsigned long long)sx.stx_size, sx.stx_mode);
+    fd = open("/tmp/wp_target", O_RDONLY);
+    r = statx(fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &sx);
+    CHECK(r == 0 && sx.stx_size == 10, "statx AT_EMPTY_PATH");
+    close(fd);
+
+    mkdir("/tmp/wp_many", 0755);
+    for (int i = 0; i < 120; i++) {
+        char nm[64];
+        snprintf(nm, sizeof nm, "/tmp/wp_many/file_%03d", i);
+        int f2 = open(nm, O_CREAT | O_WRONLY, 0644);
+        close(f2);
+    }
+    int dfd = open("/tmp/wp_many", O_RDONLY | O_DIRECTORY);
+    char seen[120] = { 0 };
+    int total = 0, calls = 0;
+    for (;;) {
+        char db[200];
+        long k = syscall(SYS_getdents64, dfd, db, sizeof db);
+        if (k <= 0) { if (k < 0) out("INFO getdents64 -> %ld errno %d", k, errno); break; }
+        calls++;
+        for (long off = 0; off < k;) {
+            struct { unsigned long ino; long doff; unsigned short reclen; unsigned char type; char name[]; } *de = (void *)(db + off);
+            total++;
+            int idx;
+            if (sscanf(de->name, "file_%d", &idx) == 1 && idx >= 0 && idx < 120) seen[idx]++;
+            off += de->reclen;
+        }
+    }
+    close(dfd);
+    int missing = 0, dup = 0;
+    for (int i = 0; i < 120; i++) { if (!seen[i]) missing++; if (seen[i] > 1) dup++; }
+    CHECK(missing == 0 && dup == 0 && total == 122, "getdents64 small buffer: %d entries in %d calls, missing %d dup %d", total, calls, missing, dup);
+}
 
 int main(int argc, char **argv)
 {
@@ -456,6 +574,7 @@ int main(int argc, char **argv)
     if (!strcmp(t, "epoll") || !strcmp(t, "all")) t_epoll();
     if (!strcmp(t, "unix") || !strcmp(t, "all")) t_unix();
     if (!strcmp(t, "shm") || !strcmp(t, "all")) t_shm();
+    if (!strcmp(t, "misc") || !strcmp(t, "all")) t_misc();
 /*@@MAIN@@*/
     out("wp203 %s done fails=%d", t, fails);
     return fails != 0;
