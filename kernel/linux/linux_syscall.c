@@ -13,6 +13,7 @@
 #include "drivers.h"
 #include "linux.h"
 #include "linux_abi.h"
+#include "linux_ext.h"
 #include "monis/abi.h"
 
 /* Every Monis errno value (include/monis/abi.h) already uses the Linux number
@@ -29,7 +30,7 @@ static inline bool lok(uint64_t p, uint64_t n, bool write)
     return vmm_user_ok(current->mm->pml4, p, n, write);
 }
 
-static int lx_copy_path(char *dst, uint64_t src)
+int lx_copy_path(char *dst, uint64_t src)
 {
     for (size_t i = 0; i < PATH_MAX; i++) {
         if ((i == 0 || ((src + i) & (PAGE_SIZE - 1)) == 0) && !lok(src + i, 1, false))
@@ -41,7 +42,7 @@ static int lx_copy_path(char *dst, uint64_t src)
     return -ENAMETOOLONG;
 }
 
-static struct file *lx_getf(uint64_t fd)
+struct file *lx_getf(uint64_t fd)
 {
     return fd < MAX_FDS ? current->files->fds[fd] : NULL;
 }
@@ -74,7 +75,7 @@ bool linux_overlay_path(const char *path, char *out, size_t outsz)
  * path first (when applicable and it resolves), else the plain path. Every
  * Linux syscall below that resolves a path uses one of these instead of
  * calling vfs_* directly. */
-static struct inode *lx_lookup(const char *path, int *err)
+struct inode *lx_lookup(const char *path, int *err)
 {
     char ov[PATH_MAX];
     if (linux_overlay_path(path, ov, sizeof ov)) {
@@ -85,7 +86,7 @@ static struct inode *lx_lookup(const char *path, int *err)
     return vfs_lookup(path, err);
 }
 
-static struct file *lx_open(const char *path, int flags, int *err)
+struct file *lx_open(const char *path, int flags, int *err)
 {
     char ov[PATH_MAX];
     if (linux_overlay_path(path, ov, sizeof ov)) {
@@ -191,10 +192,7 @@ static int64_t do_open(uint64_t pathp, int flags)
     struct file *f = lx_open(path, flags, &err);
     if (!f)
         return err;
-    int fd = fd_alloc(current, f);
-    if (fd < 0)
-        file_close(f);
-    return fd;
+    return lx_install_fd(f, flags & 02000000);
 }
 
 /* mmap()/munmap()/mprotect(): real VMAs + demand paging (WP-193, Stage 2 of
@@ -334,6 +332,7 @@ void linux_syscall(struct regs *r)
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
         current->files->fds[a1] = NULL;
+        fd_set_cloexec(current->files, a1, false);
         file_close(f);
         ret = 0;
         break;
@@ -365,6 +364,7 @@ void linux_syscall(struct regs *r)
         memset(&st, 0, sizeof st);
         if (f->pipe) st.st_mode = S_IFIFO | 0600;
         else if (f->sock) st.st_mode = S_IFSOCK | 0600;
+        else if (f->fops) { st.st_mode = f->fops->mode | 0600; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
         else if (f->ino) vfs_stat(f->ino, &st);
         struct linux_stat ls;
         stat_to_linux(&st, &ls);
@@ -484,23 +484,6 @@ void linux_syscall(struct regs *r)
             if (current->killed) { ret = -EINTR; break; }
             sleep_on(&pause_chan);
         }
-        break;
-    }
-    case LINUX_SYS_poll: {
-        /* No real async readiness tracking: every fd the caller passed is reported
-         * ready for whatever it asked about, since tty_read()/vfs_read() already
-         * block correctly on their own. Good enough for ash's read-then-poll loop
-         * and avoids the ENOSYS spam that otherwise repeats on every keystroke. */
-        struct linux_pollfd *pfd = (struct linux_pollfd *)a1;
-        if (a2 && !lok(a1, a2 * sizeof(struct linux_pollfd), true)) { ret = -EFAULT; break; }
-        int64_t nready = 0;
-        for (uint64_t i = 0; i < a2; i++) {
-            struct file *f = lx_getf((uint64_t)pfd[i].fd);
-            pfd[i].revents = !f ? LINUX_POLLNVAL : (pfd[i].events & (LINUX_POLLIN | LINUX_POLLOUT));
-            if (pfd[i].revents)
-                nready++;
-        }
-        ret = nready;
         break;
     }
     case LINUX_SYS_ioctl: {
@@ -684,9 +667,9 @@ void linux_syscall(struct regs *r)
         err = a2 ? lx_copy_argv(a2, storage, argv, &argc) : 0;
         if (err) { ret = err; break; }
         for (int i = 0; i < MAX_FDS; i++)
-            if ((current->files->cloexec >> i) & 1) {
+            if (fd_get_cloexec(current->files, (uint64_t)i)) {
                 if (current->files->fds[i]) { file_close(current->files->fds[i]); current->files->fds[i] = NULL; }
-                current->files->cloexec &= ~(1u << i);
+                fd_set_cloexec(current->files, (uint64_t)i, false);
             }
         ret = proc_exec(rpath, argv, argc);
         break;
@@ -774,18 +757,17 @@ void linux_syscall(struct regs *r)
         if (!f) { ret = -EBADF; break; }
         switch (a2) {
         case LINUX_F_GETFD:
-            ret = (current->files->cloexec >> a1) & 1;
+            ret = fd_get_cloexec(current->files, a1);
             break;
         case LINUX_F_SETFD:
-            if (a3 & LINUX_FD_CLOEXEC) current->files->cloexec |= (1u << a1);
-            else current->files->cloexec &= ~(1u << a1);
+            fd_set_cloexec(current->files, a1, a3 & LINUX_FD_CLOEXEC);
             ret = 0;
             break;
         case LINUX_F_GETFL:
             ret = f->flags;
             break;
         case LINUX_F_SETFL:
-            f->flags = (f->flags & ~LINUX_O_NONBLOCK) | ((int)a3 & LINUX_O_NONBLOCK);
+            f->flags = (f->flags & ~(LINUX_O_NONBLOCK | O_APPEND)) | ((int)a3 & (LINUX_O_NONBLOCK | O_APPEND));
             ret = 0;
             break;
         case LINUX_F_DUPFD:
@@ -795,7 +777,7 @@ void linux_syscall(struct regs *r)
                 if (!current->files->fds[i]) { nfd = (int)i; break; }
             if (nfd < 0) { ret = -EMFILE; break; }
             current->files->fds[nfd] = file_dup(f);
-            if (a2 == LINUX_F_DUPFD_CLOEXEC) current->files->cloexec |= (1u << nfd);
+            fd_set_cloexec(current->files, (uint64_t)nfd, a2 == LINUX_F_DUPFD_CLOEXEC);
             ret = nfd;
             break;
         }
@@ -943,7 +925,7 @@ void linux_syscall(struct regs *r)
         if (current->files->fds[a2])
             file_close(current->files->fds[a2]);
         current->files->fds[a2] = file_dup(f);
-        current->files->cloexec &= ~(1u << a2);
+        fd_set_cloexec(current->files, a2, n == LINUX_SYS_dup3 && (a3 & 02000000));
         ret = (int64_t)a2;
         break;
     }
@@ -959,6 +941,13 @@ void linux_syscall(struct regs *r)
             if (wfd >= 0) current->files->fds[wfd] = NULL;
             file_close(rd); file_close(wr);
             ret = -EMFILE; break;
+        }
+        if (n == LINUX_SYS_pipe2) {
+            if (a2 & 02000000) { fd_set_cloexec(current->files, (uint64_t)rfd, true); fd_set_cloexec(current->files, (uint64_t)wfd, true); }
+            if (a2 & 04000) { rd->flags |= O_NONBLOCK; wr->flags |= O_NONBLOCK; }
+        } else {
+            fd_set_cloexec(current->files, (uint64_t)rfd, false);
+            fd_set_cloexec(current->files, (uint64_t)wfd, false);
         }
         ((int *)a1)[0] = rfd;
         ((int *)a1)[1] = wfd;
@@ -1075,6 +1064,8 @@ void linux_syscall(struct regs *r)
         break;
     }
     default:
+        if (lx_ext_syscall(r, &ret))
+            break;
         log_unimplemented(n);
         ret = -ENOSYS;
         break;

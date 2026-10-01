@@ -87,6 +87,23 @@ size_t pipe_avail(struct pipe *p)
     return p->count;
 }
 
+uint32_t pipe_poll(struct pipe *p, bool write_end)
+{
+    uint32_t m = 0;
+    if (!write_end) {
+        if (p->count)
+            m |= K_POLLIN;
+        if (p->writers == 0)
+            m |= K_POLLHUP;
+    } else {
+        if (p->count < PIPE_SIZE)
+            m |= K_POLLOUT;
+        if (p->readers == 0)
+            m |= K_POLLERR;
+    }
+    return m;
+}
+
 void pipe_close(struct pipe *p, bool write_end)
 {
     if (write_end)

@@ -722,6 +722,7 @@ int proc_exec(const char *path, char *const argv[], int argc)
                                            * the next context switch, since we're still `current` */
     wrmsr(0xC0000100, 0);
     strlcpy(current->name, base_name(path), sizeof current->name);
+    strlcpy(current->exe, path, sizeof current->exe);
     set_user_entry(current->tf, &img);
     memcpy(current->fpu, fpu_default_state, sizeof current->fpu);
     fpu_restore(current->fpu);

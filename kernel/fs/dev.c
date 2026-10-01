@@ -3,6 +3,7 @@
 #include "drivers.h"
 #include "lib.h"
 #include "arch.h"
+#include "tty.h"
 
 static uint64_t rng_state = 0x9E3779B97F4A7C15ULL;
 
@@ -41,11 +42,11 @@ static ssize_t kmsg_write(struct file *f, const void *buf, size_t n)
     return (ssize_t)n;
 }
 
-static const struct dev_ops tty_ops    = { tty_read, tty_write, tty_ioctl };
-static const struct dev_ops null_ops   = { null_read, null_write, NULL };
-static const struct dev_ops zero_ops   = { zero_read, null_write, NULL };
-static const struct dev_ops random_ops = { random_read, null_write, NULL };
-static const struct dev_ops kmsg_ops   = { kmsg_read, kmsg_write, NULL };
+static const struct dev_ops tty_ops    = { tty_read, tty_write, tty_ioctl, tty_poll };
+static const struct dev_ops null_ops   = { null_read, null_write, NULL, NULL };
+static const struct dev_ops zero_ops   = { zero_read, null_write, NULL, NULL };
+static const struct dev_ops random_ops = { random_read, null_write, NULL, NULL };
+static const struct dev_ops kmsg_ops   = { kmsg_read, kmsg_write, NULL, NULL };
 
 void dev_init(void)
 {

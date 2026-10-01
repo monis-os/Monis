@@ -3,7 +3,7 @@
 #include "arch.h"
 
 #define KSTACK_SIZE      (16 * 1024)
-#define MAX_FDS          16
+#define MAX_FDS          256
 #define TIME_SLICE_MS    10
 #define USER_STACK_TOP   0x00007FFFFFFF0000ULL
 #define USER_STACK_SIZE  (256 * 1024ULL)          /* eagerly pre-faulted top of the stack VMA */
@@ -53,9 +53,17 @@ struct sighand {
 /* Shared-by-refcount fd table (CLONE_FILES) and cwd/umask (CLONE_FS), WP-195. */
 struct files {
     struct file *fds[MAX_FDS];
-    uint32_t cloexec;            /* bit i set => fds[i] closes on execve (Linux personality) */
+    uint8_t cloexec[MAX_FDS / 8]; /* bit i set => fds[i] closes on execve (Linux personality) */
     int users;
 };
+
+static inline bool fd_get_cloexec(const struct files *f, uint64_t fd) { return (f->cloexec[fd >> 3] >> (fd & 7)) & 1; }
+static inline void fd_set_cloexec(struct files *f, uint64_t fd, bool on)
+{
+    if (on) f->cloexec[fd >> 3] |= (uint8_t)(1u << (fd & 7));
+    else    f->cloexec[fd >> 3] &= (uint8_t)~(1u << (fd & 7));
+}
+extern char poll_chan;           /* pollers sleep here; wakeup(any) also wakes them (WP-203) */
 
 struct fs_info {
     struct inode *cwd;
@@ -99,6 +107,7 @@ struct task {
     bool on_sigaltstack;
     uint64_t itimer_real_deadline; /* ITIMER_REAL, absolute ms tick; 0 = disarmed */
     uint64_t itimer_real_interval_ms;
+    char exe[256];               /* path of the executable (readlink /proc/self/exe) */
 
     struct task *next;
 };

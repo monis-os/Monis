@@ -260,6 +260,17 @@ ssize_t tty_read(struct file *f, void *buf, size_t n)
     }
 }
 
+uint32_t tty_poll(struct file *f)
+{
+    struct tty *t = cur_tty();
+    uint32_t m = K_POLLOUT;
+    if (t->orphan)
+        m |= K_POLLIN | K_POLLHUP;
+    else if ((t->mode & TTY_CANON) ? (t->lines_ready || t->eof_pending) : t->icount)
+        m |= K_POLLIN;
+    return m;
+}
+
 ssize_t tty_write(struct file *f, const void *buf, size_t n)
 {
     struct tty *t = cur_tty();

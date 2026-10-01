@@ -4,10 +4,46 @@
 
 struct file;
 
+/* poll readiness bits (Linux numbering) */
+#define K_POLLIN    0x001
+#define K_POLLPRI   0x002
+#define K_POLLOUT   0x004
+#define K_POLLERR   0x008
+#define K_POLLHUP   0x010
+#define K_POLLNVAL  0x020
+#define K_POLLRDHUP 0x2000
+
+#ifndef S_IFLNK
+#define S_IFLNK     0120000
+#endif
+#ifndef S_ISLNK
+#define S_ISLNK(m)  (((m) & S_IFMT) == S_IFLNK)
+#endif
+#ifndef DT_LNK
+#define DT_LNK      10
+#endif
+#define K_ELOOP     40
+
 struct dev_ops {
     ssize_t (*read)(struct file *f, void *buf, size_t n);
     ssize_t (*write)(struct file *f, const void *buf, size_t n);
     int (*ioctl)(struct file *f, uint64_t req, uint64_t arg);
+    uint32_t (*poll)(struct file *f);
+};
+
+struct shm;
+
+/* Generic "special file" operations: eventfd, timerfd, epoll, AF_UNIX
+ * sockets, memfd. A struct file with ->fops set is dispatched through these
+ * by vfs_read/vfs_write/file_poll/file_close (WP-203). */
+struct fops {
+    ssize_t (*read)(struct file *f, void *buf, size_t n);
+    ssize_t (*write)(struct file *f, const void *buf, size_t n);
+    uint32_t (*poll)(struct file *f);            /* NULL: always IN|OUT */
+    void (*release)(struct file *f);
+    uint32_t mode;                                /* S_IF* type for fstat */
+    uint64_t (*size)(struct file *f);            /* non-NULL: seekable, this is the size */
+    struct shm *(*get_shm)(struct file *f);      /* non-NULL: MAP_SHARED backing object */
 };
 
 /* ramfs inode: the whole file system lives in memory */
@@ -21,6 +57,9 @@ struct inode {
     uint8_t *data;                     /* regular files */
     uint64_t size, cap;
     const struct dev_ops *dev;         /* character devices */
+    struct shm *shm;                   /* /dev/shm files: contents live in a shared memory object */
+    bool shmdir;                       /* directory whose new regular files get a shm object */
+    void *usk;                         /* S_IFSOCK inode: the listening AF_UNIX socket */
     uint64_t mtime;
     int open_count;
     bool unlinked;
@@ -33,6 +72,8 @@ struct file {
     struct inode *ino;                 /* NULL for pipes and sockets */
     struct pipe *pipe;
     struct socket *sock;
+    const struct fops *fops;           /* special file (eventfd, epoll, unix socket, memfd...) */
+    void *priv;                        /* fops private data */
     bool pipe_write;
     uint64_t off;
     int flags;
@@ -69,6 +110,23 @@ ssize_t pipe_read(struct pipe *p, void *buf, size_t n);
 ssize_t pipe_write(struct pipe *p, const void *buf, size_t n);
 void pipe_close(struct pipe *p, bool write_end);
 size_t pipe_avail(struct pipe *p);
+uint32_t pipe_poll(struct pipe *p, bool write_end);
+
+/* poll.c: readiness core (WP-203). file_poll() reports a file's current
+ * readiness; waiters sleep on poll_chan, which wakeup() of ANY channel also
+ * wakes, so every state change that already wakes a reader also re-checks the
+ * pollers. */
+uint32_t file_poll(struct file *f);
+int poll_block(uint64_t deadline);          /* 0 woke, 1 timed out, <0 -EINTR */
+void timerfd_tick(uint64_t now_ms);
+extern const struct fops eventfd_fops, timerfd_fops, epoll_fops;
+int eventfd_make(unsigned initval, int flags, struct file **out);
+int timerfd_make(int clock, int flags, struct file **out);
+int timerfd_settime(struct file *f, int flags, uint64_t nv_value_ms, uint64_t nv_interval_ms, uint64_t *old_value_ms, uint64_t *old_interval_ms);
+int timerfd_get(struct file *f, uint64_t *value_ms, uint64_t *interval_ms);
+int epoll_make(int flags, struct file **out);
+int epoll_ctl_op(struct file *ep, int op, int fd, struct file *target, uint32_t events, uint64_t data);
+int epoll_wait_op(struct file *ep, void *out, int max, int64_t timeout_ms);
 
 /* dev.c: /dev/tty, /dev/null, /dev/zero, /dev/random, /dev/kmsg */
 void dev_init(void);

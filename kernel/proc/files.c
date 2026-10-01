@@ -22,7 +22,7 @@ struct files *files_fork(struct files *src)
     struct files *f = kzalloc(sizeof *f);
     if (!f)
         return NULL;
-    f->cloexec = src->cloexec;
+    memcpy(f->cloexec, src->cloexec, sizeof f->cloexec);
     f->users = 1;
     for (int i = 0; i < MAX_FDS; i++)
         if (src->fds[i])

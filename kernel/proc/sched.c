@@ -7,6 +7,7 @@
 #include "drivers.h"
 #include "gui.h"
 #include "persist.h"
+#include "fs.h"
 
 struct task *current;
 struct task *task_list;
@@ -16,6 +17,7 @@ static bool need_resched;
 static uint64_t slice_start;
 static uint64_t last_status;
 static char sleep_chan;               /* wait channel for timed sleeps */
+char poll_chan;                       /* wait channel of poll/select/epoll waiters (WP-203) */
 static struct task *reap_pending;     /* a TASK_DEAD thread freed once we're off its kstack */
 
 void sched_init(void)
@@ -103,6 +105,7 @@ void sched_tick(struct regs *r)
     if (current != &idle_task && now - slice_start >= TIME_SLICE_MS)
         need_resched = true;
     signal_itimer_tick(now);
+    timerfd_tick(now);
     gui_tick();
     net_poll();
     if (now - last_status >= 500) {
@@ -135,7 +138,7 @@ void sleep_on(void *chan)
 void wakeup(void *chan)
 {
     for (struct task *t = task_list; t; t = t->next) {
-        if (t->state == TASK_SLEEPING && t->wait_chan == chan) {
+        if (t->state == TASK_SLEEPING && (t->wait_chan == chan || t->wait_chan == &poll_chan)) {
             t->state = TASK_READY;
             need_resched = true;
         }

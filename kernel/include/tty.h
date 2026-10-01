@@ -22,6 +22,8 @@ struct tty {
     int owner_pid;
 };
 
+struct file;
+uint32_t tty_poll(struct file *f);
 struct tty *tty_console(void);
 struct tty *tty_focus(void);                 /* where keyboard input goes, may be NULL */
 struct tty *tty_alloc(struct term *term, void *owner);

@@ -371,6 +371,8 @@ int vfs_write_file(const char *path, const void *data, size_t n)
 
 ssize_t vfs_read(struct file *f, void *buf, size_t n)
 {
+    if (f->fops)
+        return f->fops->read ? f->fops->read(f, buf, n) : -EINVAL;
     if (f->sock)
         return sock_recvfrom(f->sock, buf, n, NULL);
     if (f->pipe)
@@ -391,6 +393,8 @@ ssize_t vfs_read(struct file *f, void *buf, size_t n)
 
 ssize_t vfs_write(struct file *f, const void *buf, size_t n)
 {
+    if (f->fops)
+        return f->fops->write ? f->fops->write(f, buf, n) : -EINVAL;
     if (f->sock)
         return sock_sendto(f->sock, buf, n, NULL);
     if (f->pipe)
@@ -454,6 +458,8 @@ int vfs_readdir(struct file *f, struct dirent *d)
 
 int64_t vfs_seek(struct file *f, int64_t off, int whence)
 {
+    if (f->fops && !f->fops->size)
+        return -ESPIPE;
     if (f->pipe || f->sock || (f->ino && f->ino->dev))
         return -ESPIPE;
     int64_t base;
@@ -462,7 +468,7 @@ int64_t vfs_seek(struct file *f, int64_t off, int whence)
     else if (whence == SEEK_CUR)
         base = (int64_t)f->off;
     else if (whence == SEEK_END)
-        base = (int64_t)f->ino->size;
+        base = f->fops ? (int64_t)f->fops->size(f) : (int64_t)f->ino->size;
     else
         return -EINVAL;
     int64_t pos = base + off;
@@ -556,6 +562,8 @@ void file_close(struct file *f)
 {
     if (--f->refs > 0)
         return;
+    if (f->fops && f->fops->release)
+        f->fops->release(f);
     if (f->pipe)
         pipe_close(f->pipe, f->pipe_write);
     if (f->sock)
