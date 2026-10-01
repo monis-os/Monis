@@ -10,6 +10,8 @@
 #include "arch.h"
 #include "ar9285.h"
 #include <crypto.h>
+#include <gui.h>
+#include <monis/theme.h>
 
 #define NRX     40                  /* 40 descriptors of 96 bytes fit in one page */
 #define NTX     40
@@ -114,10 +116,22 @@ static struct netdev wdev;
 
 static void set_state(int s, const char *msg)
 {
+    int prev = state;
     state = s;
     if (msg) {
         strlcpy(message, msg, sizeof message);
         kprintf("wifi: %s\n", msg);
+    }
+    /* docs/design/rail.md #5: "Wi-Fi connect/disconnect events if easy" --
+     * a toast tinted with the Wi-Fi/network glyph's own colour (there is no
+     * dedicated "network" app accent, so this borrows the info tone rather
+     * than an app-specific one). */
+    if (s == S_UP && prev != S_UP) {
+        char body[64];
+        ksnprintf(body, sizeof body, "Connected to %s", want_ssid);
+        gui_notify("Wi-Fi", body, THEME_INFO);
+    } else if (s == S_IDLE && prev == S_UP) {
+        gui_notify("Wi-Fi", "Disconnected", THEME_INFO);
     }
 }
 

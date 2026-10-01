@@ -91,9 +91,15 @@ class Pen:
 def draw_icon(name, size):
     p = Pen(size)
     if name == "logo":                                   # orbit: the Monis mark
-        p.circle(12, 12, 6.5, fill=None, outline=WHITE, width=2.0)
-        p.d.ellipse(p.box(3.5, 8.5, 20.5, 15.5), outline=WHITE, width=p.w(2.0))
-        p.circle(19.2, 8.6, 1.9)
+        # docs/design/rail.md #1: "a crisp geometric mark -- a 2px amber
+        # circle with a small solid amber dot orbiting at about 45deg".
+        # A single circle (not two overlapping rings, which read as a
+        # planet-and-ring/Saturn glyph) plus one orbiting dot.
+        orbit_r = 7.5
+        p.circle(12, 12, orbit_r, fill=None, outline=WHITE, width=2.0)
+        ang = math.radians(45)
+        dx, dy = 12 + orbit_r * math.cos(ang), 12 - orbit_r * math.sin(ang)
+        p.circle(dx, dy, 2.0)
     elif name == "terminal":
         p.rrect(2.5, 4, 21.5, 20, 3, width=2.0)
         p.line([(6.2, 9.2), (10, 12), (6.2, 14.8)])

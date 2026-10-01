@@ -157,7 +157,7 @@ static int apply_only(void)
 static void draw_sidebar(struct ui *ui)
 {
     struct surface *s = &ui->win->s;
-    gfx_fill(s, 0, 0, 170, s->h, UI_PANEL);
+    ui_sidebar(s, (struct rect){ 0, 0, 200, s->h });
     int y = 16;
     for (int i = 0; i < PAGE_COUNT; i++) {
         struct rect r = { 10, y, 150, 36 };
@@ -525,7 +525,7 @@ static void draw(struct ui *ui)
     struct surface *s = &ui->win->s;
     gfx_fill(s, 0, 0, s->w, s->h, UI_BG);
     draw_sidebar(ui);
-    struct rect area = { 170 + 16, 16, s->w - 170 - 32, s->h - 32 };
+    struct rect area = { 200 + 16, 16, s->w - 200 - 32, s->h - 32 };
     switch (cur_page) {
     case PAGE_APPEARANCE: draw_appearance(ui, area); break;
     case PAGE_KEYBOARD:   draw_keyboard(ui, area); break;

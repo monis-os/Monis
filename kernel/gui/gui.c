@@ -80,7 +80,9 @@ enum { WIN_TERM, WIN_APP };
 #define EVQ 64
 enum { ANIM_NONE, ANIM_OPEN, ANIM_CLOSE, ANIM_MIN, ANIM_RESTORE };
 enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_RAIL_MARK, T_RAIL_APP, T_RAIL_WS, T_RAIL_STATUS, T_RAIL,
-       T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET };
+       T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET, T_STATUS_SLIDER, T_STATUS_NETSET };
+/* T_STATUS_POWER index: 0 Lock, 1 Restart, 2 Shut down.
+ * T_STATUS_SLIDER index: 0 Sound, 1 Display. */
 enum { P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_MIN, P_EDGE };
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 #define EDGE_L 1
@@ -129,10 +131,10 @@ static const struct app_def apps[APP_COUNT] = {
     [APP_TERMINAL] = { "Terminal",       "/bin/sh",         NULL, NULL, ICON_TERMINAL, false, true,  ACCENT_TERMINAL },
     [APP_BROWSER]  = { "Web Browser",    "/bin/browser",    NULL, NULL, ICON_BROWSER,  true,  true,  ACCENT_BROWSER },
     [APP_FILES]    = { "Files",          "/bin/files",      NULL, NULL, ICON_FILES,    true,  true,  ACCENT_FILES },
-    [APP_NOTES]    = { "Notes",          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true,  false, ACCENT_NOTES_PINK },
-    [APP_CALC]     = { "Calculator",     "/bin/calculator", NULL, NULL, ICON_CALC,     true,  false, ACCENT_CALC },
-    [APP_MONITOR]  = { "System Monitor", "/bin/monitor",    NULL, NULL, ICON_MONITOR,  true,  false, ACCENT_MONITOR },
-    [APP_SETTINGS] = { "Settings",       "/bin/settings",   NULL, NULL, ICON_SETTINGS, true,  false, ACCENT_SETTINGS },
+    [APP_NOTES]    = { "Notes",          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true,  true,  ACCENT_NOTES_PINK },
+    [APP_CALC]     = { "Calculator",     "/bin/calculator", NULL, NULL, ICON_CALC,     true,  true,  ACCENT_CALC },
+    [APP_MONITOR]  = { "System Monitor", "/bin/monitor",    NULL, NULL, ICON_MONITOR,  true,  true,  ACCENT_MONITOR },
+    [APP_SETTINGS] = { "Settings",       "/bin/settings",   NULL, NULL, ICON_SETTINGS, true,  true,  ACCENT_SETTINGS },
     [APP_SNAKE]    = { "Snake",          "/bin/snake",      NULL, NULL, ICON_SNAKE,    false, false, ACCENT_SNAKE },
     [APP_INFO]     = { "System Info",    "/bin/sh",         "-c", "fetch; sh", ICON_INFO, false, false, ACCENT_INFO },
 };
@@ -157,6 +159,7 @@ static uint8_t mbuttons;
 static int cursor_shape = CURSOR_ARROW;
 static struct target hot;
 static int drag_mode, drag_win, drag_dx, drag_dy, drag_edges, drag_mx, drag_my;
+static int slider_drag = -1;   /* Status sheet: -1 none, else T_STATUS_SLIDER index being dragged */
 static struct rect drag_start, drag_rect;
 static int snap_preview;   /* 0 none, 1 left, 2 right, 3 top (maximize), during DRAG_MOVE */
 #define SNAP_MARGIN 6
@@ -181,9 +184,36 @@ static int nresults;
 static int current_ws;                        /* 0..NWORKSPACES-1: the workspace being drawn/hit-tested */
 static int ws_slide_dir;                       /* -1/0/1: horizontal slide direction while switching */
 static uint64_t ws_anim_t0;
+static bool ws_sliding;                        /* docs/design/rail.md #4: 220ms horizontal slide in flight */
+static struct surface ws_snap[2];               /* 0 = outgoing workspace, 1 = incoming workspace */
+static void render_desktop_ws(struct surface *s, int ws);
+static void ensure_ws_snap(void);
 static int rail_hover_app = -1;                /* rail app index under the pointer, for the label chip */
 static uint64_t rail_hover_t0;
-static bool status_open;                       /* minimal Status sheet placeholder (R2 does the real one) */
+static bool status_open;                       /* Status sheet (docs/design/rail.md #5) open */
+static uint64_t status_t0;                     /* slide-in start */
+static bool status_closing;
+static uint64_t status_close_t0;
+/* Status sheet slider values, 0..1000 (kernel code has no SSE/FPU access,
+ * so these are fixed-point rather than float). */
+static int sound_level = 600;                  /* Sound slider: visual only, no audio driver yet */
+static int brightness_level = 800;             /* Display brightness slider: visual only */
+
+/* ---- toasts (docs/design/rail.md #5) ---- */
+#define MAX_TOASTS   4
+#define TOAST_W      320
+#define TOAST_H      72
+#define TOAST_GAP    10
+#define TOAST_AUTO_MS 5000
+#define TOAST_ANIM_MS 220
+struct toast {
+    bool used, closing;
+    char title[48], body[80];
+    uint32_t accent;
+    uint64_t t0;          /* slide-in start */
+    uint64_t close_t0;    /* slide-out start (valid when closing) */
+};
+static struct toast toasts[MAX_TOASTS];
 
 static int clampi(int v, int lo, int hi)
 {
@@ -418,10 +448,17 @@ static void render_cell(struct gwin *w, int col, int row, bool cursor)
 {
     uint16_t c = term_view_cell(&w->term, col, row);
     uint8_t ch = (uint8_t)c;
-    uint32_t fg = term_palette[(c >> 8) & 15], bg = term_palette[(c >> 12) & 15];
+    int fgi = (c >> 8) & 15, bgi = (c >> 12) & 15;
+    /* docs/design/rail.md #7: Terminal bg #121316, text #C9CBD0, amber
+     * cursor. Only the default fg/bg indices (7 and 0) are remapped so
+     * explicit ANSI colours (used by e.g. `ls --color`) are unaffected, and
+     * the shared VGA-style term_palette (also used by the boot console and
+     * kernel panic screen, out of scope here) stays untouched. */
+    uint32_t fg = fgi == 7 ? TEXT : term_palette[fgi];
+    uint32_t bg = bgi == 0 ? TERM_BG : term_palette[bgi];
     if (cursor) {
         fg = TERM_BG;
-        bg = 0xD8DCE4;
+        bg = ACCENT;
     }
     int px = PAD_X + col * 8, py = PAD_Y + row * 16;
     gfx_fill(&w->content, px, py, 8, 16, bg);
@@ -512,6 +549,14 @@ static int anim_progress(const struct gwin *w)
 {
     uint64_t t = timer_ticks() - w->anim_t0;
     int p = t >= ANIM_MS ? 256 : (int)(t * 256 / ANIM_MS);
+    return 256 - (256 - p) * (256 - p) / 256;
+}
+
+/* 0..256, eased out: docs/design/rail.md #4's 220ms workspace slide. */
+static int ws_anim_progress(void)
+{
+    uint64_t t = timer_ticks() - ws_anim_t0;
+    int p = t >= WS_ANIM_MS ? 256 : (int)(t * 256 / WS_ANIM_MS);
     return 256 - (256 - p) * (256 - p) / 256;
 }
 
@@ -976,6 +1021,23 @@ static void set_cmdbar(bool open)
     add_damage(rail_rect());
 }
 
+/* The Status sheet's own slide open/close (docs/design/rail.md #5),
+ * mirroring set_cmdbar's fade/slide-out-instead-of-vanishing pattern. */
+static void set_status(bool open)
+{
+    if (status_open == open)
+        return;
+    status_open = open;
+    if (open) {
+        status_closing = false;
+        status_t0 = timer_ticks();
+    } else {
+        status_closing = true;
+        status_close_t0 = timer_ticks();
+    }
+    add_damage((struct rect){ 0, 0, W, H });
+}
+
 void gui_toggle_menu(void)
 {
     if (active && !locked)
@@ -986,8 +1048,12 @@ void gui_switch_workspace(int dir)
 {
     if (!active || locked || !dir)
         return;
+    ensure_ws_snap();
+    render_desktop_ws(&ws_snap[0], current_ws);
     current_ws = (current_ws + dir + NWORKSPACES) % NWORKSPACES;
+    render_desktop_ws(&ws_snap[1], current_ws);
     ws_slide_dir = dir;
+    ws_sliding = true;
     ws_anim_t0 = timer_ticks();
     add_damage((struct rect){ 0, 0, W, H });
 }
@@ -1388,6 +1454,45 @@ static void draw_animated(struct surface *s, int wi, bool fcs)
     gfx_blend_surface(s, w->x, w->y + dy, &w->layer, alpha, w->maximized ? 0 : RADIUS);
 }
 
+/* Renders workspace `ws`'s full desktop content (wallpaper + icons +
+ * windows) into an off-screen snapshot so gui_switch_workspace can capture
+ * the outgoing and incoming workspaces once and compose() can slide the two
+ * snapshots past each other (docs/design/rail.md #4: 220ms horizontal
+ * slide). The rail, cursor, command bar and status sheet are drawn on top
+ * separately and never slide. */
+static void render_desktop_ws(struct surface *s, int ws)
+{
+    s->clip = (struct rect){ 0, 0, W, H };
+    for (int y = 0; y < H; y++)
+        memcpy(&s->px[(size_t)y * s->stride], &wallpaper[(size_t)y * W], (size_t)W * 4);
+    draw_icons(s);
+    int f = focused();
+    for (int i = 0; i < nz; i++) {
+        int wi = zorder[i];
+        struct gwin *w = &wins[wi];
+        if (!w->used || w->hidden || (w->minimized && w->anim != ANIM_MIN) || w->workspace != ws)
+            continue;
+        if (w->anim)
+            draw_animated(s, wi, wi == f);
+        else
+            draw_window_at(s, wi, w->x, w->y, wi == f,
+                           wi == f ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR);
+    }
+}
+
+static void ensure_ws_snap(void)
+{
+    if (ws_snap[0].px)
+        return;
+    for (int i = 0; i < 2; i++) {
+        ws_snap[i].px = kmalloc((size_t)W * H * 4);
+        ws_snap[i].w = W;
+        ws_snap[i].h = H;
+        ws_snap[i].stride = W;
+        ws_snap[i].clip = (struct rect){ 0, 0, W, H };
+    }
+}
+
 /* A small rounded label chip to the RIGHT of the rail, on hover
  * (docs/design/rail.md #2: "a label chip to the right of the rail after
  * 400ms"). */
@@ -1475,30 +1580,173 @@ static void draw_rail(struct surface *s)
     text_draw_center(s, (struct rect){ 0, sr.y + sr.h - 16, rw, font_jbm11.line_h }, &font_jbm11, day, TEXT_DIM);
 }
 
+/* The Status sheet (docs/design/rail.md #5): "slides out from the rail
+ * (anchored to the status block), 320px wide ... Network, Sound, Display,
+ * Power." Fixed-offset layout, shared by drawing and hit-testing. */
+#define STATUS_W    320
+#define STATUS_PAD  16
 static struct rect status_sheet_rect(void)
 {
-    return (struct rect){ rail_w() + 8, H - RAIL_STATUS_H - 140 - 8, 260, 140 };
+    int h = 356;
+    int y = H - RAIL_STATUS_H - h - 8;
+    if (y < 8)
+        y = 8;
+    return (struct rect){ rail_w() + 8, y, STATUS_W, h };
 }
-static struct rect status_power_rect(void)
+static struct rect status_row(int y, int h)
 {
     struct rect r = status_sheet_rect();
-    return (struct rect){ r.x + 16, r.y + r.h - 44, r.w - 32, 32 };
+    return (struct rect){ r.x + STATUS_PAD, r.y + y, r.w - 2 * STATUS_PAD, h };
+}
+static struct rect status_net_row(void)      { return status_row(38, 22); }
+static struct rect status_net_settings(void) { return status_row(64, 18); }
+static struct rect status_sound_slider(void) { return status_row(126, 18); }
+static struct rect status_disp_slider(void)  { return status_row(190, 18); }
+static struct rect status_power_row(int i)   { return status_row(254 + i * 34, 28); }
+
+static void slider_set_from_mouse(int index, int x)
+{
+    struct rect r = index == 0 ? status_sound_slider() : status_disp_slider();
+    int knob = 14, x0 = r.x + knob / 2, w = r.w - knob;
+    int v = w > 0 ? (x - x0) * 1000 / w : 0;
+    v = clampi(v, 0, 1000);
+    if (index == 0)
+        sound_level = v;
+    else
+        brightness_level = v;
 }
 
-/* A minimal placeholder for the Status sheet (the real one is R2). */
+/* `value` is 0..1000 (kernel code has no SSE/FPU access, so no float). */
+static void draw_slider(struct surface *s, struct rect r, int value, bool enabled, int hoveridx, int myidx)
+{
+    int cy = r.y + r.h / 2, knob = 14;
+    int x0 = r.x + knob / 2, w = r.w - knob;
+    int fillw = w * clampi(value, 0, 1000) / 1000;
+    uint32_t track = enabled ? EDGE_PANEL : rgb_mix(EDGE_PANEL, RAIL_BG, 40);
+    uint32_t fill = enabled ? ACCENT : TEXT_FAINT;
+    gfx_fill(s, x0, cy - 2, w, 4, track);
+    if (fillw > 0)
+        gfx_fill(s, x0, cy - 2, fillw, 4, fill);
+    bool hv = enabled && hoveridx == myidx;
+    gfx_circle_aa(s, x0 + fillw, cy, hv ? 8 : knob / 2, enabled ? (hv ? ACCENT_HOVER : 0xFFFFFF) : TEXT_FAINT, 255);
+}
+
+/* Status sheet (docs/design/rail.md #5): Network (current SSID/state +
+ * "Settings..."), Sound (visual-only slider: no audio driver exists yet),
+ * Display (brightness slider, visual), Power (Lock/Restart/Shut down). */
 static void draw_status_sheet(struct surface *s)
 {
     struct rect r = status_sheet_rect();
-    gfx_shadow(s, r.x, r.y + 4, r.w, r.h, PANEL_RADIUS, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
-    gfx_rrect(s, r.x, r.y, r.w, r.h, PANEL_RADIUS, RAIL_BG, 255);
-    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, PANEL_RADIUS, EDGE_PANEL, 255);
-    text_draw(s, r.x + 16, r.y + 14, &font_caps, "STATUS", TEXT_DIM);
-    text_draw(s, r.x + 16, r.y + 44, &font_ui, "Network, sound and power land in R2.", TEXT);
-    struct rect pr = status_power_rect();
-    bool hv = hot.kind == T_STATUS_POWER;
-    gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, CTRL_RADIUS, RAISED_BG, hv ? 255 : 200);
-    gfx_image_tint(s, pr.x + 10, pr.y + 8, &icons[ICON_POWER][ICON_16], TEXT, 255);
-    text_draw(s, pr.x + 34, pr.y + 8, &font_ui, "Shut down", TEXT);
+    uint64_t t = timer_ticks() - status_t0;
+    int p = t >= CMDBAR_ANIM_MS ? 256 : (int)(t * 256 / CMDBAR_ANIM_MS);
+    int e = 256 - (256 - p) * (256 - p) / 256;
+    if (status_closing) {
+        uint64_t ct = timer_ticks() - status_close_t0;
+        int cp = ct >= CMDBAR_ANIM_MS ? 256 : (int)(ct * 256 / CMDBAR_ANIM_MS);
+        e = 256 - (256 - (256 - cp) * (256 - cp) / 256);
+    }
+    int slide = (STATUS_W + 16) * (256 - e) / 256;
+    int ox = r.x - slide;
+
+    gfx_shadow(s, ox, r.y + 4, r.w, r.h, PANEL_RADIUS, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
+    gfx_rrect(s, ox, r.y, r.w, r.h, PANEL_RADIUS, RAIL_BG, 255);
+    gfx_rrect_outline(s, ox, r.y, r.w, r.h, PANEL_RADIUS, EDGE_PANEL, 255);
+    int dx = ox - r.x;   /* everything below is drawn relative to r, then shifted by dx while sliding */
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 16, &font_caps, "NETWORK", TEXT_DIM);
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof wst);
+    wifi_ctl(WIFI_STATUS, &wst, 1);
+    struct rect nr = status_net_row();
+    nr.x += dx;
+    int wifi_icon = wst.state == WIFI_S_CONNECTED ? ICON_WIFI3 : ICON_WIFI0;
+    gfx_image_tint(s, nr.x, nr.y, &icons[wifi_icon][ICON_16], TEXT_DIM, 255);
+    const char *net_label = wst.state == WIFI_S_CONNECTED ? wst.ssid :
+                             wst.state == WIFI_S_NONE ? "No Wi-Fi card" : "Not connected";
+    text_draw(s, nr.x + 26, nr.y + 2, &font_ui, net_label, TEXT);
+    struct rect ns = status_net_settings();
+    ns.x += dx;
+    bool ns_hv = hot.kind == T_STATUS_NETSET;
+    text_draw(s, ns.x, ns.y, &font_ui, "Settings...", ns_hv ? TEXT_HI : ACCENT);
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 108, &font_caps, "SOUND", TEXT_DIM);
+    struct rect sr = status_sound_slider();
+    sr.x += dx;
+    draw_slider(s, sr, sound_level, false, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
+    text_draw(s, sr.x, sr.y + 22, &font_ui, "No audio device", TEXT_FAINT);
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 172, &font_caps, "DISPLAY", TEXT_DIM);
+    struct rect dr = status_disp_slider();
+    dr.x += dx;
+    draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 236, &font_caps, "POWER", TEXT_DIM);
+    static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
+    static const char *const power_labels[3] = { "Lock", "Restart", "Shut down" };
+    for (int i = 0; i < 3; i++) {
+        struct rect pr = status_power_row(i);
+        pr.x += dx;
+        bool hv = hot.kind == T_STATUS_POWER && hot.index == i;
+        gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, CTRL_RADIUS, RAISED_BG, hv ? 255 : 200);
+        gfx_image_tint(s, pr.x + 10, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], TEXT, 255);
+        text_draw(s, pr.x + 34, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, power_labels[i], TEXT);
+    }
+}
+
+static void push_toast(const char *title, const char *body, uint32_t accent)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_TOASTS; i++)
+        if (!toasts[i].used) { slot = i; break; }
+    if (slot < 0)
+        slot = 0;   /* all full: replace the oldest rather than drop it silently */
+    struct toast *t = &toasts[slot];
+    t->used = true;
+    t->closing = false;
+    strlcpy(t->title, title ? title : "", sizeof t->title);
+    strlcpy(t->body, body ? body : "", sizeof t->body);
+    t->accent = accent;
+    t->t0 = timer_ticks();
+    add_damage((struct rect){ 0, 0, W, H });
+}
+
+static struct rect toast_rect(int stack_k, int e)
+{
+    int rw = rail_w();
+    int y = H - RAIL_STATUS_H - 8 - stack_k * (TOAST_H + TOAST_GAP) - TOAST_H;
+    int slide = (TOAST_W + 16) * (256 - e) / 256;
+    return (struct rect){ rw + 8 - slide, y, TOAST_W, TOAST_H };
+}
+
+static void draw_toasts(struct surface *s)
+{
+    int k = 0;
+    for (int i = 0; i < MAX_TOASTS; i++) {
+        struct toast *t = &toasts[i];
+        if (!t->used)
+            continue;
+        uint64_t age = timer_ticks() - t->t0;
+        int e;
+        if (t->closing) {
+            uint64_t ct = timer_ticks() - t->close_t0;
+            int cp = ct >= TOAST_ANIM_MS ? 256 : (int)(ct * 256 / TOAST_ANIM_MS);
+            e = 256 - cp;
+        } else {
+            int p = age >= TOAST_ANIM_MS ? 256 : (int)(age * 256 / TOAST_ANIM_MS);
+            e = 256 - (256 - p) * (256 - p) / 256;
+        }
+        struct rect r = toast_rect(k++, e);
+        gfx_shadow(s, r.x, r.y + 4, r.w, r.h, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_SIZE_POPOVER,
+                   THEME_SHADOW_ALPHA_POPOVER);
+        gfx_rrect(s, r.x, r.y, r.w, r.h, PANEL_RADIUS, PANEL_BG, THEME_SURFACE_OVERLAY_A);
+        struct rect saved = s->clip;
+        s->clip = rect_intersect(saved, (struct rect){ r.x, r.y, WIN_ACCENT_EDGE, r.h });
+        gfx_rrect_ex(s, r.x, r.y, WIN_ACCENT_EDGE + PANEL_RADIUS, r.h, PANEL_RADIUS, t->accent, t->accent, 255,
+                     CORNER_TL | CORNER_BL);
+        s->clip = saved;
+        text_draw(s, r.x + 16, r.y + 14, &font_ui, t->title, TEXT_HI);
+        text_draw(s, r.x + 16, r.y + 14 + font_ui.line_h + 2, &font_ui, t->body, TEXT_DIM);
+    }
 }
 
 /* The command bar (docs/design/rail.md #3): replaces any start menu. */
@@ -1569,22 +1817,33 @@ static void compose(struct rect r)
         fb_blit((struct rect){ 0, 0, W, H });
         return;
     }
-    for (int y = r.y; y < r.y + r.h; y++)
-        memcpy(&back->px[(size_t)y * back->stride + r.x], &wallpaper[(size_t)y * W + r.x], (size_t)r.w * 4);
-    draw_icons(back);
-    int f = focused();
-    for (int i = 0; i < nz; i++) {
-        int wi = zorder[i];
-        struct gwin *w = &wins[wi];
-        if (!w->used || w->hidden || (w->minimized && w->anim != ANIM_MIN) || w->workspace != current_ws)
-            continue;
-        if (rect_empty(rect_intersect(anim_area(w), r)))
-            continue;
-        if (w->anim)
-            draw_animated(back, wi, wi == f);
-        else
-            draw_window_at(back, wi, w->x, w->y, wi == f,
-                           wi == f ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR);
+    if (ws_sliding && timer_ticks() - ws_anim_t0 >= WS_ANIM_MS)
+        ws_sliding = false;
+    if (ws_sliding) {
+        int e = ws_anim_progress();
+        int off = W * e / 256;
+        int from_x = ws_slide_dir > 0 ? -off : off;
+        int to_x   = ws_slide_dir > 0 ? W - off : off - W;
+        gfx_copy(back, from_x, 0, &ws_snap[0]);
+        gfx_copy(back, to_x, 0, &ws_snap[1]);
+    } else {
+        for (int y = r.y; y < r.y + r.h; y++)
+            memcpy(&back->px[(size_t)y * back->stride + r.x], &wallpaper[(size_t)y * W + r.x], (size_t)r.w * 4);
+        draw_icons(back);
+        int f = focused();
+        for (int i = 0; i < nz; i++) {
+            int wi = zorder[i];
+            struct gwin *w = &wins[wi];
+            if (!w->used || w->hidden || (w->minimized && w->anim != ANIM_MIN) || w->workspace != current_ws)
+                continue;
+            if (rect_empty(rect_intersect(anim_area(w), r)))
+                continue;
+            if (w->anim)
+                draw_animated(back, wi, wi == f);
+            else
+                draw_window_at(back, wi, w->x, w->y, wi == f,
+                               wi == f ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR);
+        }
     }
     if (drag_mode == DRAG_RESIZE) {
         gfx_rrect(back, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h, RADIUS, ACCENT, 36);
@@ -1596,10 +1855,11 @@ static void compose(struct rect r)
         gfx_rrect_outline(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 200);
     }
     draw_rail(back);
-    if (status_open)
+    if (status_open || status_closing)
         draw_status_sheet(back);
     if (cmdbar_open || cmdbar_closing)
         draw_cmdbar(back);
+    draw_toasts(back);
     struct rect cr = cursor_rect();
     gfx_image(back, cr.x, cr.y, &cursors[cursor_shape], 255);
     back->clip = (struct rect){ 0, 0, W, H };
@@ -1619,10 +1879,17 @@ static struct target hit_test(int x, int y)
             if (rect_contains(cmdbar_row_rect(k), x, y))
                 return (struct target){ T_CMDBAR_ROW, k, 0, 0, cmdbar_row_rect(k) };
     }
-    if (status_open && rect_contains(status_power_rect(), x, y))
-        return (struct target){ T_STATUS_POWER, 0, 0, 0, status_power_rect() };
-    if (status_open && rect_contains(status_sheet_rect(), x, y))
-        return (struct target){ T_STATUS_SHEET, -1, 0, 0, status_sheet_rect() };
+    if (status_open) {
+        for (int i = 0; i < 3; i++)
+            if (rect_contains(status_power_row(i), x, y))
+                return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };
+        if (rect_contains(rect_inset(status_disp_slider(), -6), x, y))
+            return (struct target){ T_STATUS_SLIDER, 1, 0, 0, status_disp_slider() };
+        if (rect_contains(status_net_settings(), x, y))
+            return (struct target){ T_STATUS_NETSET, 0, 0, 0, status_net_settings() };
+        if (rect_contains(status_sheet_rect(), x, y))
+            return (struct target){ T_STATUS_SHEET, -1, 0, 0, status_sheet_rect() };
+    }
     if (rect_contains(rail_mark_rect(), x, y))
         return (struct target){ T_RAIL_MARK, 0, 0, 0, rail_mark_rect() };
     {
@@ -1681,6 +1948,7 @@ static bool hover_visual(struct target t)
 {
     return t.kind == T_ICON || t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS ||
            t.kind == T_RAIL_STATUS || t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER ||
+           t.kind == T_STATUS_NETSET ||
            (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
 }
 
@@ -1746,9 +2014,9 @@ static void click(void)
         set_cmdbar(false);
         return;
     }
-    if (status_open && t.kind != T_RAIL_STATUS && t.kind != T_STATUS_SHEET && t.kind != T_STATUS_POWER) {
-        status_open = false;
-        add_damage(status_sheet_rect());
+    if (status_open && t.kind != T_RAIL_STATUS && t.kind != T_STATUS_SHEET && t.kind != T_STATUS_POWER &&
+        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_NETSET) {
+        set_status(false);
     }
     if (t.kind != T_ICON && selected_icon >= 0) {
         add_damage(icon_rect(selected_icon));
@@ -1759,8 +2027,7 @@ static void click(void)
         set_cmdbar(!cmdbar_open);
         break;
     case T_RAIL_STATUS:
-        status_open = !status_open;
-        add_damage(rail_status_rect());
+        set_status(!status_open);
         break;
     case T_RAIL_WS:
         if (t.index != current_ws)
@@ -1793,7 +2060,22 @@ static void click(void)
         launch_selected();
         break;
     case T_STATUS_POWER:
-        power_action(1);   /* shut down: the R2 Status sheet adds Restart/Lock */
+        if (t.index == 0) {                      /* Lock: back to the lock screen */
+            set_status(false);
+            locked = true;
+            add_damage((struct rect){ 0, 0, W, H });
+        } else {
+            power_action(t.index == 1 ? 0 : 1);  /* 1 Restart, 2 Shut down */
+        }
+        break;
+    case T_STATUS_SLIDER:
+        slider_drag = t.index;
+        slider_set_from_mouse(t.index, mx);
+        add_damage(status_sheet_rect());
+        break;
+    case T_STATUS_NETSET:
+        set_status(false);
+        gui_launch(APP_SETTINGS);
         break;
     case T_ICON:
         if (dbl) {
@@ -1856,6 +2138,10 @@ static void click(void)
 
 static void release(void)
 {
+    if (slider_drag >= 0) {
+        slider_drag = -1;
+        add_damage(status_sheet_rect());
+    }
     if (capture >= 0) {
         struct gwin *w = &wins[capture];
         if (w->used && w->kind == WIN_APP)
@@ -1929,6 +2215,9 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
             if (side)
                 add_damage(snap_target(side));
         }
+    } else if (slider_drag >= 0 && down) {
+        slider_set_from_mouse(slider_drag, mx);
+        add_damage(status_sheet_rect());
     } else if (drag_mode == DRAG_RESIZE && down) {
         struct rect r = drag_start;
         int ddx = mx - drag_mx, ddy = my - drag_my;
@@ -1989,6 +2278,10 @@ void gui_tick(void)
             animating = true;
             add_damage(anim_area(&wins[i]));
         }
+    if (ws_sliding) {
+        animating = true;
+        add_damage((struct rect){ 0, 0, W, H });
+    }
     if (cmdbar_open && now - cmdbar_t0 < CMDBAR_ANIM_MS + FRAME_MS) {
         animating = true;
         add_damage(cmdbar_outer());
@@ -1999,6 +2292,30 @@ void gui_tick(void)
         else
             animating = true;
         add_damage(cmdbar_outer());
+    }
+    if (status_open && now - status_t0 < CMDBAR_ANIM_MS + FRAME_MS) {
+        animating = true;
+        add_damage((struct rect){ 0, 0, W, H });
+    }
+    if (status_closing) {
+        if (now - status_close_t0 >= CMDBAR_ANIM_MS)
+            status_closing = false;
+        else
+            animating = true;
+        add_damage((struct rect){ 0, 0, W, H });
+    }
+    for (int i = 0; i < MAX_TOASTS; i++) {
+        struct toast *t = &toasts[i];
+        if (!t->used)
+            continue;
+        animating = true;
+        add_damage((struct rect){ 0, 0, W, H });
+        if (!t->closing && now - t->t0 >= TOAST_AUTO_MS) {
+            t->closing = true;
+            t->close_t0 = now;
+        } else if (t->closing && now - t->close_t0 >= TOAST_ANIM_MS) {
+            t->used = false;
+        }
     }
     if (rail_hover_app >= 0 && now - rail_hover_t0 < HOVER_LABEL_MS + FRAME_MS) {
         animating = true;
@@ -2196,6 +2513,23 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         add_damage((struct rect){ 0, 0, W, H });
         return 0;
     }
+    if (op == WINCTL_NOTIFY) {
+        const struct win_notify *n = (const struct win_notify *)arg;
+        /* docs/design/rail.md #5: "the app accent comes from the calling
+         * app's accent". A GUI program's own WIN_APP window (if it has one)
+         * tells us which app it is; a plain CLI tool running in a terminal
+         * (e.g. user/bin/notify.c) has none, so fall back to the Terminal
+         * accent since that's the app the notification visually comes from. */
+        uint32_t accent = ACCENT_TERMINAL;
+        for (int i = 0; i < MAXWIN; i++)
+            if (wins[i].used && wins[i].kind == WIN_APP && wins[i].owner_pid == current->pid) {
+                int a = wins[i].app;
+                accent = apps[a >= 0 && a < APP_COUNT ? a : APP_TERMINAL].accent;
+                break;
+            }
+        push_toast(n->title, n->body, accent);
+        return 0;
+    }
     struct gwin *w = app_win(id);
     if (!w)
         return -EBADF;
@@ -2219,6 +2553,13 @@ void gui_process_exit(int pid)
     for (int i = 0; i < MAXWIN; i++)
         if (wins[i].used && wins[i].kind == WIN_APP && wins[i].owner_pid == pid)
             app_close(i);
+}
+
+void gui_notify(const char *title, const char *body, uint32_t accent)
+{
+    if (!active)
+        return;
+    push_toast(title, body, accent);
 }
 
 void gui_app_key(int key, uint32_t mods)

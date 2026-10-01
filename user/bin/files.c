@@ -257,7 +257,7 @@ static void new_folder(void)
 /* --- drawing ----------------------------------------------------------- */
 
 #define TOOLBAR_H 44
-#define SIDEBAR_W 150
+#define SIDEBAR_W 200   /* docs/design/rail.md #7: sidebars are 200px, surface.rail */
 #define HEADER_H  26
 #define ROW_H     28
 #define STATUS_H  26
@@ -326,7 +326,7 @@ static void draw(struct ui *ui)
 
     /* sidebar */
     struct rect sb = { 0, TOOLBAR_H, SIDEBAR_W, h - TOOLBAR_H };
-    gfx_fill(s, sb.x, sb.y, sb.w, sb.h, UI_PANEL);
+    ui_sidebar(s, sb);
     int py = sb.y + 8;
     for (int i = 0; i < NPLACES; i++) {
         struct rect pr = { sb.x + 4, py, sb.w - 8, ROW_H };

@@ -31,11 +31,14 @@ FONTDIRS = [
 # 20 section / 28 display / 72 lock clock. The Inter zip we have only ships
 # Regular/Medium/SemiBold/Bold static faces (no Light) -- font_clock falls
 # back to Regular per the spec's own fallback instruction.
-# font_mono stays DejaVu Sans Mono: the terminal's cell grid (gui.c
-# render_cell: 8x16px cells) is calibrated to it and swapping metrics is out
-# of scope for R1 (see docs/design/rail.md #2 "otherwise leave it and note").
-# JetBrains Mono (OFL, see third_party/fonts/jetbrains-mono/README.md) covers
-# the rail's time/day readout and other numeric UI at 11/13/15.
+# font_mono is now JetBrains Mono per docs/design/rail.md #7 ("Terminal:
+# ... JetBrains Mono"): its glyph advance at 13px (7.8px) rounds to the same
+# 8px the terminal's cell grid (gui.c render_cell: 8x16px cells) already
+# uses for DejaVu Sans Mono (7.83px), and its ascent/descent (14/4) are
+# close enough to DejaVu's (13/4) that the 16px row height still fits --
+# the R1 note that a font swap needed the cell metrics checked first (see
+# scripts/gen_fonts.py's history) turned out fine, measured with PIL's
+# ImageFont.getlength()/getmetrics() against both ttf files.
 UI_FONTS = [
     ("font_ui", "Inter-Regular.ttf", 13),
     ("font_ui_bold", "Inter-SemiBold.ttf", 13),
@@ -44,7 +47,7 @@ UI_FONTS = [
     ("font_section", "Inter-SemiBold.ttf", 20),
     ("font_large", "Inter-SemiBold.ttf", 28),
     ("font_clock", "Inter-Regular.ttf", 72),
-    ("font_mono", "DejaVuSansMono.ttf", 13),
+    ("font_mono", "JetBrainsMono-Regular.ttf", 13),
     ("font_jbm11", "JetBrainsMono-Regular.ttf", 11),
     ("font_jbm13", "JetBrainsMono-Regular.ttf", 13),
     ("font_jbm15", "JetBrainsMono-Regular.ttf", 15),
