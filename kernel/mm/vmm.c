@@ -206,7 +206,9 @@ uint64_t vmm_clone_space(uint64_t src)
                     }
 
                     uint64_t flags = e & (PTE_U | PTE_NX);
-                    if (e & PTE_W) {
+                    if (e & PTE_SHM) {
+                        flags |= PTE_SHM | (e & PTE_W);       /* shared memory object: no COW */
+                    } else if (e & PTE_W) {
                         s1[i1] = (e & ~PTE_W) | PTE_COW;       /* parent becomes COW too */
                         flags |= PTE_COW;
                     } else if (e & PTE_COW) {

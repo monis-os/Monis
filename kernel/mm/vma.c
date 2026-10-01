@@ -64,9 +64,12 @@ int vma_split(struct task *t, uint64_t addr)
     n->prot = v->prot;
     n->flags = v->flags;
     n->ino = v->ino;
-    n->off = v->ino ? v->off + (addr - v->start) : 0;
+    n->shm = v->shm;
+    n->off = (v->ino || v->shm) ? v->off + (addr - v->start) : 0;
     if (n->ino)
         vfs_iref(n->ino);
+    if (n->shm)
+        shm_ref(n->shm);
     v->end = addr;
     n->next = v->next;
     v->next = n;
@@ -96,6 +99,8 @@ void vma_remove_range(struct task *t, uint64_t start, uint64_t end)
             *pp = v->next;
             if (v->ino)
                 vfs_iput(v->ino);
+            if (v->shm)
+                shm_unref(v->shm);
             kfree(v);
         } else {
             pp = &v->next;
@@ -110,6 +115,8 @@ void vma_free_all(struct task *t)
         struct vma *next = v->next;
         if (v->ino)
             vfs_iput(v->ino);
+        if (v->shm)
+            shm_unref(v->shm);
         kfree(v);
         v = next;
     }
@@ -129,6 +136,8 @@ int vma_clone_list(struct task *dst, struct task *src)
         n->next = NULL;
         if (n->ino)
             vfs_iref(n->ino);
+        if (n->shm)
+            shm_ref(n->shm);
         *pp = n;
         pp = &n->next;
     }
@@ -158,7 +167,11 @@ int vma_protect(struct task *t, uint64_t start, uint64_t end, uint32_t prot)
                 continue;
             uint64_t flags = e & PTE_ADDR;
             uint64_t bits = PTE_U;
-            if (e & PTE_COW) {
+            if (e & PTE_SHM) {
+                bits |= PTE_SHM;
+                if (prot & VMA_PROT_WRITE)
+                    bits |= PTE_W;
+            } else if (e & PTE_COW) {
                 bits |= PTE_COW;                 /* stays read-only; COW resolves against the new prot */
             } else if (prot & VMA_PROT_WRITE) {
                 bits |= PTE_W;
@@ -235,11 +248,31 @@ bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec)
          * widened the VMA after the page was mapped) is fixed up here; a COW
          * write fault is resolved by vmm_resolve_cow before this is reached. */
         if (write && !(existing & PTE_W) && !(existing & PTE_COW)) {
-            uint64_t bits = (existing & (PTE_U | PTE_NX)) | PTE_W;
+            uint64_t bits = (existing & (PTE_U | PTE_NX | PTE_SHM)) | PTE_W;
             vmm_map(t->mm->pml4, page, existing & PTE_ADDR, bits);
             return true;
         }
         return false;
+    }
+
+    if (v->shm) {
+        uint64_t idx = (v->off + (page - v->start)) / PAGE_SIZE;
+        if (idx * PAGE_SIZE >= v->shm->size)
+            return false;                       /* beyond the object's end: SIGBUS in Linux */
+        uint64_t fr = shm_frame(v->shm, idx);
+        if (!fr)
+            return false;
+        uint64_t sb = PTE_U | PTE_SHM;
+        if (v->prot & VMA_PROT_WRITE)
+            sb |= PTE_W;
+        if (!(v->prot & VMA_PROT_EXEC))
+            sb |= nx;
+        page_ref(fr);
+        if (vmm_map(t->mm->pml4, page, fr, sb) < 0) {
+            page_unref(fr);
+            return false;
+        }
+        return true;
     }
 
     uint64_t pa = pmm_alloc_zero();

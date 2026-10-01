@@ -31,6 +31,8 @@ static struct inode *inode_new(const char *name, uint32_t mode)
 
 static void inode_free(struct inode *i)
 {
+    if (i->shm)
+        shm_unref(i->shm);
     kfree(i->data);
     kfree(i);
 }
@@ -214,6 +216,14 @@ struct inode *vfs_create(const char *path, uint32_t mode, const struct dev_ops *
         return NULL;
     }
     i->dev = dev;
+    if (dir->shmdir && S_ISREG(mode)) {
+        i->shm = shm_new(0);
+        if (!i->shm) {
+            inode_free(i);
+            *err = -ENOMEM;
+            return NULL;
+        }
+    }
     dir_insert(dir, i);
     generation++;
     return i;
@@ -346,6 +356,8 @@ struct file *vfs_open(const char *path, int flags, int *err)
         return NULL;
     }
     if ((flags & O_TRUNC) && S_ISREG(i->mode) && acc != O_RDONLY) {
+        if (i->shm)
+            shm_resize(i->shm, 0);
         i->size = 0;
         i->mtime = rtc_now();
         generation++;
@@ -386,6 +398,12 @@ ssize_t vfs_read(struct file *f, void *buf, size_t n)
         return i->dev->read ? i->dev->read(f, buf, n) : -EINVAL;
     if (S_ISDIR(i->mode))
         return -EISDIR;
+    if (i->shm) {
+        ssize_t r = shm_read(i->shm, f->off, buf, n);
+        if (r > 0)
+            f->off += (uint64_t)r;
+        return r;
+    }
     if (f->off >= i->size)
         return 0;
     if (n > i->size - f->off)
@@ -408,6 +426,14 @@ ssize_t vfs_write(struct file *f, const void *buf, size_t n)
         return i->dev->write ? i->dev->write(f, buf, n) : -EINVAL;
     if (S_ISDIR(i->mode))
         return -EISDIR;
+    if (i->shm) {
+        if (f->flags & O_APPEND)
+            f->off = i->shm->size;
+        ssize_t r = shm_write(i->shm, f->off, buf, n);
+        if (r > 0)
+            f->off += (uint64_t)r;
+        return r;
+    }
     if (f->flags & O_APPEND)
         f->off = i->size;
     uint64_t end = f->off + n;
@@ -494,7 +520,7 @@ void vfs_stat(const struct inode *i, struct stat *st)
             n++;
         st->st_size = n;
     } else {
-        st->st_size = i->size;
+        st->st_size = i->shm ? i->shm->size : i->size;
     }
     st->st_mtime = i->mtime;
 }
@@ -549,6 +575,30 @@ struct file *file_dup(struct file *f)
 {
     f->refs++;
     return f;
+}
+
+/* ftruncate() of a regular file or /dev/shm file. */
+int vfs_truncate(struct inode *i, uint64_t size)
+{
+    if (!S_ISREG(i->mode))
+        return -EINVAL;
+    if (i->shm)
+        return shm_resize(i->shm, size);
+    if (size > MAX_FILE_SIZE)
+        return -EFBIG;
+    if (size > i->cap) {
+        uint8_t *d = krealloc(i->data, size);
+        if (!d)
+            return -ENOSPC;
+        i->data = d;
+        i->cap = size;
+    }
+    if (size > i->size)
+        memset(i->data + i->size, 0, size - i->size);
+    i->size = size;
+    i->mtime = rtc_now();
+    generation++;
+    return 0;
 }
 
 void vfs_iref(struct inode *i)

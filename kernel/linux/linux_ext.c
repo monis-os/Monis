@@ -329,5 +329,7 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
     default:
         break;
     }
+    if (lx_mem_syscall(r, ret))
+        return true;
     return lx_sock_syscall(r, ret);
 }

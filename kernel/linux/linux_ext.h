@@ -6,6 +6,9 @@ struct regs;
 struct file;
 struct inode;
 
+int lx_fcntl_ext(struct file *f, uint64_t cmd, uint64_t arg);
+int64_t lx_mremap(uint64_t old, uint64_t oldlen, uint64_t newlen, uint64_t flags, uint64_t newaddr);
+bool lx_mem_syscall(struct regs *r, int64_t *ret);
 bool lx_sock_syscall(struct regs *r, int64_t *ret);
 bool lx_ext_syscall(struct regs *r, int64_t *ret);      /* true: handled, *ret is the result */
 

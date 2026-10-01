@@ -11,6 +11,7 @@
 #define PTE_PS   (1ULL << 7)
 #define PTE_G    (1ULL << 8)
 #define PTE_COW  (1ULL << 9)       /* software bit: copy-on-write (WP-191) */
+#define PTE_SHM  (1ULL << 10)      /* software bit: page of a shared memory object, never COW (WP-203) */
 #define PTE_NX   (1ULL << 63)
 #define PTE_ADDR 0x000FFFFFFFFFF000ULL
 
@@ -64,6 +65,22 @@ static inline uint64_t vmm_current(void)
 struct inode;
 struct task;
 
+/* shm.c: shared memory objects (WP-203) */
+struct shm {
+    int refs;
+    uint64_t size;
+    uint64_t ncap;               /* entries in frames[] */
+    uint64_t *frames;            /* physical page per index, 0 = not allocated yet */
+    uint32_t seals;
+};
+struct shm *shm_new(uint64_t size);
+void shm_ref(struct shm *s);
+void shm_unref(struct shm *s);
+int shm_resize(struct shm *s, uint64_t size);
+uint64_t shm_frame(struct shm *s, uint64_t idx);
+ssize_t shm_read(struct shm *s, uint64_t off, void *buf, size_t n);
+ssize_t shm_write(struct shm *s, uint64_t off, const void *buf, size_t n);
+
 /* Address space shared by every thread in a thread group (WP-195, Stage 3).
  * fork() gets a fresh mm (COW clone of pml4 + a copy of the vma list);
  * CLONE_VM shares the same mm (users++). The space is torn down when the
@@ -86,6 +103,7 @@ struct vma {
     uint64_t start, end;        /* page-aligned, half-open [start,end) */
     uint32_t prot;               /* VMA_PROT_* */
     uint32_t flags;              /* VMA_* */
+    struct shm *shm;             /* MAP_SHARED memfd/shm/anon object (a ref is held); off is a byte offset into it */
     struct inode *ino;           /* VMA_FILE: backing file (a ref is held) */
     uint64_t off;                /* VMA_FILE: file offset of `start` */
     struct vma *next;             /* sorted by start, singly linked */

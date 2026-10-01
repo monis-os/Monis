@@ -344,7 +344,107 @@ static void t_unix(void)
 }
 
 
-/*@@SHM@@*/
+#include <sys/syscall.h>
+static int memfd(const char *n, unsigned fl) { return (int)syscall(SYS_memfd_create, n, fl); }
+
+static void t_shm(void)
+{
+    int fd = memfd("wp203", 1 | 2);
+    CHECK(fd >= 0, "memfd_create fd=%d", fd);
+    int r = ftruncate(fd, 8192);
+    CHECK(r == 0, "ftruncate 8192");
+    volatile char *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(p != MAP_FAILED, "mmap memfd MAP_SHARED");
+    strcpy((char *)p, "parent-wrote");
+    volatile int *an = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK(an != MAP_FAILED, "mmap MAP_SHARED|MAP_ANONYMOUS");
+    an[0] = 1;
+    pid_t c = fork();
+    if (c == 0) {
+        p[100] = 'C';
+        if (strcmp((char *)p, "parent-wrote")) _exit(2);
+        an[0] += 41;
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(c, &st, 0);
+    CHECK(WEXITSTATUS(st) == 0 && p[100] == 'C', "fork shares memfd mapping (child wrote '%c', exit %d)", p[100], WEXITSTATUS(st));
+    CHECK(an[0] == 42, "fork shares anonymous MAP_SHARED (%d)", an[0]);
+    char tmp[16] = { 0 };
+    pread(fd, tmp, 6, 0);
+    CHECK(!strncmp(tmp, "parent", 6), "pread sees mapped store '%s'", tmp);
+    CHECK(lseek(fd, 0, SEEK_END) == 8192, "lseek SEEK_END = size");
+    struct stat sb;
+    fstat(fd, &sb);
+    CHECK(sb.st_size == 8192, "fstat size %ld", (long)sb.st_size);
+
+    /* seals */
+    r = fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW);
+    int e1 = ftruncate(fd, 4096), e2 = ftruncate(fd, 16384);
+    CHECK(r == 0 && e1 == -1 && e2 == -1 && fcntl(fd, F_GET_SEALS) == (F_SEAL_SHRINK | F_SEAL_GROW), "seals SHRINK|GROW enforced");
+
+    /* mremap on a shared mapping keeps the content; grow the object first */
+    int fd2 = memfd("wp203b", 0);
+    ftruncate(fd2, 4096);
+    char *q = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0);
+    strcpy(q, "moved?");
+    ftruncate(fd2, 16384);
+    char *q2 = mremap(q, 4096, 16384, MREMAP_MAYMOVE);
+    CHECK(q2 != MAP_FAILED && !strcmp(q2, "moved?"), "mremap shared keeps content (%p->%p)", (void *)q, (void *)q2);
+    q2[8192] = 'Z';
+    CHECK(fcntl(fd2, F_ADD_SEALS, F_SEAL_SEAL) == -1, "ADD_SEALS refused without ALLOW_SEALING");
+    munmap(q2, 16384);
+    q = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0);
+    CHECK(!strcmp(q, "moved?") && q[8192] == 'Z', "content survives munmap+remap");
+    char *big = malloc(1 << 20);
+    memset(big, 7, 1 << 20);
+    big = realloc(big, 4 << 20);
+    CHECK(big && big[(1 << 20) - 1] == 7, "realloc 1M->4M (mremap path)");
+
+    /* /dev/shm via shm_open */
+    int sfd = shm_open("/wp203shm", O_CREAT | O_RDWR | O_EXCL, 0600);
+    CHECK(sfd >= 0, "shm_open fd=%d errno=%d", sfd, errno);
+    ftruncate(sfd, 4096);
+    volatile char *sp = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+    sp[0] = 'a';
+    c = fork();
+    if (c == 0) {
+        int f2 = shm_open("/wp203shm", O_RDWR, 0);
+        volatile char *cp = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, f2, 0);
+        cp[1] = cp[0] + 1;
+        _exit(0);
+    }
+    waitpid(c, &st, 0);
+    CHECK(sp[1] == 'b', "shm_open object shared between processes ('%c')", sp[1]);
+    shm_unlink("/wp203shm");
+    CHECK(access("/dev/shm/wp203shm", F_OK) != 0, "shm_unlink removed it");
+
+    /* wl_shm style: pass a memfd over AF_UNIX, the other process maps and writes back */
+    int sv[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    int pf = memfd("pool", 1);
+    ftruncate(pf, 4096);
+    volatile unsigned *px = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, pf, 0);
+    for (int i = 0; i < 1024; i++) px[i] = 0xff000000u | i;
+    c = fork();
+    if (c == 0) {
+        int got = -1;
+        char m[8];
+        if (recv_fd(sv[1], m, sizeof m, &got) <= 0 || got < 0) _exit(3);
+        volatile unsigned *cx = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, got, 0);
+        if (cx == MAP_FAILED) _exit(4);
+        int ok = 1;
+        for (int i = 0; i < 1024; i++) if (cx[i] != (0xff000000u | i)) ok = 0;
+        cx[0] = ok ? 0xC0FFEE : 0xBAD;
+        write(sv[1], "k", 1);
+        _exit(0);
+    }
+    send_fd(sv[0], pf, "pool");
+    char k;
+    read(sv[0], &k, 1);
+    waitpid(c, &st, 0);
+    CHECK(px[0] == 0xC0FFEE, "wl_shm-style: memfd passed over AF_UNIX, peer verified+wrote (0x%x)", px[0]);
+}
 /*@@MISC@@*/
 
 int main(int argc, char **argv)
@@ -355,6 +455,7 @@ int main(int argc, char **argv)
     if (!strcmp(t, "poll") || !strcmp(t, "all")) t_poll();
     if (!strcmp(t, "epoll") || !strcmp(t, "all")) t_epoll();
     if (!strcmp(t, "unix") || !strcmp(t, "all")) t_unix();
+    if (!strcmp(t, "shm") || !strcmp(t, "all")) t_shm();
 /*@@MAIN@@*/
     out("wp203 %s done fails=%d", t, fails);
     return fails != 0;

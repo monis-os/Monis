@@ -57,6 +57,12 @@ void dev_init(void)
     vfs_create("/dev/null", S_IFCHR | 0666, &null_ops, &err);
     vfs_create("/dev/zero", S_IFCHR | 0666, &zero_ops, &err);
     vfs_create("/dev/random", S_IFCHR | 0666, &random_ops, &err);
+    vfs_create("/dev/urandom", S_IFCHR | 0666, &random_ops, &err);
+    if (vfs_mkdir("/dev/shm") == 0) {
+        struct inode *shmdir = vfs_lookup("/dev/shm", &err);
+        if (shmdir)
+            shmdir->shmdir = true;
+    }
     vfs_create("/dev/kmsg", S_IFCHR | 0644, &kmsg_ops, &err);
     rng_state ^= rdtsc();
 }

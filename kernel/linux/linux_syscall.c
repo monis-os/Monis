@@ -214,16 +214,36 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
     bool fixed = flags & LINUX_MAP_FIXED;
     bool fixed_ne = flags & LINUX_MAP_FIXED_NOREPLACE;
     struct inode *ino = NULL;
+    struct shm *shm = NULL;
 
-    if (!anon) {
+    if (anon && shared) {
+        shm = shm_new(len);                  /* anonymous shared memory: survives fork as one object */
+        if (!shm)
+            return -ENOMEM;
+        off = 0;
+    } else if (!anon) {
         if (off & (PAGE_SIZE - 1))
             return -EINVAL;
         struct file *f = lx_getf(fd);
-        if (!f || !f->ino)
+        if (!f)
             return -EBADF;
-        if (shared && (vprot & VMA_PROT_WRITE))
-            return -ENODEV;    /* writable MAP_SHARED needs a page cache: later (M4) */
-        ino = f->ino;
+        if (f->fops) {
+            if (!f->fops->get_shm || !shared)
+                return -ENODEV;
+            shm = f->fops->get_shm(f);
+            shm_ref(shm);
+        } else if (f->ino && f->ino->shm) {
+            if (!shared)
+                return -ENODEV;
+            shm = f->ino->shm;
+            shm_ref(shm);
+        } else {
+            if (!f->ino)
+                return -EBADF;
+            if (shared && (vprot & VMA_PROT_WRITE))
+                return -ENODEV;    /* writable MAP_SHARED of a regular file needs a page cache */
+            ino = f->ino;
+        }
     }
 
     uint64_t addr;
@@ -240,13 +260,21 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
         addr = hint;
     } else {
         addr = vma_find_gap_topdown(current, LX_MMAP_TOP, len);
-        if (!addr)
+        if (!addr) {
+            if (shm)
+                shm_unref(shm);
             return -ENOMEM;
+        }
     }
 
-    if (!vma_insert(current, addr, addr + len, vprot,
-                     anon ? VMA_ANON : (VMA_FILE | (shared ? VMA_SHARED : 0)), ino, anon ? 0 : off))
+    struct vma *nv = vma_insert(current, addr, addr + len, vprot,
+                     shm ? VMA_SHARED : anon ? VMA_ANON : (VMA_FILE | (shared ? VMA_SHARED : 0)), ino, anon ? 0 : off);
+    if (!nv) {
+        if (shm)
+            shm_unref(shm);
         return -ENOMEM;
+    }
+    nv->shm = shm;                           /* the VMA now owns our reference */
 
     if (flags & LINUX_MAP_POPULATE)
         for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE)
@@ -434,9 +462,7 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_mremap:
-        /* MREMAP_MAYMOVE is not implemented: musl/glibc realloc() falls back
-         * to malloc+copy+free on ENOMEM, which works fine here. */
-        ret = -ENOMEM;
+        ret = lx_mremap(a1, a2, a3, a4, a5);
         break;
     case LINUX_SYS_brk: {
         uint64_t old = current->mm->brk;
@@ -784,7 +810,7 @@ void linux_syscall(struct regs *r)
             break;
         }
         default:
-            ret = -EINVAL;
+            ret = lx_fcntl_ext(f, a2, a3);
         }
         break;
     }
