@@ -684,7 +684,7 @@ static void close_window(int wi)
     if (w->tty) {
         for (struct task *t = task_list; t; t = t->next) {
             if (t->tty == w->tty && t->state != TASK_ZOMBIE && t->pid > 1) {
-                proc_kill(t->pid, 129);
+                proc_kill(t->pid, 1 /* SIGHUP: raw POSIX signal, see proc_kill */);
                 alive = true;
             }
         }
