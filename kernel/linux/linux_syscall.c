@@ -52,7 +52,7 @@ static struct file *lx_getf(uint64_t fd)
  * overlay candidate; /proc, /dev, /home and /tmp exist natively and are
  * skipped since they are not part of the installed Linux sysroot (this is
  * also why getcwd, which never calls this helper, is unaffected). */
-static bool lx_overlay_path(const char *path, char *out, size_t outsz)
+bool linux_overlay_path(const char *path, char *out, size_t outsz)
 {
     static const char *const native[] = { "/proc", "/dev", "/home", "/tmp" };
     if (path[0] != '/')
@@ -77,7 +77,7 @@ static bool lx_overlay_path(const char *path, char *out, size_t outsz)
 static struct inode *lx_lookup(const char *path, int *err)
 {
     char ov[PATH_MAX];
-    if (lx_overlay_path(path, ov, sizeof ov)) {
+    if (linux_overlay_path(path, ov, sizeof ov)) {
         struct inode *ino = vfs_lookup(ov, err);
         if (ino)
             return ino;
@@ -88,7 +88,7 @@ static struct inode *lx_lookup(const char *path, int *err)
 static struct file *lx_open(const char *path, int flags, int *err)
 {
     char ov[PATH_MAX];
-    if (lx_overlay_path(path, ov, sizeof ov)) {
+    if (linux_overlay_path(path, ov, sizeof ov)) {
         struct file *f = vfs_open(ov, flags, err);
         if (f)
             return f;
@@ -99,7 +99,7 @@ static struct file *lx_open(const char *path, int flags, int *err)
 static int lx_mkdir(const char *path)
 {
     char ov[PATH_MAX];
-    if (lx_overlay_path(path, ov, sizeof ov)) {
+    if (linux_overlay_path(path, ov, sizeof ov)) {
         int r = vfs_mkdir(ov);
         if (r == 0 || r != -ENOENT)
             return r;
@@ -110,7 +110,7 @@ static int lx_mkdir(const char *path)
 static int lx_unlink(const char *path)
 {
     char ov[PATH_MAX];
-    if (lx_overlay_path(path, ov, sizeof ov)) {
+    if (linux_overlay_path(path, ov, sizeof ov)) {
         int err;
         if (vfs_lookup(ov, &err))
             return vfs_unlink(ov);
@@ -124,7 +124,7 @@ static int lx_unlink(const char *path)
 static void lx_resolve_path(const char *path, char *out, size_t outsz)
 {
     char ov[PATH_MAX];
-    if (lx_overlay_path(path, ov, sizeof ov)) {
+    if (linux_overlay_path(path, ov, sizeof ov)) {
         int err;
         if (vfs_lookup(ov, &err)) {
             strlcpy(out, ov, outsz);
@@ -137,11 +137,11 @@ static void lx_resolve_path(const char *path, char *out, size_t outsz)
 static int lx_rename(const char *oldp, const char *newp)
 {
     char ovo[PATH_MAX], ovn[PATH_MAX];
-    if (lx_overlay_path(oldp, ovo, sizeof ovo)) {
+    if (linux_overlay_path(oldp, ovo, sizeof ovo)) {
         int err;
         struct inode *ino = vfs_lookup(ovo, &err);
         if (ino)
-            return vfs_rename(ovo, lx_overlay_path(newp, ovn, sizeof ovn) ? ovn : newp);
+            return vfs_rename(ovo, linux_overlay_path(newp, ovn, sizeof ovn) ? ovn : newp);
     }
     return vfs_rename(oldp, newp);
 }
@@ -201,7 +201,7 @@ static int64_t do_open(uint64_t pathp, int flags)
  * docs/design/linux-compat.md). Placement below 0x7F0000000000, below the
  * stack gap; the physical pages themselves come from the page fault handler
  * (kernel/mm/vma.c: vmm_fault), except MAP_POPULATE which prefaults now. */
-#define LX_MMAP_TOP 0x00007F0000000000ULL
+#define LX_MMAP_TOP LINUX_MMAP_TOP
 
 static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flags, uint64_t fd, uint64_t off)
 {

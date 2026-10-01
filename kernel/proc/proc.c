@@ -8,6 +8,7 @@
 #include "tty.h"
 #include "futex.h"
 #include "../linux/linux_abi.h"
+#include "linux.h"
 
 void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image) */
 
@@ -139,11 +140,14 @@ static uint64_t setup_monis_stack(char *const argv[], int argc)
 }
 
 #define LINUX_NENV 3   /* PATH, HOME, TERM */
-#define AUXV_MAX   17  /* entries below, plus the terminating AT_NULL pair */
+#define AUXV_MAX   20  /* entries below, plus the terminating AT_NULL pair */
 
 /* Linux SysV ABI initial stack: argc, argv[], NULL, envp[], NULL, auxv[], AT_NULL,
- * then the strings/AT_RANDOM/AT_PLATFORM the pointers above refer to. 16-byte aligned. */
+ * then the strings/AT_RANDOM/AT_PLATFORM the pointers above refer to. 16-byte aligned.
+ * `interp_base` is the PT_INTERP dynamic linker's load base (AT_BASE), 0 when the
+ * binary has none; `execfn` is the path it was exec'd with (AT_EXECFN). */
 static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t phdr_vaddr,
+                                   uint64_t interp_base, const char *execfn,
                                    char *const argv[], int argc)
 {
     static const char *const envp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux" };
@@ -170,6 +174,11 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
     uint64_t at_platform = sp;
     memcpy((void *)sp, platform, sizeof platform);
 
+    size_t execfn_len = strlen(execfn) + 1;
+    sp -= execfn_len;
+    uint64_t at_execfn = sp;
+    memcpy((void *)sp, execfn, execfn_len);
+
     sp = ALIGN_DOWN(sp, 16);
     sp -= 16;
     uint64_t at_random = sp;
@@ -183,7 +192,7 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
     AUX(LINUX_AT_PHENT, eh->e_phentsize);
     AUX(LINUX_AT_PHNUM, eh->e_phnum);
     AUX(LINUX_AT_PAGESZ, PAGE_SIZE);
-    AUX(LINUX_AT_BASE, 0);
+    AUX(LINUX_AT_BASE, interp_base);
     AUX(LINUX_AT_ENTRY, base + eh->e_entry);
     AUX(LINUX_AT_UID, 0);
     AUX(LINUX_AT_EUID, 0);
@@ -194,6 +203,12 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
     AUX(LINUX_AT_HWCAP, 0);
     AUX(LINUX_AT_CLKTCK, 100);
     AUX(LINUX_AT_PLATFORM, at_platform);
+    AUX(LINUX_AT_EXECFN, at_execfn);
+    AUX(LINUX_AT_HWCAP2, 0);
+    AUX(LINUX_AT_MINSIGSTKSZ, 2048);
+    /* No AT_SYSINFO_EHDR: there is no vDSO. glibc falls back to the real
+     * syscall instruction for everything it would otherwise call through
+     * the vDSO (gettimeofday, clock_gettime, ...), which Monis implements. */
     AUX(LINUX_AT_NULL, 0);
 #undef AUX
 
@@ -215,6 +230,77 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
     sp -= 8;
     *(uint64_t *)sp = (uint64_t)argc;
     return sp;
+}
+
+/* Maps every PT_LOAD segment of one ELF image (program or PT_INTERP
+ * interpreter) into `pml4`/`scratch` at `base` + p_vaddr, eagerly copying
+ * file contents and zeroing the .bss tail (WP-193 Stage 2 predates real
+ * file-backed VMAs for the initial image; a later syscall mmap() of the
+ * same file still gets proper file-backed VMAs). `limit` bounds every
+ * mapped address from above (exclusive) so program and interpreter can
+ * each be checked against their own placement window. */
+static int map_elf_segments(struct task *scratch, uint64_t pml4, const uint8_t *data, uint64_t size,
+                             uint64_t base, const Elf64_Phdr *phdrs, int phnum, uint64_t limit,
+                             uint64_t *top_out)
+{
+    uint64_t nx = vmm_nx(), top = 0;
+    for (int i = 0; i < phnum; i++) {
+        const Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+            continue;
+        if (ph->p_vaddr > limit - base || base + ph->p_vaddr < 0x1000 ||
+            base + ph->p_vaddr >= limit || ph->p_memsz > limit - (base + ph->p_vaddr) ||
+            ph->p_filesz > ph->p_memsz || ph->p_offset > size || ph->p_filesz > size - ph->p_offset)
+            return -ENOEXEC;
+        uint64_t vaddr = base + ph->p_vaddr;
+        uint64_t flags = PTE_U | PTE_W | ((ph->p_flags & PF_X) ? 0 : nx);
+        for (uint64_t va = ALIGN_DOWN(vaddr, PAGE_SIZE); va < vaddr + ph->p_memsz; va += PAGE_SIZE) {
+            uint64_t e = vmm_query(pml4, va);
+            if (e) {
+                if (!(flags & PTE_NX) && (e & PTE_NX))
+                    vmm_map(pml4, va, e & PTE_ADDR, PTE_U | PTE_W);   /* shared page needs exec */
+                continue;
+            }
+            uint64_t pa = pmm_alloc_zero();
+            if (!pa || vmm_map(pml4, va, pa, flags) < 0) {
+                if (pa)
+                    pmm_free(pa);
+                return -ENOMEM;
+            }
+        }
+        memcpy((void *)vaddr, data + ph->p_offset, ph->p_filesz);
+        memset((void *)(vaddr + ph->p_filesz), 0, ph->p_memsz - ph->p_filesz);
+        top = MAX(top, vaddr + ph->p_memsz);
+
+        uint32_t vprot = VMA_PROT_READ | VMA_PROT_WRITE | ((ph->p_flags & PF_X) ? VMA_PROT_EXEC : 0);
+        uint64_t vstart = ALIGN_DOWN(vaddr, PAGE_SIZE), vend = ALIGN_UP(vaddr + ph->p_memsz, PAGE_SIZE);
+        /* Adjacent PT_LOAD segments occasionally share a page-aligned boundary
+         * page; every byte of every segment is already eagerly resident above,
+         * so a small overlap here only affects mprotect/fork bookkeeping, not
+         * correctness of the mapping itself - skip the insert rather than
+         * corrupt the sorted list. */
+        if (!vma_overlaps(scratch, vstart, vend) &&
+            !vma_insert(scratch, vstart, vend, vprot, VMA_ANON, NULL, 0))
+            return -ENOMEM;
+    }
+    *top_out = top;
+    return 0;
+}
+
+/* Looks up `path` through the Linux sysroot overlay (WP-201 step 1): tries
+ * "/linux"+path first when applicable, else the plain path. Used for the
+ * PT_INTERP interpreter path, which is itself an absolute path (e.g.
+ * "/lib64/ld-linux-x86-64.so.2") that must resolve the same way a Linux
+ * syscall would resolve it. */
+static struct inode *load_overlay_lookup(const char *path, int *err)
+{
+    char ov[PATH_MAX];
+    if (linux_overlay_path(path, ov, sizeof ov)) {
+        struct inode *ino = vfs_lookup(ov, err);
+        if (ino)
+            return ino;
+    }
+    return vfs_lookup(path, err);
 }
 
 /* Build a new address space containing the ELF program at `path` with argv on its stack. */
@@ -239,19 +325,35 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
         eh->e_phoff > size || (uint64_t)eh->e_phnum * sizeof(Elf64_Phdr) > size - eh->e_phoff)
         return -ENOEXEC;
 
-    /* ET_DYN (static-pie) loads at a fixed base, same as ET_EXEC; PT_INTERP means a
-     * dynamic linker is needed, which Monis does not have yet. */
+    /* ET_DYN (static-pie, or any PIE with PT_INTERP) loads at a fixed base,
+     * same as ET_EXEC. PT_INTERP means a dynamic linker (ET_DYN) is loaded
+     * separately at a high base just below LINUX_MMAP_TOP (WP-201 step 2). */
     const uint64_t base = (eh->e_type == ET_DYN) ? 0x400000 : 0;
     int personality = PERS_LINUX;
     uint64_t ehdr_vaddr = 0;   /* p_vaddr of the PT_LOAD segment covering file offset 0 */
     const Elf64_Phdr *phdrs0 = (const Elf64_Phdr *)(data + eh->e_phoff);
+    const Elf64_Phdr *interp_ph = NULL;
     for (int i = 0; i < eh->e_phnum; i++) {
         if (phdrs0[i].p_type == PT_INTERP)
-            return -ENOEXEC;
+            interp_ph = &phdrs0[i];
         if (phdrs0[i].p_type == PT_NOTE)
             personality = scan_personality(data, size, &phdrs0[i]);
         if (phdrs0[i].p_type == PT_LOAD && phdrs0[i].p_offset == 0)
             ehdr_vaddr = phdrs0[i].p_vaddr;
+    }
+    /* PT_INTERP is a Linux-only concept; Monis binaries never carry one. */
+    if (interp_ph && personality != PERS_LINUX)
+        return -ENOEXEC;
+
+    /* Read + validate the interpreter path string now, before touching any
+     * address space, so a bad PT_INTERP fails cleanly with -ENOEXEC. */
+    char interp_path[PATH_MAX];
+    if (interp_ph) {
+        if (interp_ph->p_filesz == 0 || interp_ph->p_filesz > sizeof interp_path ||
+            interp_ph->p_offset > size || interp_ph->p_filesz > size - interp_ph->p_offset ||
+            data[interp_ph->p_offset + interp_ph->p_filesz - 1] != '\0')
+            return -ENOEXEC;
+        memcpy(interp_path, data + interp_ph->p_offset, interp_ph->p_filesz);
     }
 
     uint64_t pml4 = vmm_new_space();
@@ -269,55 +371,55 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
 
     const uint64_t stack_base = USER_STACK_TOP - USER_STACK_VMA_SIZE;
     const uint64_t limit = stack_base;
-    uint64_t nx = vmm_nx(), top = 0;
-    const Elf64_Phdr *phdrs = phdrs0;
-    for (int i = 0; i < eh->e_phnum; i++) {
-        const Elf64_Phdr *ph = &phdrs[i];
-        if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
-            continue;
-        if (ph->p_vaddr > limit - base || base + ph->p_vaddr < 0x1000 ||
-            base + ph->p_vaddr >= limit || ph->p_memsz > limit - (base + ph->p_vaddr) ||
-            ph->p_filesz > ph->p_memsz || ph->p_offset > size || ph->p_filesz > size - ph->p_offset) {
-            err = -ENOEXEC;
-            goto fail;
-        }
-        uint64_t vaddr = base + ph->p_vaddr;
-        uint64_t flags = PTE_U | PTE_W | ((ph->p_flags & PF_X) ? 0 : nx);
-        for (uint64_t va = ALIGN_DOWN(vaddr, PAGE_SIZE); va < vaddr + ph->p_memsz; va += PAGE_SIZE) {
-            uint64_t e = vmm_query(pml4, va);
-            if (e) {
-                if (!(flags & PTE_NX) && (e & PTE_NX))
-                    vmm_map(pml4, va, e & PTE_ADDR, PTE_U | PTE_W);   /* shared page needs exec */
-                continue;
-            }
-            uint64_t pa = pmm_alloc_zero();
-            if (!pa || vmm_map(pml4, va, pa, flags) < 0) {
-                if (pa)
-                    pmm_free(pa);
-                err = -ENOMEM;
-                goto fail;
-            }
-        }
-        memcpy((void *)vaddr, data + ph->p_offset, ph->p_filesz);
-        memset((void *)(vaddr + ph->p_filesz), 0, ph->p_memsz - ph->p_filesz);
-        top = MAX(top, vaddr + ph->p_memsz);
-
-        uint32_t vprot = VMA_PROT_READ | VMA_PROT_WRITE | ((ph->p_flags & PF_X) ? VMA_PROT_EXEC : 0);
-        uint64_t vstart = ALIGN_DOWN(vaddr, PAGE_SIZE), vend = ALIGN_UP(vaddr + ph->p_memsz, PAGE_SIZE);
-        /* Adjacent PT_LOAD segments occasionally share a page-aligned boundary
-         * page; every byte of every segment is already eagerly resident above,
-         * so a small overlap here only affects mprotect/fork bookkeeping, not
-         * correctness of the mapping itself - skip the insert rather than
-         * corrupt the sorted list. */
-        if (!vma_overlaps(&scratch, vstart, vend) &&
-            !vma_insert(&scratch, vstart, vend, vprot, VMA_ANON, NULL, 0)) {
-            err = -ENOMEM;
-            goto fail;
-        }
-    }
+    uint64_t top = 0;
+    err = map_elf_segments(&scratch, pml4, data, size, base, phdrs0, eh->e_phnum, limit, &top);
+    if (err)
+        goto fail;
     if (!top || base + eh->e_entry < 0x1000 || base + eh->e_entry >= top) {
         err = -ENOEXEC;
         goto fail;
+    }
+
+    /* Load the interpreter (always ET_DYN) at a high base just below
+     * LINUX_MMAP_TOP, page-aligned, leaving the top-down mmap search
+     * (kernel/linux/linux_syscall.c: do_mmap) to skip it via the normal
+     * VMA-overlap check exactly like it skips any other mapping. */
+    uint64_t interp_base = 0, ientry = base + eh->e_entry;
+    if (interp_ph) {
+        struct inode *iino = load_overlay_lookup(interp_path, &err);
+        if (!iino) goto fail;
+        if (!S_ISREG(iino->mode)) { err = -EACCES; goto fail; }
+        const uint8_t *idata = iino->data;
+        uint64_t isize = iino->size;
+        const Elf64_Ehdr *ieh = (const Elf64_Ehdr *)idata;
+        if (isize < sizeof *ieh || memcmp(ieh->e_ident, "\x7f" "ELF", 4) != 0 ||
+            ieh->e_ident[4] != ELFCLASS64 || ieh->e_ident[5] != ELFDATA2LSB ||
+            ieh->e_type != ET_DYN || ieh->e_machine != EM_X86_64 ||
+            ieh->e_phentsize != sizeof(Elf64_Phdr) || ieh->e_phnum == 0 || ieh->e_phnum > 32 ||
+            ieh->e_phoff > isize || (uint64_t)ieh->e_phnum * sizeof(Elf64_Phdr) > isize - ieh->e_phoff) {
+            err = -ENOEXEC;
+            goto fail;
+        }
+        const Elf64_Phdr *iphdrs = (const Elf64_Phdr *)(idata + ieh->e_phoff);
+        uint64_t imax = 0;
+        for (int i = 0; i < ieh->e_phnum; i++)
+            if (iphdrs[i].p_type == PT_LOAD)
+                imax = MAX(imax, iphdrs[i].p_vaddr + iphdrs[i].p_memsz);
+        if (!imax || imax > LINUX_MMAP_TOP) {
+            err = -ENOEXEC;
+            goto fail;
+        }
+        interp_base = ALIGN_DOWN(LINUX_MMAP_TOP - imax, PAGE_SIZE);
+        uint64_t itop = 0;
+        err = map_elf_segments(&scratch, pml4, idata, isize, interp_base, iphdrs, ieh->e_phnum,
+                                LINUX_MMAP_TOP, &itop);
+        if (err)
+            goto fail;
+        if (!itop || interp_base + ieh->e_entry < interp_base || interp_base + ieh->e_entry >= itop) {
+            err = -ENOEXEC;
+            goto fail;
+        }
+        ientry = interp_base + ieh->e_entry;
     }
 
     if (!vma_insert(&scratch, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
@@ -327,6 +429,7 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
     }
     /* Eagerly pre-fault only the top of the stack VMA (enough for the initial
      * argv/envp/auxv setup below); the rest of the 8 MiB is demand-paged. */
+    uint64_t nx = vmm_nx();
     for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE; va < USER_STACK_TOP; va += PAGE_SIZE) {
         uint64_t pa = pmm_alloc_zero();
         if (!pa || vmm_map(pml4, va, pa, PTE_U | PTE_W | nx) < 0) {
@@ -339,13 +442,13 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
 
     uint64_t sp;
     if (personality == PERS_LINUX)
-        sp = setup_linux_stack(eh, base, base + ehdr_vaddr, argv, argc);
+        sp = setup_linux_stack(eh, base, base + ehdr_vaddr, interp_base, path, argv, argc);
     else
         sp = setup_monis_stack(argv, argc);
 
     write_cr3(saved_cr3);
     img->pml4 = pml4;
-    img->entry = base + eh->e_entry;
+    img->entry = ientry;
     img->sp = sp;
     img->brk = ALIGN_UP(top, PAGE_SIZE);
     img->personality = personality;

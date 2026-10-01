@@ -491,3 +491,6 @@ int monis_to_linux_errno(int e);
 #define LINUX_AT_CLKTCK   17
 #define LINUX_AT_SECURE   23
 #define LINUX_AT_RANDOM   25
+#define LINUX_AT_HWCAP2   26
+#define LINUX_AT_EXECFN   31
+#define LINUX_AT_MINSIGSTKSZ 51
