@@ -215,7 +215,135 @@ static void t_epoll(void)
     CHECK(r == -1 && errno == EINTR, "epoll_wait EINTR r=%d", r);
 }
 
-/*@@UNIX@@*/
+static int send_fd(int s, int fd, const char *msg)
+{
+    struct iovec iv = { (void *)msg, strlen(msg) };
+    char cb[CMSG_SPACE(sizeof(int))];
+    memset(cb, 0, sizeof cb);
+    struct msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    mh.msg_iov = &iv; mh.msg_iovlen = 1;
+    mh.msg_control = cb; mh.msg_controllen = sizeof cb;
+    struct cmsghdr *c = CMSG_FIRSTHDR(&mh);
+    c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fd, sizeof(int));
+    return (int)sendmsg(s, &mh, 0);
+}
+
+static int recv_fd(int s, char *buf, size_t n, int *fdout)
+{
+    struct iovec iv = { buf, n };
+    char cb[CMSG_SPACE(sizeof(int) * 4)];
+    struct msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    mh.msg_iov = &iv; mh.msg_iovlen = 1;
+    mh.msg_control = cb; mh.msg_controllen = sizeof cb;
+    int r = (int)recvmsg(s, &mh, MSG_CMSG_CLOEXEC);
+    *fdout = -1;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c))
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+            memcpy(fdout, CMSG_DATA(c), sizeof(int));
+    return r;
+}
+
+static void t_unix(void)
+{
+    int sv[2];
+    int r = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv);
+    CHECK(r == 0, "socketpair stream");
+    write(sv[0], "hello", 5);
+    char b[32];
+    r = (int)read(sv[1], b, sizeof b);
+    CHECK(r == 5 && !memcmp(b, "hello", 5), "socketpair read/write r=%d", r);
+    struct pollfd pp = { sv[1], POLLIN | POLLOUT, 0 };
+    r = poll(&pp, 1, 0);
+    CHECK(r == 1 && pp.revents == POLLOUT, "unix poll writable only rev=%x", pp.revents);
+    shutdown(sv[0], SHUT_WR);
+    r = (int)read(sv[1], b, sizeof b);
+    CHECK(r == 0, "shutdown(WR) -> EOF r=%d", r);
+    close(sv[0]); close(sv[1]);
+
+    r = socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv);
+    send(sv[0], "abc", 3, 0);
+    send(sv[0], "defg", 4, 0);
+    int r1 = (int)recv(sv[1], b, sizeof b, 0), r2 = (int)recv(sv[1], b, sizeof b, 0);
+    CHECK(r1 == 3 && r2 == 4, "seqpacket boundaries %d,%d", r1, r2);
+    r = (int)recv(sv[1], b, sizeof b, MSG_DONTWAIT);
+    CHECK(r == -1 && errno == EAGAIN, "recv MSG_DONTWAIT EAGAIN");
+    close(sv[0]);
+    r = (int)recv(sv[1], b, sizeof b, 0);
+    CHECK(r == 0, "seqpacket EOF after peer close");
+    close(sv[1]);
+
+    const char *path = "/tmp/wp203.sock";
+    unlink(path);
+    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sun_family = AF_UNIX;
+    strcpy(sa.sun_path, path);
+    r = bind(ls, (struct sockaddr *)&sa, sizeof sa);
+    CHECK(r == 0, "bind %s r=%d errno=%d", path, r, errno);
+    struct stat st;
+    r = stat(path, &st);
+    CHECK(r == 0 && S_ISSOCK(st.st_mode), "stat shows socket inode mode=%o", st.st_mode);
+    r = listen(ls, 4);
+    struct sockaddr_un gn;
+    socklen_t gl = sizeof gn;
+    memset(&gn, 0, sizeof gn);
+    r = getsockname(ls, (struct sockaddr *)&gn, &gl);
+    CHECK(r == 0 && !strcmp(gn.sun_path, path), "getsockname '%s'", gn.sun_path);
+    r = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
+    CHECK(r == -1 && errno == EAGAIN, "accept4 nonblock EAGAIN");
+    unlink("/tmp/wp203.out");
+    pid_t pid = fork();
+    if (pid == 0) {
+        int c = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (connect(c, (struct sockaddr *)&sa, sizeof sa) != 0) _exit(10);
+        int fd = -1;
+        char m[16];
+        int n = recv_fd(c, m, sizeof m, &fd);
+        if (n <= 0 || fd < 0) _exit(11);
+        const char *txt = "written by client via passed fd\n";
+        write(fd, txt, strlen(txt));
+        close(fd);
+        write(c, "done", 4);
+        _exit(0);
+    }
+    struct pollfd lp = { ls, POLLIN, 0 };
+    r = poll(&lp, 1, 5000);
+    CHECK(r == 1 && (lp.revents & POLLIN), "poll listening socket POLLIN after connect");
+    int cs = accept4(ls, NULL, NULL, 0);
+    CHECK(cs >= 0, "accept4 -> %d", cs);
+    struct { int pid, uid, gid; } cr = { 0, 0, 0 };
+    socklen_t cl = sizeof cr;
+    r = getsockopt(cs, SOL_SOCKET, SO_PEERCRED, &cr, &cl);
+    CHECK(r == 0 && cr.pid == pid, "SO_PEERCRED pid=%d (child %d)", cr.pid, pid);
+    int of = open("/tmp/wp203.out", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    r = send_fd(cs, of, "fd");
+    close(of);
+    CHECK(r == 2, "sendmsg SCM_RIGHTS r=%d", r);
+    r = (int)read(cs, b, sizeof b);
+    CHECK(r == 4 && !memcmp(b, "done", 4), "client finished r=%d", r);
+    int status = -1;
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "client exit status %d", status);
+    int rf = open("/tmp/wp203.out", O_RDONLY);
+    char fb[64] = { 0 };
+    read(rf, fb, sizeof fb - 1);
+    close(rf);
+    CHECK(!strcmp(fb, "written by client via passed fd\n"), "file written through passed fd: '%.32s'", fb);
+    r = (int)read(cs, b, sizeof b);
+    CHECK(r == 0, "server sees EOF after client exit r=%d", r);
+    close(cs);
+    close(ls);
+    unlink(path);
+    int c2 = socket(AF_UNIX, SOCK_STREAM, 0);
+    r = connect(c2, (struct sockaddr *)&sa, sizeof sa);
+    CHECK(r == -1 && errno == ENOENT, "connect after unlink ENOENT (errno %d)", errno);
+}
+
+
 /*@@SHM@@*/
 /*@@MISC@@*/
 
@@ -226,6 +354,7 @@ int main(int argc, char **argv)
     out("wp203 %s start", t);
     if (!strcmp(t, "poll") || !strcmp(t, "all")) t_poll();
     if (!strcmp(t, "epoll") || !strcmp(t, "all")) t_epoll();
+    if (!strcmp(t, "unix") || !strcmp(t, "all")) t_unix();
 /*@@MAIN@@*/
     out("wp203 %s done fails=%d", t, fails);
     return fails != 0;

@@ -332,6 +332,10 @@ struct file *vfs_open(const char *path, int flags, int *err)
         *err = -EEXIST;
         return NULL;
     }
+    if (((i->mode & S_IFMT) == S_IFSOCK)) {
+        *err = -6;                          /* ENXIO: open() of a socket inode */
+        return NULL;
+    }
     int acc = flags & O_ACCMODE;
     if (S_ISDIR(i->mode) && acc != O_RDONLY) {
         *err = -EISDIR;

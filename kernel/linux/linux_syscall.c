@@ -154,7 +154,9 @@ static void stat_to_linux(const struct stat *m, struct linux_stat *l)
     l->st_nlink = m->st_nlink ? m->st_nlink : 1;
     uint32_t type = S_ISDIR(m->st_mode) ? LINUX_S_IFDIR :
                     S_ISCHR(m->st_mode) ? LINUX_S_IFCHR :
-                    S_ISFIFO(m->st_mode) ? LINUX_S_IFIFO : LINUX_S_IFREG;
+                    S_ISFIFO(m->st_mode) ? LINUX_S_IFIFO :
+                    (m->st_mode & S_IFMT) == S_IFSOCK ? LINUX_S_IFSOCK :
+                    (m->st_mode & S_IFMT) == 0120000 ? LINUX_S_IFLNK : LINUX_S_IFREG;
     l->st_mode = type | (m->st_mode & 0777 ? m->st_mode & 0777 : 0644);
     l->st_size = (int64_t)m->st_size;
     l->st_blksize = 4096;

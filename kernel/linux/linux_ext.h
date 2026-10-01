@@ -6,6 +6,7 @@ struct regs;
 struct file;
 struct inode;
 
+bool lx_sock_syscall(struct regs *r, int64_t *ret);
 bool lx_ext_syscall(struct regs *r, int64_t *ret);      /* true: handled, *ret is the result */
 
 /* helpers exported from linux_syscall.c / linux_ext.c */
