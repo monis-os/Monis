@@ -142,6 +142,24 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = No
     )
     superblock = superblock.ljust(512, b"\x00")
 
+    if efi_file is not None:
+        # WP-202: EDK2's partition driver tries GPT, then El Torito, then MBR and stops at
+        # the first hit. The grub-mkrescue ISO carries an El Torito boot record, so OVMF
+        # exposed the stick as a CD-ROM and never looked at the MBR (ESP never mounted:
+        # "failed to load Boot0001 ... Not Found", dropping to the EFI shell). Blank the
+        # boot-record identifier so only the MBR (data partition + type-0xEF ESP) is
+        # seen. BIOS boot uses GRUB's MBR code + the ISO9660 PVD, not El Torito.
+        iso_data = bytearray(iso_data)
+        for sec in range(16, 32):
+            off = sec * 2048
+            if off + 2048 > len(iso_data) or iso_data[off + 1 : off + 6] != b"CD001":
+                break
+            if iso_data[off] == 0 and iso_data[off + 7 : off + 30] == b"EL TORITO SPECIFICATION":
+                iso_data[off + 7 : off + 39] = bytes(32)
+            if iso_data[off] == 255:
+                break
+        iso_data = bytes(iso_data)
+
     esp_bytes = None
     if efi_file is not None:
         esp_bytes = _build_esp_bytes(efi_file, esp_sectors)

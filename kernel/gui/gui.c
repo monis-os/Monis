@@ -1693,6 +1693,8 @@ static void draw_status_sheet(struct surface *s)
     }
 }
 
+static struct rect toast_damage_rect(void);
+
 static void push_toast(const char *title, const char *body, uint32_t accent)
 {
     int slot = -1;
@@ -1707,7 +1709,18 @@ static void push_toast(const char *title, const char *body, uint32_t accent)
     strlcpy(t->body, body ? body : "", sizeof t->body);
     t->accent = accent;
     t->t0 = timer_ticks();
-    add_damage((struct rect){ 0, 0, W, H });
+    add_damage(toast_damage_rect());
+}
+
+/* Everything the toast stack can touch (slide-in overshoot + shadow). Damaging only
+ * this strip instead of the whole screen keeps a visible toast cheap: a full-screen
+ * recomposite every frame starves the tick under slow emulation. */
+static struct rect toast_damage_rect(void)
+{
+    int pad = THEME_SHADOW_SIZE_POPOVER + 8;
+    int h = MAX_TOASTS * (TOAST_H + TOAST_GAP) + RAIL_STATUS_H + 8 + pad * 2;
+    int w = rail_w() + 8 + TOAST_W + pad * 2;
+    return (struct rect){ 0, H - h, w, h };
 }
 
 static struct rect toast_rect(int stack_k, int e)
@@ -1812,6 +1825,10 @@ static void compose(struct rect r)
 {
     back->clip = r;
     if (locked) {
+        /* draw_lock_screen repaints everything; a partial clip (a stale damage rect
+         * from the frame that was in flight when Lock was pressed) left the right
+         * part of the lock screen without its dim layer and clock. */
+        back->clip = (struct rect){ 0, 0, W, H };
         draw_lock_screen(back);
         back->clip = (struct rect){ 0, 0, W, H };
         fb_blit((struct rect){ 0, 0, W, H });
@@ -2309,7 +2326,7 @@ void gui_tick(void)
         if (!t->used)
             continue;
         animating = true;
-        add_damage((struct rect){ 0, 0, W, H });
+        add_damage(toast_damage_rect());
         if (!t->closing && now - t->t0 >= TOAST_AUTO_MS) {
             t->closing = true;
             t->close_t0 = now;
