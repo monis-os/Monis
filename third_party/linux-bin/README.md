@@ -82,3 +82,12 @@ libstdc++, libresolv, libnss_files, plus libtinfo/libselinux/libpcre2-8/libcap
 for bash/ls. `etc/ld.so.cache` generated with
 `ldconfig -r third_party/linux-sysroot -C /etc/ld.so.cache`; etc/passwd,
 group, nsswitch.conf are hand-written (root only). Image grew 28M -> 35M.
+
+WP-201 step 4/5: `dyn-threads` (= threads.c, dynamic), `dyn-cpp` (iostream,
+std::thread, exception, string/map; dyn-cpp.cc) and the real Debian
+`bash`, `ls`, `cat`, `env` (third_party/linux-sysroot/bin, seen at /linux/bin
+and via the overlay at /bin) run on Monis. New syscalls: prctl
+(PR_SET_NAME/GET_NAME, PR_SET_VMA ignored), fadvise64. Still logged as
+unimplemented but benign (glibc falls back): rseq, clone3, statx, socket,
+getsockname (libselinux probing), lgetxattr/llistxattr. readlink of
+/proc/self/exe is NOT implemented (MonisFS has no symlinks; nothing tested needed it).

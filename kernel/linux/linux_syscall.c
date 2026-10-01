@@ -557,6 +557,32 @@ void linux_syscall(struct regs *r)
         }
         break;
     }
+    case LINUX_SYS_fadvise64:
+        ret = 0;
+        break;
+    case LINUX_SYS_prctl:
+        /* PR_SET_NAME / PR_GET_NAME for real (16-byte comm buffer); PR_SET_VMA
+         * (anonymous VMA names glibc sets) is accepted and ignored. */
+        if (a1 == 15) {
+            if (!lok(a2, 16, false)) { ret = -EFAULT; break; }
+            char nm[16];
+            for (int i = 0; i < 15; i++) { nm[i] = ((const char *)a2)[i]; if (!nm[i]) { nm[15] = 0; break; } }
+            nm[15] = 0;
+            strlcpy(current->name, nm, sizeof current->name);
+            ret = 0;
+        } else if (a1 == 16) {
+            if (!lok(a2, 16, true)) { ret = -EFAULT; break; }
+            char *d = (char *)a2;
+            size_t i = 0;
+            for (; i < 15 && current->name[i]; i++) d[i] = current->name[i];
+            d[i] = 0;
+            ret = 0;
+        } else if (a1 == 0x53564d41) {
+            ret = 0;
+        } else {
+            ret = -EINVAL;
+        }
+        break;
     case LINUX_SYS_madvise:
         ret = 0;
         break;

@@ -341,6 +341,8 @@ int monis_to_linux_errno(int e);
 #define LINUX_SYS_pipe            22
 #define LINUX_SYS_sched_yield     24
 #define LINUX_SYS_madvise         28
+#define LINUX_SYS_prctl           157
+#define LINUX_SYS_fadvise64       221
 #define LINUX_SYS_dup             32
 #define LINUX_SYS_dup2            33
 #define LINUX_SYS_nanosleep       35
