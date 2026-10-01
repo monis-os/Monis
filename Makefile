@@ -54,7 +54,7 @@ ISO         := $(B)/monis.iso
 TEST_ISO    := $(B)/monis-test.iso
 USB_IMG     := $(B)/monis-usb.img
 RUN_IMG     := $(B)/usb-run.img
-QEMU_COMMON := -m 512M -machine pc -no-reboot -nic user,model=e1000
+QEMU_COMMON := -m 512M -machine pc -vga std -no-reboot -nic user,model=e1000
 QEMU_USB    := -device usb-ehci,id=ehci -drive if=none,id=stick,format=raw,file=$(RUN_IMG) \
                -device usb-storage,bus=ehci.0,drive=stick,bootindex=0
 

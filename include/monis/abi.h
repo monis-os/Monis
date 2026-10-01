@@ -374,7 +374,16 @@ struct win_event {
 #define WINCTL_SET_TITLE 1   /* arg = const char *                      */
 #define WINCTL_CLOSE     2
 #define WINCTL_SCREEN    3   /* -> (width << 16) | height               */
-#define WINCTL_WALLPAPER 4   /* id 0, arg = preset 0..2                 */
+#define WINCTL_WALLPAPER 4   /* id 0, arg = preset 0..5                 */
+#define WINCTL_SHOW_ICONS 5  /* id 0, arg = 0/1: show desktop icons     */
+#define WINCTL_NOTIFY    6   /* arg = const struct win_notify *: a toast
+                               * (docs/design/rail.md #5), tinted with the
+                               * calling app's own accent.                */
+
+struct win_notify {
+    char title[48];
+    char body[80];
+};
 
 #define WNOHANG       1
 #define WEXITSTATUS(s) (((s) >> 8) & 0xff)

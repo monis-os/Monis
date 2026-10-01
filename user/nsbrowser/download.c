@@ -19,8 +19,10 @@
 #include "netsurf/download.h"
 #include "desktop/download.h"
 #include "utils/nsurl.h"
+#include <gui.h>
 
 extern struct gui_window_table *ns_window_table;
+extern struct window *ns_current_os_window(void);
 
 #define DOWNLOAD_DIR "/home/Downloads"
 
@@ -132,6 +134,16 @@ static void ns_download_done(struct gui_download_window *dw)
         char msg[256];
         snprintf(msg, sizeof(msg), "Downloaded %s to %s", dw->name, DOWNLOAD_DIR);
         ns_window_table->set_status(dw->parent, msg);
+    }
+
+    /* docs/design/rail.md #5: a toast for a finished download ("Downloaded
+     * <file>"), via the kernel's WINCTL_NOTIFY (libgui/window.c's
+     * win_notify helper). */
+    {
+        char title[128], body[128];
+        snprintf(title, sizeof(title), "Downloaded %s", dw->name);
+        snprintf(body, sizeof(body), "Saved to %s", DOWNLOAD_DIR);
+        win_notify(ns_current_os_window(), title, body);
     }
 
     free(dw);

@@ -522,6 +522,15 @@ SYSCALL(sys_win_ctl)
             return err;
         return gui_app_ctl((int)a1, (int)a2, (uint64_t)title);
     }
+    if (a2 == WINCTL_NOTIFY) {
+        if (!uok(a3, sizeof(struct win_notify), false))
+            return -EFAULT;
+        struct win_notify n;
+        memcpy(&n, (const void *)a3, sizeof n);
+        n.title[sizeof n.title - 1] = 0;
+        n.body[sizeof n.body - 1] = 0;
+        return gui_app_ctl((int)a1, (int)a2, (uint64_t)&n);
+    }
     return gui_app_ctl((int)a1, (int)a2, a3);
 }
 

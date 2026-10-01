@@ -13,46 +13,76 @@
 #include "lib.h"
 #include "arch.h"
 #include "persist.h"
+#include "net.h"
+#include <monis/theme.h>
 
-/* ---- theme ---- */
-#define ACCENT       0x3D8BFD
-#define TITLE_FOCUS  0x2B2E36
-#define TITLE_BLUR   0x222429
-#define EDGE_FOCUS   0x4A505E
-#define EDGE_BLUR    0x30333B
-#define TEXT         0xEEF1F6
-#define TEXT_DIM     0x98A1B0
-#define TERM_BG      0x16181D
-#define PANEL_BG     0x1E2027
-#define HOVER        0x363943
-#define CLOSE_HOT    0xE5484D
+/* ---- theme (tokens live in include/monis/theme.h; these are the local
+ * short names the drawing code below uses) ---- */
+#define ACCENT       THEME_ACCENT
+#define ACCENT_HOVER THEME_ACCENT_HOVER
+#define ACCENT_INK   THEME_ACCENT_INK
+#define TITLE_FOCUS  THEME_SURFACE_WINDOW
+#define TITLE_BLUR   THEME_SURFACE_WINDOW
+#define EDGE_PANEL   THEME_LINE
+#define TEXT         THEME_TEXT
+#define TEXT_HI      THEME_TEXT_HI
+#define TEXT_DIM     THEME_TEXT_DIM
+#define TEXT_FAINT   THEME_TEXT_FAINT
+#define TITLE_TEXT_FOCUS THEME_TEXT_HI
+#define TITLE_TEXT_BLUR  THEME_TEXT_DIM
+#define TERM_BG      0x121316   /* docs/design/rail.md #7: Terminal bg */
+#define PANEL_BG     THEME_SURFACE_OVERLAY
+#define RAIL_BG      THEME_SURFACE_RAIL
+#define RAISED_BG    THEME_SURFACE_RAISED
+#define CLOSE_HOT    THEME_DANGER
+#define CTRL_RADIUS  THEME_RADIUS_CONTROL
+#define PANEL_RADIUS THEME_RADIUS_CMDBAR
+#define ROW_RADIUS   THEME_RADIUS_ROW
 
 /* ---- geometry ---- */
 #define MAXWIN       16
-#define TITLE_H      34
-#define RADIUS       10
-#define SHADOW       14
+#define NWORKSPACES  4
+#define RADIUS       THEME_RADIUS_WINDOW
+#define SHADOW       THEME_SHADOW_SIZE_BLUR
 #define PAD_X        8
 #define PAD_Y        6
-#define BTN_W        44
-#define TASKBAR_H    48
+#define RAIL_W       THEME_RAIL_W
+#define RAIL_W_SMALL THEME_RAIL_W_SMALL
+#define RAIL_MARK    THEME_RAIL_MARK
+#define RAIL_ICON    THEME_RAIL_ICON
+#define RAIL_ICON_R  THEME_RAIL_ICON_R
+#define RAIL_GAP     THEME_RAIL_GAP
+#define RAIL_RUN_W   THEME_RAIL_RUN_W
+#define RAIL_RUN_H   THEME_RAIL_RUN_H
+#define TITLE_H      THEME_WIN_TOP_H
+#define WIN_ACCENT_EDGE THEME_WIN_ACCENT_EDGE
+#define WIN_DOT      THEME_WIN_DOT
+#define WIN_BTN      THEME_WIN_BTN
+#define TASKBAR_H    0      /* Rail replaces the bottom dock: no reserved bottom band */
 #define BAND         5
 #define MIN_W        360
 #define MIN_H        220
 #define HIST         400
 #define FRAME_MS     16
 #define ANIM_MS      170
+#define WS_ANIM_MS   220
+#define CMDBAR_ANIM_MS 140
 #define BLINK_MS     530
-#define MENU_W       560
-#define MENU_H       470
-#define MENU_COLS    5
+#define CMDBAR_W     THEME_CMDBAR_W
+#define CMDBAR_H     THEME_CMDBAR_H
+#define CMDBAR_ROW_H THEME_CMDBAR_ROW_H
+#define CMDBAR_MAXROWS THEME_CMDBAR_MAX_ROWS
 #define DBLCLICK_MS  500
+#define HOVER_LABEL_MS 400
+#define NUM_WALLPAPERS 4   /* 0 = Graphite Glow (default), 1 Ember, 2 Slate, 3 Night */
 
 enum { WIN_TERM, WIN_APP };
 #define EVQ 64
 enum { ANIM_NONE, ANIM_OPEN, ANIM_CLOSE, ANIM_MIN, ANIM_RESTORE };
-enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_START, T_TASKWIN, T_TASKBAR, T_MENU, T_MENU_ITEM,
-       T_POWER, T_POPUP, T_SEARCH };
+enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_RAIL_MARK, T_RAIL_APP, T_RAIL_WS, T_RAIL_STATUS, T_RAIL,
+       T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET, T_STATUS_SLIDER, T_STATUS_NETSET };
+/* T_STATUS_POWER index: 0 Lock, 1 Restart, 2 Shut down.
+ * T_STATUS_SLIDER index: 0 Sound, 1 Display. */
 enum { P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_MIN, P_EDGE };
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 #define EDGE_L 1
@@ -62,7 +92,8 @@ enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 
 struct gwin {
     bool used, minimized, maximized, closing, hidden, destroy_after;
-    int kind, icon, app;
+    int snapped;                      /* 0 none, 1 left half, 2 right half */
+    int kind, icon, app, workspace;
     int x, y, w, h;
     int nx, ny, nw, nh;
     char title[48];
@@ -76,6 +107,7 @@ struct gwin {
     int anim;
     uint64_t anim_t0;
     struct surface layer;
+    bool presented;                  /* WIN_APP: has the owning app ever presented a frame? */
     int owner_pid;                   /* GUI programs */
     uint32_t flags;
     struct win_event evq[EVQ];
@@ -91,18 +123,20 @@ struct app_def {
     const char *name, *path, *arg1, *arg2;
     int icon;
     bool gui;                        /* opens its own window */
+    bool pinned;                     /* shown on the rail even when not running */
+    uint32_t accent;                 /* docs/design/rail.md #1 per-app accent */
 };
 
 static const struct app_def apps[APP_COUNT] = {
-    [APP_TERMINAL] = { "Terminal",       "/bin/sh",         NULL, NULL, ICON_TERMINAL, false },
-    [APP_BROWSER]  = { "Web Browser",    "/bin/browser",    NULL, NULL, ICON_BROWSER,  true },
-    [APP_FILES]    = { "Files",          "/bin/files",      NULL, NULL, ICON_FILES,    true },
-    [APP_NOTES]    = { "Notes",          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true },
-    [APP_CALC]     = { "Calculator",     "/bin/calculator", NULL, NULL, ICON_CALC,     true },
-    [APP_MONITOR]  = { "System Monitor", "/bin/monitor",    NULL, NULL, ICON_MONITOR,  true },
-    [APP_SETTINGS] = { "Settings",       "/bin/settings",   NULL, NULL, ICON_SETTINGS, true },
-    [APP_SNAKE]    = { "Snake",          "/bin/snake",      NULL, NULL, ICON_SNAKE,    false },
-    [APP_INFO]     = { "System Info",    "/bin/sh",         "-c", "fetch; sh", ICON_INFO, false },
+    [APP_TERMINAL] = { "Terminal",       "/bin/sh",         NULL, NULL, ICON_TERMINAL, false, true,  ACCENT_TERMINAL },
+    [APP_BROWSER]  = { "Web Browser",    "/bin/browser",    NULL, NULL, ICON_BROWSER,  true,  true,  ACCENT_BROWSER },
+    [APP_FILES]    = { "Files",          "/bin/files",      NULL, NULL, ICON_FILES,    true,  true,  ACCENT_FILES },
+    [APP_NOTES]    = { "Notes",          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true,  true,  ACCENT_NOTES_PINK },
+    [APP_CALC]     = { "Calculator",     "/bin/calculator", NULL, NULL, ICON_CALC,     true,  true,  ACCENT_CALC },
+    [APP_MONITOR]  = { "System Monitor", "/bin/monitor",    NULL, NULL, ICON_MONITOR,  true,  true,  ACCENT_MONITOR },
+    [APP_SETTINGS] = { "Settings",       "/bin/settings",   NULL, NULL, ICON_SETTINGS, true,  true,  ACCENT_SETTINGS },
+    [APP_SNAKE]    = { "Snake",          "/bin/snake",      NULL, NULL, ICON_SNAKE,    false, false, ACCENT_SNAKE },
+    [APP_INFO]     = { "System Info",    "/bin/sh",         "-c", "fetch; sh", ICON_INFO, false, false, ACCENT_INFO },
 };
 
 static struct gwin wins[MAXWIN];
@@ -111,6 +145,8 @@ static int nz;
 static bool active;
 static struct surface *back;
 static uint32_t *wallpaper;
+static bool locked = true;                   /* lock screen shown until a key/click */
+static bool show_desktop_icons;              /* Settings > Appearance > "Show desktop icons" (off by default) */
 static int W, H;
 
 static struct rect damage;
@@ -123,19 +159,61 @@ static uint8_t mbuttons;
 static int cursor_shape = CURSOR_ARROW;
 static struct target hot;
 static int drag_mode, drag_win, drag_dx, drag_dy, drag_edges, drag_mx, drag_my;
+static int slider_drag = -1;   /* Status sheet: -1 none, else T_STATUS_SLIDER index being dragged */
 static struct rect drag_start, drag_rect;
+static int snap_preview;   /* 0 none, 1 left, 2 right, 3 top (maximize), during DRAG_MOVE */
+#define SNAP_MARGIN 6
 static struct target last_click;
 static uint64_t last_click_tick;
 static int selected_icon = -1;
 static int capture = -1;
 static int wallpaper_preset;
-
-static bool menu_open, power_popup;
-static uint64_t menu_t0;
-static char search[32];
-static int search_len, menu_sel;
-static int filtered[APP_COUNT], nfiltered;
 static int cascade;
+
+/* ---- the rail, the command bar and workspaces (docs/design/rail.md #2, #3) ---- */
+static bool cmdbar_open;
+static uint64_t cmdbar_t0;
+static bool cmdbar_closing;
+static uint64_t cmdbar_close_t0;
+static char cmdbar_query[48];
+static int cmdbar_len, cmdbar_sel;
+enum { RES_APP, RES_SETTINGS, RES_CALC, RES_RUN, RES_SEARCH };
+struct cmdbar_result { int kind, app; char text[64], sub[80]; };
+static struct cmdbar_result results[APP_COUNT + 4];
+static int nresults;
+static int current_ws;                        /* 0..NWORKSPACES-1: the workspace being drawn/hit-tested */
+static int ws_slide_dir;                       /* -1/0/1: horizontal slide direction while switching */
+static uint64_t ws_anim_t0;
+static bool ws_sliding;                        /* docs/design/rail.md #4: 220ms horizontal slide in flight */
+static struct surface ws_snap[2];               /* 0 = outgoing workspace, 1 = incoming workspace */
+static void render_desktop_ws(struct surface *s, int ws);
+static void ensure_ws_snap(void);
+static int rail_hover_app = -1;                /* rail app index under the pointer, for the label chip */
+static uint64_t rail_hover_t0;
+static bool status_open;                       /* Status sheet (docs/design/rail.md #5) open */
+static uint64_t status_t0;                     /* slide-in start */
+static bool status_closing;
+static uint64_t status_close_t0;
+/* Status sheet slider values, 0..1000 (kernel code has no SSE/FPU access,
+ * so these are fixed-point rather than float). */
+static int sound_level = 600;                  /* Sound slider: visual only, no audio driver yet */
+static int brightness_level = 800;             /* Display brightness slider: visual only */
+
+/* ---- toasts (docs/design/rail.md #5) ---- */
+#define MAX_TOASTS   4
+#define TOAST_W      320
+#define TOAST_H      72
+#define TOAST_GAP    10
+#define TOAST_AUTO_MS 5000
+#define TOAST_ANIM_MS 220
+struct toast {
+    bool used, closing;
+    char title[48], body[80];
+    uint32_t accent;
+    uint64_t t0;          /* slide-in start */
+    uint64_t close_t0;    /* slide-out start (valid when closing) */
+};
+static struct toast toasts[MAX_TOASTS];
 
 static int clampi(int v, int lo, int hi)
 {
@@ -143,7 +221,7 @@ static int clampi(int v, int lo, int hi)
 }
 
 bool gui_active(void)    { return active; }
-bool gui_menu_open(void) { return menu_open; }
+bool gui_menu_open(void) { return cmdbar_open; }
 
 static void add_damage(struct rect r)
 {
@@ -160,73 +238,123 @@ static void add_damage(struct rect r)
 static struct rect win_rect(const struct gwin *w)    { return (struct rect){ w->x, w->y, w->w, w->h }; }
 static struct rect win_outer(const struct gwin *w)
 {
-    return (struct rect){ w->x - SHADOW - 2, w->y - SHADOW - 2, w->w + 2 * SHADOW + 4, w->h + 2 * SHADOW + 8 };
+    int sh = THEME_SHADOW_SIZE_FOCUS + THEME_SHADOW_YOFF;
+    return (struct rect){ w->x - sh - 2, w->y - sh - 2, w->w + 2 * sh + 4, w->h + 2 * sh + 8 };
 }
 static struct rect client_rect(const struct gwin *w) { return (struct rect){ w->x, w->y + TITLE_H, w->w, w->h - TITLE_H }; }
 static struct rect button_rect(const struct gwin *w, int k)
 {
-    return (struct rect){ w->x + w->w - (k + 1) * BTN_W, w->y, BTN_W, TITLE_H };
-}
-static struct rect taskbar_rect(void) { return (struct rect){ 0, H - TASKBAR_H, W, TASKBAR_H }; }
-static struct rect clock_rect(void)   { return (struct rect){ W - 150, H - TASKBAR_H, 150, TASKBAR_H }; }
-static struct rect icon_rect(int i)
-{
-    int per = MAX(1, (H - TASKBAR_H - 14) / 96);
-    return (struct rect){ 14 + (i / per) * 100, 14 + (i % per) * 96, 92, 88 };
-}
-static struct rect menu_rect(void)    { return (struct rect){ (W - MENU_W) / 2, H - TASKBAR_H - MENU_H - 10, MENU_W, MENU_H }; }
-static struct rect menu_outer(void)
-{
-    struct rect m = menu_rect();
-    return (struct rect){ m.x - 20, m.y - 20, m.w + 40, m.h + 44 };
-}
-static struct rect search_rect(void)
-{
-    struct rect m = menu_rect();
-    return (struct rect){ m.x + 24, m.y + 20, m.w - 48, 38 };
-}
-static struct rect menu_item_rect(int k)
-{
-    struct rect m = menu_rect();
-    int x0 = m.x + (MENU_W - MENU_COLS * 100) / 2;
-    return (struct rect){ x0 + (k % MENU_COLS) * 100, m.y + 104 + (k / MENU_COLS) * 92, 100, 88 };
-}
-static struct rect power_rect(void)
-{
-    struct rect m = menu_rect();
-    return (struct rect){ m.x + m.w - 64, m.y + m.h - 54, 44, 44 };
-}
-static struct rect popup_rect(void)
-{
-    struct rect p = power_rect();
-    return (struct rect){ p.x - 132, p.y - 96, 176, 90 };
-}
-static struct rect popup_item_rect(int i)
-{
-    struct rect p = popup_rect();
-    return (struct rect){ p.x + 6, p.y + 6 + i * 40, p.w - 12, 38 };
+    return (struct rect){ w->x + w->w - (k + 1) * WIN_BTN - 8, w->y + (TITLE_H - WIN_BTN) / 2, WIN_BTN, WIN_BTN };
 }
 
-static int taskbar_windows(int *list)
+/* the rail's actual width: docs/design/rail.md #2 -- 56px at >=900px screen
+ * height, 52px below. */
+static int rail_w(void) { return H >= 900 ? RAIL_W : RAIL_W_SMALL; }
+
+/* target geometry for a snap side: 1 = left half, 2 = right half, 3 = full
+ * (maximize). The usable area always starts right of the rail. */
+static struct rect snap_target(int side)
+{
+    int rw = rail_w();
+    if (side == 1)
+        return (struct rect){ rw, 0, (W - rw) / 2, H };
+    if (side == 2)
+        return (struct rect){ rw + (W - rw) / 2, 0, W - rw - (W - rw) / 2, H };
+    return (struct rect){ rw, 0, W - rw, H };
+}
+
+static struct rect icon_rect(int i)
+{
+    int rw = rail_w();
+    int per = MAX(1, (H - 14) / 96);
+    return (struct rect){ rw + 14 + (i / per) * 100, 14 + (i % per) * 96, 92, 88 };
+}
+
+/* ---- the rail (docs/design/rail.md #2): left edge, full height ---- */
+static struct rect rail_rect(void) { return (struct rect){ 0, 0, rail_w(), H }; }
+static struct rect rail_mark_rect(void)
+{
+    int rw = rail_w();
+    return (struct rect){ (rw - 40) / 2, 10, 40, 40 };
+}
+#define RAIL_STATUS_H 92     /* wifi/battery/volume row + 2-line time + day */
+static struct rect rail_status_rect(void)
+{
+    int rw = rail_w();
+    return (struct rect){ 0, H - RAIL_STATUS_H, rw, RAIL_STATUS_H };
+}
+#define RAIL_WS_H (NWORKSPACES * 3 + (NWORKSPACES - 1) * 6)
+static struct rect rail_ws_rect(void)
+{
+    int rw = rail_w();
+    return (struct rect){ (rw - 12) / 2, H - RAIL_STATUS_H - 16 - RAIL_WS_H, 12, RAIL_WS_H };
+}
+static struct rect rail_ws_bar_rect(int i)
+{
+    struct rect ws = rail_ws_rect();
+    return (struct rect){ ws.x, ws.y + i * 9, 12, 3 };
+}
+/* apps shown on the rail: pinned apps (fixed order) first, then any running
+ * app that isn't pinned, appended once. Returns the count written to list. */
+static int rail_apps(int *list)
+{
+    int n = 0;
+    for (int i = 0; i < APP_COUNT; i++)
+        if (apps[i].pinned)
+            list[n++] = i;
+    for (int i = 0; i < APP_COUNT; i++) {
+        if (apps[i].pinned)
+            continue;
+        bool running = false;
+        for (int wi = 0; wi < MAXWIN; wi++)
+            if (wins[wi].used && !wins[wi].closing && wins[wi].app == i) {
+                running = true;
+                break;
+            }
+        if (running)
+            list[n++] = i;
+    }
+    return n;
+}
+static struct rect rail_item_rect(int k)
+{
+    int rw = rail_w();
+    int y0 = rail_mark_rect().y + rail_mark_rect().h + 14;
+    return (struct rect){ (rw - RAIL_ICON) / 2, y0 + k * (RAIL_ICON + RAIL_GAP), RAIL_ICON, RAIL_ICON };
+}
+/* windows belonging to app `app` on any workspace: used to cycle through
+ * several windows of one app on a rail click. */
+static int app_windows(int app, int *list)
 {
     int n = 0;
     for (int i = 0; i < MAXWIN; i++)
-        if (wins[i].used && !wins[i].closing)
+        if (wins[i].used && !wins[i].closing && wins[i].app == app)
             list[n++] = i;
     return n;
 }
 
-static struct rect task_item_rect(int k, int n)
+/* ---- the command bar (docs/design/rail.md #3): replaces any start menu ---- */
+static struct rect cmdbar_rect(void)
 {
-    int tw = (n + 1) * 44 + n * 4;
-    return (struct rect){ (W - tw) / 2 + k * 48, H - TASKBAR_H + 4, 44, 40 };
+    return (struct rect){ (W - CMDBAR_W) / 2, H * THEME_CMDBAR_TOP_PCT / 100, CMDBAR_W, CMDBAR_H };
+}
+static struct rect cmdbar_outer(void)
+{
+    struct rect c = cmdbar_rect();
+    int extra_h = CMDBAR_MAXROWS * CMDBAR_ROW_H + 24;
+    return (struct rect){ c.x - 16, c.y - 16, c.w + 32, c.h + extra_h + 32 };
+}
+static struct rect cmdbar_row_rect(int k)
+{
+    struct rect c = cmdbar_rect();
+    return (struct rect){ c.x, c.y + c.h + 10 + k * CMDBAR_ROW_H, c.w, CMDBAR_ROW_H };
 }
 
 /* ---- stacking and focus ---- */
 
 static bool shown(const struct gwin *w)
 {
-    return w->used && !w->minimized && !w->hidden;
+    return w->used && !w->minimized && !w->hidden && w->workspace == current_ws;
 }
 
 static int focused(void)
@@ -285,7 +413,7 @@ static void focus(int wi)
     }
     add_damage(win_outer(&wins[wi]));
     mark_cursor(&wins[wi]);
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
     blink_on = true;
 }
 
@@ -320,10 +448,17 @@ static void render_cell(struct gwin *w, int col, int row, bool cursor)
 {
     uint16_t c = term_view_cell(&w->term, col, row);
     uint8_t ch = (uint8_t)c;
-    uint32_t fg = term_palette[(c >> 8) & 15], bg = term_palette[(c >> 12) & 15];
+    int fgi = (c >> 8) & 15, bgi = (c >> 12) & 15;
+    /* docs/design/rail.md #7: Terminal bg #121316, text #C9CBD0, amber
+     * cursor. Only the default fg/bg indices (7 and 0) are remapped so
+     * explicit ANSI colours (used by e.g. `ls --color`) are unaffected, and
+     * the shared VGA-style term_palette (also used by the boot console and
+     * kernel panic screen, out of scope here) stays untouched. */
+    uint32_t fg = fgi == 7 ? TEXT : term_palette[fgi];
+    uint32_t bg = bgi == 0 ? TERM_BG : term_palette[bgi];
     if (cursor) {
         fg = TERM_BG;
-        bg = 0xD8DCE4;
+        bg = ACCENT;
     }
     int px = PAD_X + col * 8, py = PAD_Y + row * 16;
     gfx_fill(&w->content, px, py, 8, 16, bg);
@@ -417,6 +552,14 @@ static int anim_progress(const struct gwin *w)
     return 256 - (256 - p) * (256 - p) / 256;
 }
 
+/* 0..256, eased out: docs/design/rail.md #4's 220ms workspace slide. */
+static int ws_anim_progress(void)
+{
+    uint64_t t = timer_ticks() - ws_anim_t0;
+    int p = t >= WS_ANIM_MS ? 256 : (int)(t * 256 / WS_ANIM_MS);
+    return 256 - (256 - p) * (256 - p) / 256;
+}
+
 static struct rect anim_area(const struct gwin *w)
 {
     struct rect o = win_outer(w);
@@ -470,7 +613,8 @@ static bool app_resize(struct gwin *w, int cw, int ch)
         return false;
     kfree(w->content.px);
     w->content = (struct surface){ px, cw, ch, cw, { 0, 0, cw, ch } };
-    gfx_fill(&w->content, 0, 0, cw, ch, 0x1E2027);
+    gfx_fill(&w->content, 0, 0, cw, ch, TITLE_FOCUS);
+    w->presented = false;
     struct win_event ev;
     memset(&ev, 0, sizeof ev);
     ev.type = WEV_RESIZE;
@@ -488,7 +632,7 @@ static void win_destroy(int wi)
     if (!w->used)
         return;
     add_damage(anim_area(w));
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
     z_remove(wi);
     if (w->tty)
         tty_detach(w->tty);
@@ -500,7 +644,7 @@ static void win_destroy(int wi)
         drag_mode = DRAG_NONE;
     if (capture == wi)
         capture = -1;
-    if ((hot.kind == T_WIN || hot.kind == T_TASKWIN) && hot.index == wi)
+    if ((hot.kind == T_WIN || hot.kind == T_RAIL_APP) && hot.index == wi)
         hot.kind = T_NONE;
     wakeup(w);
     memset(w, 0, sizeof *w);
@@ -528,7 +672,7 @@ void gui_owner_exited(void *win)
         if (w->anim == ANIM_NONE)
             win_destroy(wi);
     }
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
 }
 
 static void close_window(int wi)
@@ -556,7 +700,7 @@ static void close_window(int wi)
         else
             w->hidden = true;
     }
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
 }
 
 static void set_geometry(int wi, int x, int y, int ww, int wh)
@@ -584,12 +728,15 @@ static void toggle_max(int wi)
     if (!resizable(w))
         return;
     if (!w->maximized) {
-        w->nx = w->x;
-        w->ny = w->y;
-        w->nw = w->w;
-        w->nh = w->h;
+        if (!w->snapped) {
+            w->nx = w->x;
+            w->ny = w->y;
+            w->nw = w->w;
+            w->nh = w->h;
+        }
+        w->snapped = 0;
         w->maximized = true;
-        set_geometry(wi, 0, 0, W, H - TASKBAR_H);
+        set_geometry(wi, rail_w(), 0, W - rail_w(), H);
     } else {
         w->maximized = false;
         set_geometry(wi, w->nx, w->ny, w->nw, w->nh);
@@ -614,7 +761,7 @@ static void minimize(int wi)
     nz++;
     if (f >= 0)
         mark_cursor(&wins[f]);
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
 }
 
 static void restore(int wi)
@@ -653,12 +800,14 @@ int gui_launch(int app)
     w->kind = WIN_TERM;
     w->app = app;
     w->icon = apps[app].icon;
+    w->workspace = current_ws;
     strlcpy(w->title, apps[app].name, sizeof w->title);
     w->w = cw;
     w->h = ch + TITLE_H;
     int n = cascade++ % 6;
-    w->x = clampi((W - w->w) / 2 - 70 + n * 30, 0, MAX(0, W - w->w));
-    w->y = clampi(36 + n * 30, 0, MAX(0, H - TASKBAR_H - w->h));
+    int rw0 = rail_w();
+    w->x = clampi(rw0 + (W - rw0 - w->w) / 2 - 70 + n * 30, rw0, MAX(rw0, W - w->w));
+    w->y = clampi(36 + n * 30, 0, MAX(0, H - w->h));
     w->tty = tty_alloc(&w->term, w);
     if (!w->tty) {
         win_destroy(wi);
@@ -667,7 +816,7 @@ int gui_launch(int app)
     zorder[nz++] = wi;
     focus(wi);
     start_anim(w, ANIM_OPEN);
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
 
     const struct app_def *a = &apps[app];
     char *argv[4];
@@ -715,7 +864,7 @@ void gui_close_focused(void)
         close_window(f);
 }
 
-/* ---- the start menu ---- */
+/* ---- the command bar (docs/design/rail.md #3): replaces any start menu ---- */
 
 static bool contains_ci(const char *hay, const char *needle)
 {
@@ -731,42 +880,191 @@ static bool contains_ci(const char *hay, const char *needle)
     return !*needle;
 }
 
-static void refilter(void)
+/* a tiny integer expression evaluator for the inline calculator: + - * / and
+ * parens, left-to-right with standard precedence. Returns true and *out on
+ * success; kernel code has no float support, so results are integer-only
+ * (division truncates) -- fine for the "21*2" -> "= 42" style the spec shows. */
+struct calc_parser { const char *p; bool ok; };
+static int64_t calc_expr(struct calc_parser *cp);
+static void calc_skip(struct calc_parser *cp) { while (*cp->p == ' ') cp->p++; }
+static int64_t calc_atom(struct calc_parser *cp)
 {
-    nfiltered = 0;
-    for (int i = 0; i < APP_COUNT; i++)
-        if (contains_ci(apps[i].name, search))
-            filtered[nfiltered++] = i;
-    menu_sel = nfiltered ? 0 : -1;
+    calc_skip(cp);
+    if (*cp->p == '(') {
+        cp->p++;
+        int64_t v = calc_expr(cp);
+        calc_skip(cp);
+        if (*cp->p == ')') cp->p++; else cp->ok = false;
+        return v;
+    }
+    if (*cp->p == '-') { cp->p++; return -calc_atom(cp); }
+    if (*cp->p == '+') { cp->p++; return calc_atom(cp); }
+    if (*cp->p < '0' || *cp->p > '9') { cp->ok = false; return 0; }
+    int64_t v = 0;
+    while (*cp->p >= '0' && *cp->p <= '9') { v = v * 10 + (*cp->p - '0'); cp->p++; }
+    return v;
+}
+static int64_t calc_term(struct calc_parser *cp)
+{
+    int64_t v = calc_atom(cp);
+    for (;;) {
+        calc_skip(cp);
+        if (*cp->p == '*') { cp->p++; v *= calc_atom(cp); }
+        else if (*cp->p == '/') { cp->p++; int64_t d = calc_atom(cp); v = d ? v / d : 0; if (!d) cp->ok = false; }
+        else break;
+    }
+    return v;
+}
+static int64_t calc_expr(struct calc_parser *cp)
+{
+    int64_t v = calc_term(cp);
+    for (;;) {
+        calc_skip(cp);
+        if (*cp->p == '+') { cp->p++; v += calc_term(cp); }
+        else if (*cp->p == '-') { cp->p++; v -= calc_term(cp); }
+        else break;
+    }
+    return v;
+}
+static bool calc_eval(const char *q, int64_t *out)
+{
+    bool has_op = false, has_digit = false;
+    for (const char *c = q; *c; c++) {
+        if (*c >= '0' && *c <= '9') has_digit = true;
+        else if (strchr("+-*/(). ", *c)) { if (strchr("+-*/", *c)) has_op = true; }
+        else return false;
+    }
+    if (!has_digit || !has_op)
+        return false;
+    struct calc_parser cp = { q, true };
+    int64_t v = calc_expr(&cp);
+    calc_skip(&cp);
+    if (!cp.ok || *cp.p)
+        return false;
+    *out = v;
+    return true;
 }
 
-static void set_menu(bool open)
+static const char *const settings_keywords[] = { "wifi", "wallpaper", "display", "about" };
+
+static void cmdbar_refresh(void)
 {
-    if (menu_open == open)
+    nresults = 0;
+    const char *q = cmdbar_query;
+    if (q[0] == '>') {
+        const char *cmd = q + 1;
+        while (*cmd == ' ') cmd++;
+        struct cmdbar_result *r = &results[nresults++];
+        r->kind = RES_RUN;
+        ksnprintf(r->text, sizeof r->text, "Run: %s", cmd[0] ? cmd : "(nothing)");
+        r->sub[0] = 0;
+    } else if (q[0] == '?') {
+        const char *words = q + 1;
+        while (*words == ' ') words++;
+        struct cmdbar_result *r = &results[nresults++];
+        r->kind = RES_SEARCH;
+        ksnprintf(r->text, sizeof r->text, "Search the web for \"%s\"", words);
+        r->sub[0] = 0;
+    } else {
+        int64_t v;
+        if (q[0] && calc_eval(q, &v)) {
+            struct cmdbar_result *r = &results[nresults++];
+            r->kind = RES_CALC;
+            ksnprintf(r->text, sizeof r->text, "%s", q);
+            ksnprintf(r->sub, sizeof r->sub, "= %lld", (long long)v);
+        }
+        for (int i = 0; i < APP_COUNT && nresults < (int)ARRAY_SIZE(results); i++)
+            if (!q[0] || contains_ci(apps[i].name, q)) {
+                struct cmdbar_result *r = &results[nresults++];
+                r->kind = RES_APP;
+                r->app = i;
+                strlcpy(r->text, apps[i].name, sizeof r->text);
+                r->sub[0] = 0;
+            }
+        if (q[0])
+            for (size_t k = 0; k < ARRAY_SIZE(settings_keywords) && nresults < (int)ARRAY_SIZE(results); k++)
+                if (contains_ci(settings_keywords[k], q)) {
+                    struct cmdbar_result *r = &results[nresults++];
+                    r->kind = RES_SETTINGS;
+                    r->app = APP_SETTINGS;
+                    ksnprintf(r->text, sizeof r->text, "Settings");
+                    ksnprintf(r->sub, sizeof r->sub, "%s", settings_keywords[k]);
+                }
+        if (q[0] && nresults == 0) {
+            struct cmdbar_result *r = &results[nresults++];
+            r->kind = RES_SEARCH;
+            ksnprintf(r->text, sizeof r->text, "Search the web for \"%s\"", q);
+            r->sub[0] = 0;
+        }
+    }
+    if (nresults > CMDBAR_MAXROWS)
+        nresults = CMDBAR_MAXROWS;
+    cmdbar_sel = nresults ? 0 : -1;
+}
+
+static void set_cmdbar(bool open)
+{
+    if (cmdbar_open == open)
         return;
-    menu_open = open;
-    power_popup = false;
-    search_len = 0;
-    search[0] = 0;
-    refilter();
-    menu_t0 = timer_ticks();
-    add_damage(menu_outer());
-    add_damage(taskbar_rect());
+    cmdbar_open = open;
+    if (open) {
+        cmdbar_closing = false;
+        cmdbar_len = 0;
+        cmdbar_query[0] = 0;
+        cmdbar_refresh();
+        cmdbar_t0 = timer_ticks();
+    } else {
+        cmdbar_closing = true;               /* fade out instead of vanishing instantly */
+        cmdbar_close_t0 = timer_ticks();
+    }
+    add_damage(cmdbar_outer());
+    add_damage(rail_rect());
+}
+
+/* The Status sheet's own slide open/close (docs/design/rail.md #5),
+ * mirroring set_cmdbar's fade/slide-out-instead-of-vanishing pattern. */
+static void set_status(bool open)
+{
+    if (status_open == open)
+        return;
+    status_open = open;
+    if (open) {
+        status_closing = false;
+        status_t0 = timer_ticks();
+    } else {
+        status_closing = true;
+        status_close_t0 = timer_ticks();
+    }
+    add_damage((struct rect){ 0, 0, W, H });
 }
 
 void gui_toggle_menu(void)
 {
-    if (active)
-        set_menu(!menu_open);
+    if (active && !locked)
+        set_cmdbar(!cmdbar_open);
+}
+
+void gui_switch_workspace(int dir)
+{
+    if (!active || locked || !dir)
+        return;
+    ensure_ws_snap();
+    render_desktop_ws(&ws_snap[0], current_ws);
+    current_ws = (current_ws + dir + NWORKSPACES) % NWORKSPACES;
+    render_desktop_ws(&ws_snap[1], current_ws);
+    ws_slide_dir = dir;
+    ws_sliding = true;
+    ws_anim_t0 = timer_ticks();
+    add_damage((struct rect){ 0, 0, W, H });
 }
 
 static void message_screen(const char *line1, const char *line2)
 {
     struct surface *s = back;
     s->clip = (struct rect){ 0, 0, W, H };
-    gfx_vgradient(s, 0, 0, W, H, 0x141B2E, 0x0B0E17);
-    gfx_image(s, W / 2 - 24, H / 2 - 90, &icons[ICON_LOGO][ICON_48], 255);
-    text_draw_center(s, (struct rect){ 0, H / 2 - 20, W, 30 }, &font_large, line1, TEXT);
+    gfx_fill(s, 0, 0, W, H, THEME_BG_BASE);
+    gfx_image(s, W / 2 - 20, H / 2 - 90, &icons[ICON_LOGO][ICON_48], 255);
+    text_draw_center(s, (struct rect){ 0, H / 2 - 20, W, 30 }, &font_large, line1, TEXT_HI);
     if (line2)
         text_draw_center(s, (struct rect){ 0, H / 2 + 16, W, 20 }, &font_ui, line2, TEXT_DIM);
     fb_blit((struct rect){ 0, 0, W, H });
@@ -788,95 +1086,226 @@ static void power_action(int which)
         hlt();
 }
 
+static void launch_terminal_cmd(const char *cmd)
+{
+    int wi = -1;
+    for (int i = 0; i < MAXWIN; i++)
+        if (!wins[i].used) { wi = i; break; }
+    if (wi < 0)
+        return;
+    struct gwin *w = &wins[wi];
+    memset(w, 0, sizeof *w);
+    int cw = 80 * 8 + 2 * PAD_X, ch = 25 * 16 + 2 * PAD_Y;
+    if (!alloc_term_buffers(w, cw, ch, false))
+        return;
+    w->used = true;
+    w->kind = WIN_TERM;
+    w->app = APP_TERMINAL;
+    w->icon = ICON_TERMINAL;
+    w->workspace = current_ws;
+    strlcpy(w->title, "Terminal", sizeof w->title);
+    w->w = cw;
+    w->h = ch + TITLE_H;
+    int n = cascade++ % 6;
+    int rw = rail_w();
+    w->x = clampi(rw + (W - rw - w->w) / 2 + n * 30, rw, MAX(rw, W - w->w));
+    w->y = clampi(36 + n * 30, 0, MAX(0, H - w->h));
+    w->tty = tty_alloc(&w->term, w);
+    if (!w->tty) { win_destroy(wi); return; }
+    zorder[nz++] = wi;
+    focus(wi);
+    start_anim(w, ANIM_OPEN);
+    add_damage(rail_rect());
+    char *argv[3] = { "/bin/sh", "-c", (char *)cmd };
+    int pid = proc_spawn("/bin/sh", argv, 3, w->tty, 1);
+    if (pid >= 0) {
+        w->pid = pid;
+        w->tty->owner_pid = pid;
+        w->tty->fg_pgid = pid;
+    }
+}
+
 static void launch_selected(void)
 {
-    if (menu_sel >= 0 && menu_sel < nfiltered) {
-        int app = filtered[menu_sel];
-        set_menu(false);
-        gui_launch(app);
+    if (cmdbar_sel < 0 || cmdbar_sel >= nresults)
+        return;
+    struct cmdbar_result *r = &results[cmdbar_sel];
+    switch (r->kind) {
+    case RES_APP:
+        set_cmdbar(false);
+        gui_launch(r->app);
+        break;
+    case RES_SETTINGS:
+        set_cmdbar(false);
+        gui_launch(APP_SETTINGS);
+        break;
+    case RES_RUN: {
+        char cmd[48];
+        strlcpy(cmd, cmdbar_query + 1, sizeof cmd);
+        const char *c = cmd;
+        while (*c == ' ') c++;
+        set_cmdbar(false);
+        if (*c)
+            launch_terminal_cmd(c);
+        else
+            gui_launch(APP_TERMINAL);
+        break;
+    }
+    case RES_SEARCH: {
+        char url[128];
+        const char *q = cmdbar_query[0] == '?' ? cmdbar_query + 1 : cmdbar_query;
+        while (*q == ' ') q++;
+        ksnprintf(url, sizeof url, "https://html.duckduckgo.com/html/?q=%s", q);
+        set_cmdbar(false);
+        char *argv[2] = { (char *)apps[APP_BROWSER].path, url };
+        proc_spawn(apps[APP_BROWSER].path, argv, 2, tty_console(), 1);
+        break;
+    }
+    case RES_CALC:
+        /* Enter copies the result -- no clipboard yet; leave the bar open
+         * showing the answer (a no-op is safer than a half-built clipboard). */
+        break;
     }
 }
 
 void gui_menu_key(int key)
 {
-    if (!menu_open)
+    if (!cmdbar_open)
         return;
-    int old = menu_sel;
+    int old = cmdbar_sel;
     switch (key) {
     case MENU_KEY_ESC:
-        if (power_popup) {
-            power_popup = false;
-            add_damage(menu_outer());
-        } else {
-            set_menu(false);
-        }
+        set_cmdbar(false);
         return;
     case MENU_KEY_ENTER:
         launch_selected();
         return;
-    case MENU_KEY_LEFT:  if (menu_sel > 0) menu_sel--; break;
-    case MENU_KEY_RIGHT: if (menu_sel + 1 < nfiltered) menu_sel++; break;
-    case MENU_KEY_UP:    if (menu_sel >= MENU_COLS) menu_sel -= MENU_COLS; break;
-    case MENU_KEY_DOWN:  if (menu_sel + MENU_COLS < nfiltered) menu_sel += MENU_COLS; break;
+    case MENU_KEY_UP:   if (cmdbar_sel > 0) cmdbar_sel--; break;
+    case MENU_KEY_DOWN: if (cmdbar_sel + 1 < nresults) cmdbar_sel++; break;
+    default: break;
     }
-    if (old != menu_sel)
-        add_damage(menu_rect());
+    if (old != cmdbar_sel)
+        add_damage(cmdbar_outer());
 }
 
 void gui_menu_char(char c)
 {
-    if (!menu_open)
+    if (!cmdbar_open)
         return;
     if (c == '\b' || c == 0x7F) {
-        if (search_len)
-            search[--search_len] = 0;
-    } else if ((uint8_t)c >= 32 && (uint8_t)c < 127 && search_len < (int)sizeof search - 1) {
-        search[search_len++] = c;
-        search[search_len] = 0;
+        if (cmdbar_len)
+            cmdbar_query[--cmdbar_len] = 0;
+    } else if ((uint8_t)c >= 32 && (uint8_t)c < 127 && cmdbar_len < (int)sizeof cmdbar_query - 1) {
+        cmdbar_query[cmdbar_len++] = c;
+        cmdbar_query[cmdbar_len] = 0;
     } else {
         return;
     }
-    refilter();
-    add_damage(menu_rect());
+    cmdbar_refresh();
+    add_damage(cmdbar_outer());
 }
 
 /* ---- drawing ---- */
 
-static void build_wallpaper(void)
+/* cheap deterministic per-pixel noise: +-2 LSB film grain (docs/design/
+ * rail.md #6) so the wallpaper's smooth gradients/glows don't band. */
+static uint32_t bloom_hash(int x, int y)
 {
-    static const uint32_t palettes[3][5] = {
-        { 0x141B2E, 0x0A0D16, 0x3D6BD8, 0x7B4FD1, 0x1FA6A0 },   /* night  */
-        { 0x2A1628, 0x120A12, 0xE0703A, 0xC0306A, 0x6A3FD0 },   /* sunset */
-        { 0x0F2420, 0x07110F, 0x2FA36B, 0x1F7FA6, 0x9BC53D },   /* forest */
-    };
-    const uint32_t *pal = palettes[wallpaper_preset];
-    struct { int x, y, r; uint32_t c; int strength; } glow[3] = {
-        { W * 3 / 4, H / 4, H * 9 / 10, pal[2], 150 },
-        { W / 5, H * 4 / 5, H * 7 / 10, pal[3], 110 },
-        { W / 2, H + H / 5, H * 6 / 10, pal[4], 80 },
-    };
-    for (int y = 0; y < H; y++) {
-        uint32_t base = rgb_mix(pal[0], pal[1], y * 255 / (H - 1));
-        for (int x = 0; x < W; x++) {
-            int r = (base >> 16) & 0xFF, g = (base >> 8) & 0xFF, b = base & 0xFF;
-            for (int k = 0; k < 3; k++) {
-                int64_t dx = x - glow[k].x, dy = y - glow[k].y;
-                int64_t d2 = dx * dx + dy * dy, r2 = (int64_t)glow[k].r * glow[k].r;
-                if (d2 >= r2)
-                    continue;
-                int t = (int)(256 - d2 * 256 / r2);
-                t = t * t >> 8;
-                int s = t * glow[k].strength >> 8;
-                r += (int)((glow[k].c >> 16) & 0xFF) * s >> 8;
-                g += (int)((glow[k].c >> 8) & 0xFF) * s >> 8;
-                b += (int)(glow[k].c & 0xFF) * s >> 8;
-            }
-            wallpaper[(size_t)y * W + x] = ((uint32_t)MIN(r, 255) << 16) | ((uint32_t)MIN(g, 255) << 8) | (uint32_t)MIN(b, 255);
+    uint32_t h = (uint32_t)(x * 374761393 + y * 668265263);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+/* One soft radial glow (falloff^2, heavy) blended additively onto the base. */
+static void wallpaper_glow(int cx, int cy, int radius, uint32_t c, int strength)
+{
+    int64_t r2 = (int64_t)radius * radius;
+    int x0 = MAX(0, cx - radius), x1 = MIN(W, cx + radius);
+    int y0 = MAX(0, cy - radius), y1 = MIN(H, cy + radius);
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            int64_t dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+            if (d2 >= r2)
+                continue;
+            int t = (int)(256 - d2 * 256 / r2);
+            t = t * t >> 8;
+            int s = t * strength >> 8;
+            uint32_t *px = &wallpaper[(size_t)y * W + x];
+            int r = (int)((*px >> 16) & 0xFF) + ((int)((c >> 16) & 0xFF) * s >> 8);
+            int g = (int)((*px >> 8) & 0xFF) + ((int)((c >> 8) & 0xFF) * s >> 8);
+            int b = (int)(*px & 0xFF) + ((int)(c & 0xFF) * s >> 8);
+            *px = ((uint32_t)MIN(r, 255) << 16) | ((uint32_t)MIN(g, 255) << 8) | (uint32_t)MIN(b, 255);
         }
     }
-    struct surface ws = { wallpaper, W, H, W, { 0, 0, W, H } };
-    const char *mark = "Monis";
-    text_draw_a(&ws, W - text_width(&font_large, mark) - 28, H - TASKBAR_H - 44, &font_large, mark, 0xFFFFFF, 60);
+}
+
+/* docs/design/rail.md #6: "Graphite Glow" (preset 0, default), "Ember"
+ * (preset 1, warmer/centred), "Slate" (preset 2, neutral/no glow), "Night"
+ * (preset 3, near-black + a thin amber horizon line). No photos. */
+static void build_wallpaper(void)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            wallpaper[(size_t)y * W + x] = THEME_BG_BASE;
+
+    switch (wallpaper_preset) {
+    case 0:                                                      /* Graphite Glow */
+        wallpaper_glow(W * 88 / 100, -H * 8 / 100, W * 70 / 100, THEME_ACCENT, 23);
+        wallpaper_glow(-W * 6 / 100, H * 96 / 100, W * 42 / 100, THEME_INFO, 13);
+        break;
+    case 1:                                                      /* Ember */
+        wallpaper_glow(W / 2, H * 46 / 100, W * 55 / 100, 0xE8833A, 30);
+        wallpaper_glow(W * 90 / 100, H * 10 / 100, W * 30 / 100, THEME_ACCENT, 16);
+        break;
+    case 2:                                                      /* Slate: neutral, no glow */
+        break;
+    case 3:                                                      /* Night: near-black + a thin amber horizon */
+        for (int x = 0; x < W; x++)
+            for (int dy = -1; dy <= 1; dy++) {
+                int y = H * 62 / 100 + dy;
+                if (y >= 0 && y < H)
+                    wallpaper[(size_t)y * W + x] = rgb_mix(THEME_BG_BASE, THEME_ACCENT, dy == 0 ? 90 : 30);
+            }
+        break;
+    }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint32_t *px = &wallpaper[(size_t)y * W + x];
+            int n = (int)(bloom_hash(x, y) & 5) - 2;   /* -2..2 LSB dither */
+            int r = clampi((int)((*px >> 16) & 0xFF) + n, 0, 255);
+            int g = clampi((int)((*px >> 8) & 0xFF) + n, 0, 255);
+            int b = clampi((int)(*px & 0xFF) + n, 0, 255);
+            *px = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+        }
+}
+
+/* Lock screen (docs/design/rail.md #5): bg.base with the wallpaper glow,
+ * Inter 72 Light clock centred, the date below, a small amber orbit mark +
+ * "MONIS" caps at the bottom. Any key/click fades the desktop in (240ms,
+ * driven by gui_mouse/gui_app_key clearing `locked`; see draw_lock_screen's
+ * caller in compose()). */
+static void draw_lock_screen(struct surface *s)
+{
+    for (int y = 0; y < H; y++)
+        memcpy(&s->px[(size_t)y * s->stride], &wallpaper[(size_t)y * W], (size_t)W * 4);
+    gfx_rrect(s, 0, 0, W, H, 0, THEME_BG_BASE, 130);
+
+    struct rtc_time tm;
+    rtc_to_time(rtc_now(), &tm);
+    char hm[8], date[24];
+    ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
+    ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
+
+    int cy = H / 2 - 110;
+    text_draw_center(s, (struct rect){ 0, cy, W, font_clock.line_h }, &font_clock, hm, TEXT_HI);
+    text_draw_center(s, (struct rect){ 0, cy + font_clock.line_h + 6, W, 20 }, &font_ui, date, TEXT_DIM);
+
+    int by = H - 64;
+    const char *mark = "MONIS";
+    int mw = text_width(&font_caps, mark);
+    int mx0 = W / 2 - (mw + 26) / 2;
+    gfx_image_tint(s, mx0, by - 2, &icons[ICON_LOGO][ICON_40], ACCENT, 255);
+    text_draw(s, mx0 + 26, by + 2, &font_caps, mark, TEXT_DIM);
 }
 
 static void shadow_text(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c)
@@ -904,6 +1333,8 @@ static void draw_icon_label(struct surface *s, struct rect r, int y, const char 
 
 static void draw_icons(struct surface *s)
 {
+    if (!show_desktop_icons)
+        return;
     for (int i = 0; i < APP_COUNT; i++) {
         struct rect r = icon_rect(i);
         if (rect_empty(rect_intersect(r, s->clip)))
@@ -918,52 +1349,87 @@ static void draw_icons(struct surface *s)
     }
 }
 
-static void title_button(struct surface *s, struct rect r, int part, bool hotb, bool fcs, bool maxed, bool last)
+/* Windows 11-style caption buttons: 46x36 hit areas, 10px glyphs drawn with
+ * 1px lines. Hover: white @8% for minimise/maximise; close hovers solid red
+ * with a white glyph. */
+/* The three idle dots (docs/design/rail.md #4) become glyph buttons only
+ * while the pointer is over the top region; close hover uses danger. */
+static void title_button(struct surface *s, struct rect r, int part, bool hotb, bool fcs, bool maxed, bool topregion_hot)
 {
-    uint32_t glyph = fcs ? TEXT : TEXT_DIM;
-    if (hotb) {
-        uint32_t bg = part == P_CLOSE ? CLOSE_HOT : HOVER;
-        gfx_rrect_ex(s, r.x, r.y, r.w, r.h, last ? RADIUS : 0, bg, bg, 255, CORNER_TR);
-        if (part == P_CLOSE)
-            glyph = 0xFFFFFF;
+    if (!topregion_hot) {
+        gfx_circle_aa(s, r.x + r.w / 2, r.y + r.h / 2, WIN_DOT / 2, TEXT_FAINT, 255);
+        return;
+    }
+    uint32_t glyph = fcs ? TEXT_HI : TEXT_DIM;
+    if (part == P_CLOSE) {
+        gfx_rrect(s, r.x, r.y, r.w, r.h, CTRL_RADIUS, hotb ? CLOSE_HOT : RAISED_BG, hotb ? 255 : 160);
+        glyph = hotb ? 0xFFFFFF : glyph;
+    } else if (hotb) {
+        gfx_rrect(s, r.x, r.y, r.w, r.h, CTRL_RADIUS, RAISED_BG, 220);
     }
     int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
     if (part == P_CLOSE) {
-        gfx_line_aa(s, cx - 5, cy - 5, cx + 5, cy + 5, glyph, 255);
-        gfx_line_aa(s, cx + 5, cy - 5, cx - 5, cy + 5, glyph, 255);
+        gfx_line_aa(s, cx - 4, cy - 4, cx + 4, cy + 4, glyph, 255);
+        gfx_line_aa(s, cx + 4, cy - 4, cx - 4, cy + 4, glyph, 255);
     } else if (part == P_MAX) {
         if (maxed) {
-            gfx_rrect_outline(s, cx - 3, cy - 6, 9, 9, 1, glyph, 255);
-            gfx_fill(s, cx - 6, cy - 3, 9, 9, fcs ? TITLE_FOCUS : TITLE_BLUR);
-            gfx_rrect_outline(s, cx - 6, cy - 3, 9, 9, 1, glyph, 255);
+            gfx_rrect_outline(s, cx - 3, cy - 5, 8, 8, 1, glyph, 255);
+            gfx_rrect_outline(s, cx - 5, cy - 3, 8, 8, 1, glyph, 255);
         } else {
-            gfx_rrect_outline(s, cx - 5, cy - 5, 11, 11, 2, glyph, 255);
+            gfx_rrect_outline(s, cx - 5, cy - 5, 10, 10, 2, glyph, 255);
         }
     } else {
-        gfx_fill(s, cx - 5, cy, 11, 1, glyph);
+        gfx_fill(s, cx - 5, cy, 10, 1, glyph);
     }
 }
 
-/* Draws window wi with its top-left corner at (ox, oy). */
+/* Draws window wi with its top-left corner at (ox, oy). shadow_alpha <= 0
+ * disables the shadow (used when drawing into the offscreen anim layer,
+ * whose own shadow is cast separately so it can fade with the window).
+ * docs/design/rail.md #4: a frameless card, one surface for body + top
+ * region, a 3px app-accent top edge, caps title, dots-become-buttons. */
 static void draw_window_at(struct surface *s, int wi, int ox, int oy, bool fcs, int shadow_alpha)
 {
     struct gwin *w = &wins[wi];
     int r = w->maximized ? 0 : RADIUS;
-    if (shadow_alpha > 0 && !w->maximized)
-        gfx_shadow(s, ox, oy + 3, w->w, w->h, r, SHADOW, shadow_alpha);
-    uint32_t tb = fcs ? TITLE_FOCUS : TITLE_BLUR;
-    gfx_rrect_ex(s, ox, oy, w->w, TITLE_H, r, tb, tb, 255, CORNER_TL | CORNER_TR);
-    gfx_image(s, ox + 12, oy + (TITLE_H - 16) / 2, &icons[w->icon][ICON_16], fcs ? 255 : 170);
-    text_draw_fit(s, ox + 36, oy + (TITLE_H - font_ui_bold.line_h) / 2, w->w - 36 - 3 * BTN_W - 8,
-                  &font_ui_bold, w->title, fcs ? TEXT : TEXT_DIM);
+    if (shadow_alpha > 0 && !w->maximized) {
+        int size = fcs ? THEME_SHADOW_SIZE_FOCUS : THEME_SHADOW_SIZE_BLUR;
+        gfx_shadow(s, ox, oy + THEME_SHADOW_YOFF, w->w, w->h, r, size, shadow_alpha);
+    }
+    /* one surface for the whole card (top region + body): same colour */
+    gfx_rrect_ex(s, ox, oy, w->w, w->h, r, TITLE_FOCUS, TITLE_FOCUS, 255, CORNER_ALL);
+    /* the 3px app-accent top edge, inside the rounded corners: clip to the
+     * strip's own band so the rounded-rect's corner curvature stays correct
+     * without also touching the body colour beneath it. */
+    uint32_t accent = apps[w->app >= 0 && w->app < APP_COUNT ? w->app : APP_TERMINAL].accent;
+    struct rect saved_clip = s->clip;
+    s->clip = rect_intersect(saved_clip, (struct rect){ ox, oy, w->w, WIN_ACCENT_EDGE });
+    gfx_rrect_ex(s, ox, oy, w->w, WIN_ACCENT_EDGE + r, r, accent, accent, fcs ? 255 : 140, CORNER_TL | CORNER_TR);
+    s->clip = saved_clip;
+    text_draw_fit(s, ox + 16, oy + (TITLE_H - font_caps.line_h) / 2, w->w - 32 - 3 * (WIN_BTN + 4),
+                  &font_caps, w->title, fcs ? TEXT_HI : TEXT_DIM);
+    bool top_hot = hot.kind == T_WIN && hot.index == wi &&
+                   (hot.part == P_TITLE || hot.part == P_CLOSE || hot.part == P_MAX || hot.part == P_MIN);
     static const int parts[3] = { P_CLOSE, P_MAX, P_MIN };
     for (int k = 0; k < 3; k++) {
-        struct rect br = { ox + w->w - (k + 1) * BTN_W, oy, BTN_W, TITLE_H };
+        struct rect br = button_rect(w, k);
+        br.x = ox + (br.x - w->x);
+        br.y = oy + (br.y - w->y);
         bool hb = hot.kind == T_WIN && hot.index == wi && hot.part == parts[k];
-        title_button(s, br, parts[k], hb, fcs, w->maximized, k == 0 && !w->maximized);
+        title_button(s, br, parts[k], hb, fcs, w->maximized, top_hot);
     }
-    gfx_copy_rounded(s, ox, oy + TITLE_H, &w->content, r, CORNER_BL | CORNER_BR);
-    gfx_rrect_outline(s, ox, oy, w->w, w->h, r, fcs ? EDGE_FOCUS : EDGE_BLUR, 255);
+    /* B1 fix: a WIN_APP window that has never presented a frame (just
+     * opened, or mid-resize waiting on its owner) must show a solid surface
+     * colour instead of whatever the compositor last blitted underneath --
+     * copying its (possibly stale/garbage) content buffer let the desktop
+     * show through. Once gui_app_present() runs at least once, draw the
+     * real content as before. */
+    if (w->kind == WIN_APP && !w->presented)
+        gfx_rrect_ex(s, ox, oy + TITLE_H, w->w, w->h - TITLE_H, r, TITLE_FOCUS, TITLE_FOCUS, 255,
+                     CORNER_BL | CORNER_BR);
+    else
+        gfx_copy_rounded(s, ox, oy + TITLE_H, &w->content, r, CORNER_BL | CORNER_BR);
+    gfx_rrect_outline(s, ox, oy, w->w, w->h, r, EDGE_PANEL, 255);
 }
 
 static void draw_animated(struct surface *s, int wi, bool fcs)
@@ -980,120 +1446,358 @@ static void draw_animated(struct surface *s, int wi, bool fcs)
     alpha = clampi(alpha, 0, 255);
     w->layer.clip = (struct rect){ 0, 0, w->w, w->h };
     draw_window_at(&w->layer, wi, 0, 0, fcs, 0);
-    if (!w->maximized)
-        gfx_shadow(s, w->x, w->y + dy + 3, w->w, w->h, RADIUS, SHADOW, 90 * alpha / 255);
+    if (!w->maximized) {
+        int size = fcs ? THEME_SHADOW_SIZE_FOCUS : THEME_SHADOW_SIZE_BLUR;
+        int base = fcs ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR;
+        gfx_shadow(s, w->x, w->y + dy + THEME_SHADOW_YOFF, w->w, w->h, RADIUS, size, base * alpha / 255);
+    }
     gfx_blend_surface(s, w->x, w->y + dy, &w->layer, alpha, w->maximized ? 0 : RADIUS);
 }
 
-static void draw_taskbar(struct surface *s)
+/* Renders workspace `ws`'s full desktop content (wallpaper + icons +
+ * windows) into an off-screen snapshot so gui_switch_workspace can capture
+ * the outgoing and incoming workspaces once and compose() can slide the two
+ * snapshots past each other (docs/design/rail.md #4: 220ms horizontal
+ * slide). The rail, cursor, command bar and status sheet are drawn on top
+ * separately and never slide. */
+static void render_desktop_ws(struct surface *s, int ws)
 {
-    struct rect tb = taskbar_rect();
-    if (rect_empty(rect_intersect(tb, s->clip)))
-        return;
-    gfx_blend(s, 0, tb.y, W, TASKBAR_H, 0x101116, 218);
-    gfx_blend(s, 0, tb.y, W, 1, 0xFFFFFF, 24);
-
-    int list[MAXWIN];
-    int n = taskbar_windows(list);
+    s->clip = (struct rect){ 0, 0, W, H };
+    for (int y = 0; y < H; y++)
+        memcpy(&s->px[(size_t)y * s->stride], &wallpaper[(size_t)y * W], (size_t)W * 4);
+    draw_icons(s);
     int f = focused();
-    struct rect sr = task_item_rect(0, n);
-    if (menu_open || hot.kind == T_START)
-        gfx_rrect(s, sr.x, sr.y, sr.w, sr.h, 8, 0xFFFFFF, menu_open ? 34 : 22);
-    gfx_image(s, sr.x + 6, sr.y + 4, &icons[ICON_LOGO][ICON_32], 255);
-    for (int k = 0; k < n; k++) {
-        struct rect r = task_item_rect(k + 1, n);
-        struct gwin *w = &wins[list[k]];
-        bool is_focus = list[k] == f;
-        bool hv = hot.kind == T_TASKWIN && hot.index == list[k];
-        if (is_focus || hv)
-            gfx_rrect(s, r.x, r.y, r.w, r.h, 8, 0xFFFFFF, is_focus ? 26 : 18);
-        gfx_image(s, r.x + 6, r.y + 4, &icons[w->icon][ICON_32], w->minimized ? 160 : 255);
-        int pw = is_focus ? 16 : 6;
-        gfx_rrect(s, r.x + (r.w - pw) / 2, r.y + r.h - 4, pw, 3, 1, is_focus ? ACCENT : 0x9AA3B0, 255);
+    for (int i = 0; i < nz; i++) {
+        int wi = zorder[i];
+        struct gwin *w = &wins[wi];
+        if (!w->used || w->hidden || (w->minimized && w->anim != ANIM_MIN) || w->workspace != ws)
+            continue;
+        if (w->anim)
+            draw_animated(s, wi, wi == f);
+        else
+            draw_window_at(s, wi, w->x, w->y, wi == f,
+                           wi == f ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR);
     }
+}
+
+static void ensure_ws_snap(void)
+{
+    if (ws_snap[0].px)
+        return;
+    for (int i = 0; i < 2; i++) {
+        ws_snap[i].px = kmalloc((size_t)W * H * 4);
+        ws_snap[i].w = W;
+        ws_snap[i].h = H;
+        ws_snap[i].stride = W;
+        ws_snap[i].clip = (struct rect){ 0, 0, W, H };
+    }
+}
+
+/* A small rounded label chip to the RIGHT of the rail, on hover
+ * (docs/design/rail.md #2: "a label chip to the right of the rail after
+ * 400ms"). */
+static void draw_rail_label(struct surface *s, int cy, const char *label)
+{
+    int tw = text_width(&font_ui, label);
+    struct rect r = { rail_w() + 8, cy - 12, tw + 20, 24 };
+    gfx_shadow(s, r.x, r.y + 2, r.w, r.h, ROW_RADIUS, 8, 90);
+    gfx_rrect(s, r.x, r.y, r.w, r.h, ROW_RADIUS, PANEL_BG, 245);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, ROW_RADIUS, EDGE_PANEL, 255);
+    text_draw(s, r.x + 10, r.y + (r.h - font_ui.line_h) / 2, &font_ui, label, TEXT_HI);
+}
+
+/* The rail (docs/design/rail.md #2): left edge, full height, replaces the
+ * dock, the tray pill and the Quick Settings entry point. */
+static void draw_rail(struct surface *s)
+{
+    struct rect rr = rail_rect();
+    if (rect_empty(rect_intersect(rr, s->clip)))
+        return;
+    gfx_fill(s, rr.x, rr.y, rr.w, rr.h, RAIL_BG);
+    gfx_fill(s, rr.w - 1, 0, 1, H, EDGE_PANEL);
+
+    struct rect mr = rail_mark_rect();
+    bool mark_hv = hot.kind == T_RAIL_MARK;
+    if (mark_hv || cmdbar_open)
+        gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, RAIL_ICON_R, RAISED_BG, cmdbar_open ? 220 : 140);
+    gfx_image_tint(s, mr.x + (mr.w - RAIL_MARK) / 2, mr.y + (mr.h - RAIL_MARK) / 2, &icons[ICON_LOGO][ICON_48],
+                   ACCENT, 255);
+
+    int list[APP_COUNT];
+    int n = rail_apps(list);
+    int f = focused();
+    for (int k = 0; k < n; k++) {
+        int app = list[k];
+        struct rect r = rail_item_rect(k);
+        int wl[MAXWIN];
+        int nw = app_windows(app, wl);
+        bool running = nw > 0;
+        bool win_focused = false;
+        for (int i = 0; i < nw; i++)
+            if (wl[i] == f) { win_focused = true; break; }
+        bool hv = hot.kind == T_RAIL_APP && hot.index == k;
+        if (hv || win_focused)
+            gfx_rrect(s, r.x, r.y, r.w, r.h, RAIL_ICON_R, RAISED_BG, win_focused ? 220 : 140);
+        uint32_t tint = win_focused ? apps[app].accent : (hv ? TEXT_HI : TEXT_DIM);
+        gfx_image_tint(s, r.x + (r.w - 24) / 2, r.y + (r.h - 24) / 2, &icons[apps[app].icon][ICON_40], tint, 255);
+        if (running)
+            gfx_fill(s, 0, r.y + (r.h - RAIL_RUN_H) / 2, RAIL_RUN_W, RAIL_RUN_H, ACCENT);
+        if (hv && timer_ticks() - rail_hover_t0 >= HOVER_LABEL_MS)
+            draw_rail_label(s, r.y + r.h / 2, apps[app].name);
+    }
+
+    for (int i = 0; i < NWORKSPACES; i++) {
+        struct rect wr = rail_ws_bar_rect(i);
+        bool occupied = false;
+        for (int wi = 0; wi < MAXWIN; wi++)
+            if (wins[wi].used && !wins[wi].closing && wins[wi].workspace == i)
+                occupied = true;
+        uint32_t c = i == current_ws ? ACCENT : (occupied ? TEXT_DIM : TEXT_FAINT);
+        gfx_fill(s, wr.x, wr.y, wr.w, wr.h, c);
+    }
+
+    struct rect sr = rail_status_rect();
+    if (hot.kind == T_RAIL_STATUS || status_open)
+        gfx_fill(s, sr.x, sr.y, sr.w, 2, EDGE_PANEL);
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof wst);
+    wifi_ctl(WIFI_STATUS, &wst, 1);
+    int wifi_icon = ICON_WIFI0;
+    if (wst.state == WIFI_S_CONNECTED)
+        wifi_icon = ICON_WIFI3;
+    int rw = rail_w();
+    gfx_image_tint(s, (rw - 20) / 2, sr.y + 8, &icons[wifi_icon][ICON_32], TEXT_DIM, 255);
 
     struct rtc_time tm;
     rtc_to_time(rtc_now(), &tm);
-    char hm[8], date[16];
-    ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
-    ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
-    text_draw(s, W - 16 - text_width(&font_ui, hm), tb.y + 8, &font_ui, hm, TEXT);
-    text_draw(s, W - 16 - text_width(&font_ui, date), tb.y + 25, &font_ui, date, TEXT_DIM);
-    gfx_image(s, W - 118, tb.y + 16, &icons[ICON_NETWORK][ICON_16], 90);
+    char hh[4], mm[4], day[4];
+    ksnprintf(hh, sizeof hh, "%02u", tm.hour);
+    ksnprintf(mm, sizeof mm, "%02u", tm.minute);
+    ksnprintf(day, sizeof day, "%u", tm.day);
+    int ty = sr.y + 36;
+    text_draw_center(s, (struct rect){ 0, ty, rw, font_jbm13.line_h }, &font_jbm13, hh, TEXT);
+    text_draw_center(s, (struct rect){ 0, ty + font_jbm13.line_h + 2, rw, font_jbm13.line_h }, &font_jbm13, mm, TEXT);
+    text_draw_center(s, (struct rect){ 0, sr.y + sr.h - 16, rw, font_jbm11.line_h }, &font_jbm11, day, TEXT_DIM);
 }
 
-static void draw_menu(struct surface *s)
+/* The Status sheet (docs/design/rail.md #5): "slides out from the rail
+ * (anchored to the status block), 320px wide ... Network, Sound, Display,
+ * Power." Fixed-offset layout, shared by drawing and hit-testing. */
+#define STATUS_W    320
+#define STATUS_PAD  16
+static struct rect status_sheet_rect(void)
 {
-    if (rect_empty(rect_intersect(menu_outer(), s->clip)))
-        return;
-    struct rect m = menu_rect();
-    uint64_t t = timer_ticks() - menu_t0;
-    int p = t >= ANIM_MS ? 256 : (int)(t * 256 / ANIM_MS);
+    int h = 356;
+    int y = H - RAIL_STATUS_H - h - 8;
+    if (y < 8)
+        y = 8;
+    return (struct rect){ rail_w() + 8, y, STATUS_W, h };
+}
+static struct rect status_row(int y, int h)
+{
+    struct rect r = status_sheet_rect();
+    return (struct rect){ r.x + STATUS_PAD, r.y + y, r.w - 2 * STATUS_PAD, h };
+}
+static struct rect status_net_row(void)      { return status_row(38, 22); }
+static struct rect status_net_settings(void) { return status_row(64, 18); }
+static struct rect status_sound_slider(void) { return status_row(126, 18); }
+static struct rect status_disp_slider(void)  { return status_row(190, 18); }
+static struct rect status_power_row(int i)   { return status_row(254 + i * 34, 28); }
+
+static void slider_set_from_mouse(int index, int x)
+{
+    struct rect r = index == 0 ? status_sound_slider() : status_disp_slider();
+    int knob = 14, x0 = r.x + knob / 2, w = r.w - knob;
+    int v = w > 0 ? (x - x0) * 1000 / w : 0;
+    v = clampi(v, 0, 1000);
+    if (index == 0)
+        sound_level = v;
+    else
+        brightness_level = v;
+}
+
+/* `value` is 0..1000 (kernel code has no SSE/FPU access, so no float). */
+static void draw_slider(struct surface *s, struct rect r, int value, bool enabled, int hoveridx, int myidx)
+{
+    int cy = r.y + r.h / 2, knob = 14;
+    int x0 = r.x + knob / 2, w = r.w - knob;
+    int fillw = w * clampi(value, 0, 1000) / 1000;
+    uint32_t track = enabled ? EDGE_PANEL : rgb_mix(EDGE_PANEL, RAIL_BG, 40);
+    uint32_t fill = enabled ? ACCENT : TEXT_FAINT;
+    gfx_fill(s, x0, cy - 2, w, 4, track);
+    if (fillw > 0)
+        gfx_fill(s, x0, cy - 2, fillw, 4, fill);
+    bool hv = enabled && hoveridx == myidx;
+    gfx_circle_aa(s, x0 + fillw, cy, hv ? 8 : knob / 2, enabled ? (hv ? ACCENT_HOVER : 0xFFFFFF) : TEXT_FAINT, 255);
+}
+
+/* Status sheet (docs/design/rail.md #5): Network (current SSID/state +
+ * "Settings..."), Sound (visual-only slider: no audio driver exists yet),
+ * Display (brightness slider, visual), Power (Lock/Restart/Shut down). */
+static void draw_status_sheet(struct surface *s)
+{
+    struct rect r = status_sheet_rect();
+    uint64_t t = timer_ticks() - status_t0;
+    int p = t >= CMDBAR_ANIM_MS ? 256 : (int)(t * 256 / CMDBAR_ANIM_MS);
     int e = 256 - (256 - p) * (256 - p) / 256;
-    int dy = (256 - e) * 14 / 256;
-    m.y += dy;
-    gfx_shadow(s, m.x, m.y + 4, m.w, m.h, 12, 16, 120);
-    gfx_rrect(s, m.x, m.y, m.w, m.h, 12, PANEL_BG, 248);
-    gfx_rrect_outline(s, m.x, m.y, m.w, m.h, 12, 0x3A3F4B, 255);
+    if (status_closing) {
+        uint64_t ct = timer_ticks() - status_close_t0;
+        int cp = ct >= CMDBAR_ANIM_MS ? 256 : (int)(ct * 256 / CMDBAR_ANIM_MS);
+        e = 256 - (256 - (256 - cp) * (256 - cp) / 256);
+    }
+    int slide = (STATUS_W + 16) * (256 - e) / 256;
+    int ox = r.x - slide;
 
-    struct rect sb = search_rect();
-    sb.y += dy;
-    gfx_rrect(s, sb.x, sb.y, sb.w, sb.h, 8, 0x2A2D35, 255);
-    gfx_rrect_outline(s, sb.x, sb.y, sb.w, sb.h, 8, search_len ? ACCENT : 0x3A3F4B, 255);
-    gfx_circle_aa(s, sb.x + 20, sb.y + 17, 6, TEXT_DIM, 255);
-    gfx_circle_aa(s, sb.x + 20, sb.y + 17, 4, 0x2A2D35, 255);
-    gfx_line_aa(s, sb.x + 24, sb.y + 21, sb.x + 28, sb.y + 25, TEXT_DIM, 255);
-    int ty = sb.y + (sb.h - font_ui.line_h) / 2;
-    if (search_len) {
-        int tw = text_draw(s, sb.x + 40, ty, &font_ui, search, TEXT);
-        if (blink_on)
-            gfx_fill(s, sb.x + 41 + tw, ty + 1, 1, font_ui.line_h - 1, TEXT);
+    gfx_shadow(s, ox, r.y + 4, r.w, r.h, PANEL_RADIUS, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
+    gfx_rrect(s, ox, r.y, r.w, r.h, PANEL_RADIUS, RAIL_BG, 255);
+    gfx_rrect_outline(s, ox, r.y, r.w, r.h, PANEL_RADIUS, EDGE_PANEL, 255);
+    int dx = ox - r.x;   /* everything below is drawn relative to r, then shifted by dx while sliding */
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 16, &font_caps, "NETWORK", TEXT_DIM);
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof wst);
+    wifi_ctl(WIFI_STATUS, &wst, 1);
+    struct rect nr = status_net_row();
+    nr.x += dx;
+    int wifi_icon = wst.state == WIFI_S_CONNECTED ? ICON_WIFI3 : ICON_WIFI0;
+    gfx_image_tint(s, nr.x, nr.y, &icons[wifi_icon][ICON_16], TEXT_DIM, 255);
+    const char *net_label = wst.state == WIFI_S_CONNECTED ? wst.ssid :
+                             wst.state == WIFI_S_NONE ? "No Wi-Fi card" : "Not connected";
+    text_draw(s, nr.x + 26, nr.y + 2, &font_ui, net_label, TEXT);
+    struct rect ns = status_net_settings();
+    ns.x += dx;
+    bool ns_hv = hot.kind == T_STATUS_NETSET;
+    text_draw(s, ns.x, ns.y, &font_ui, "Settings...", ns_hv ? TEXT_HI : ACCENT);
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 108, &font_caps, "SOUND", TEXT_DIM);
+    struct rect sr = status_sound_slider();
+    sr.x += dx;
+    draw_slider(s, sr, sound_level, false, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
+    text_draw(s, sr.x, sr.y + 22, &font_ui, "No audio device", TEXT_FAINT);
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 172, &font_caps, "DISPLAY", TEXT_DIM);
+    struct rect dr = status_disp_slider();
+    dr.x += dx;
+    draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
+
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 236, &font_caps, "POWER", TEXT_DIM);
+    static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
+    static const char *const power_labels[3] = { "Lock", "Restart", "Shut down" };
+    for (int i = 0; i < 3; i++) {
+        struct rect pr = status_power_row(i);
+        pr.x += dx;
+        bool hv = hot.kind == T_STATUS_POWER && hot.index == i;
+        gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, CTRL_RADIUS, RAISED_BG, hv ? 255 : 200);
+        gfx_image_tint(s, pr.x + 10, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], TEXT, 255);
+        text_draw(s, pr.x + 34, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, power_labels[i], TEXT);
+    }
+}
+
+static void push_toast(const char *title, const char *body, uint32_t accent)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_TOASTS; i++)
+        if (!toasts[i].used) { slot = i; break; }
+    if (slot < 0)
+        slot = 0;   /* all full: replace the oldest rather than drop it silently */
+    struct toast *t = &toasts[slot];
+    t->used = true;
+    t->closing = false;
+    strlcpy(t->title, title ? title : "", sizeof t->title);
+    strlcpy(t->body, body ? body : "", sizeof t->body);
+    t->accent = accent;
+    t->t0 = timer_ticks();
+    add_damage((struct rect){ 0, 0, W, H });
+}
+
+static struct rect toast_rect(int stack_k, int e)
+{
+    int rw = rail_w();
+    int y = H - RAIL_STATUS_H - 8 - stack_k * (TOAST_H + TOAST_GAP) - TOAST_H;
+    int slide = (TOAST_W + 16) * (256 - e) / 256;
+    return (struct rect){ rw + 8 - slide, y, TOAST_W, TOAST_H };
+}
+
+static void draw_toasts(struct surface *s)
+{
+    int k = 0;
+    for (int i = 0; i < MAX_TOASTS; i++) {
+        struct toast *t = &toasts[i];
+        if (!t->used)
+            continue;
+        uint64_t age = timer_ticks() - t->t0;
+        int e;
+        if (t->closing) {
+            uint64_t ct = timer_ticks() - t->close_t0;
+            int cp = ct >= TOAST_ANIM_MS ? 256 : (int)(ct * 256 / TOAST_ANIM_MS);
+            e = 256 - cp;
+        } else {
+            int p = age >= TOAST_ANIM_MS ? 256 : (int)(age * 256 / TOAST_ANIM_MS);
+            e = 256 - (256 - p) * (256 - p) / 256;
+        }
+        struct rect r = toast_rect(k++, e);
+        gfx_shadow(s, r.x, r.y + 4, r.w, r.h, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_SIZE_POPOVER,
+                   THEME_SHADOW_ALPHA_POPOVER);
+        gfx_rrect(s, r.x, r.y, r.w, r.h, PANEL_RADIUS, PANEL_BG, THEME_SURFACE_OVERLAY_A);
+        struct rect saved = s->clip;
+        s->clip = rect_intersect(saved, (struct rect){ r.x, r.y, WIN_ACCENT_EDGE, r.h });
+        gfx_rrect_ex(s, r.x, r.y, WIN_ACCENT_EDGE + PANEL_RADIUS, r.h, PANEL_RADIUS, t->accent, t->accent, 255,
+                     CORNER_TL | CORNER_BL);
+        s->clip = saved;
+        text_draw(s, r.x + 16, r.y + 14, &font_ui, t->title, TEXT_HI);
+        text_draw(s, r.x + 16, r.y + 14 + font_ui.line_h + 2, &font_ui, t->body, TEXT_DIM);
+    }
+}
+
+/* The command bar (docs/design/rail.md #3): replaces any start menu. */
+static void draw_cmdbar(struct surface *s)
+{
+    if (rect_empty(rect_intersect(cmdbar_outer(), s->clip)))
+        return;
+    struct rect c = cmdbar_rect();
+    int e, dy;
+    if (cmdbar_open) {
+        uint64_t t = timer_ticks() - cmdbar_t0;
+        int p = t >= CMDBAR_ANIM_MS ? 256 : (int)(t * 256 / CMDBAR_ANIM_MS);
+        e = 256 - (256 - p) * (256 - p) / 256;
+        dy = (256 - e) * 8 / 256;
     } else {
-        text_draw(s, sb.x + 40, ty, &font_ui, "Type to search apps", TEXT_DIM);
+        uint64_t t = timer_ticks() - cmdbar_close_t0;
+        int p = t >= CMDBAR_ANIM_MS ? 256 : (int)(t * 256 / CMDBAR_ANIM_MS);
+        e = 256 - p;
+        dy = 0;
     }
-
-    text_draw(s, m.x + 36, m.y + 76, &font_ui_bold, search_len ? "Results" : "Pinned", TEXT);
-    for (int k = 0; k < nfiltered; k++) {
-        struct rect r = menu_item_rect(k);
+    c.y += dy;
+    gfx_shadow(s, c.x, c.y + 4, c.w, c.h, PANEL_RADIUS, THEME_SHADOW_SIZE_POPOVER, e * THEME_SHADOW_ALPHA_POPOVER / 256);
+    gfx_rrect(s, c.x, c.y, c.w, c.h, PANEL_RADIUS, PANEL_BG, e * THEME_SURFACE_OVERLAY_A / 256);
+    gfx_rrect_outline(s, c.x, c.y, c.w, c.h, PANEL_RADIUS, EDGE_PANEL, e * 255 / 256);
+    gfx_circle_aa(s, c.x + 20, c.y + c.h / 2, 2, ACCENT, e * 255 / 256);   /* the amber caret */
+    int ty = c.y + (c.h - font_ui.line_h) / 2;
+    if (cmdbar_len) {
+        int tw = text_draw(s, c.x + 36, ty, &font_ui, cmdbar_query, TEXT_HI);
+        if (blink_on)
+            gfx_fill(s, c.x + 37 + tw, ty + 1, 1, font_ui.line_h - 1, TEXT_HI);
+    } else {
+        text_draw(s, c.x + 36, ty, &font_ui, "Ask Monis or run anything...", TEXT_FAINT);
+    }
+    for (int k = 0; k < nresults; k++) {
+        struct rect r = cmdbar_row_rect(k);
         r.y += dy;
-        bool hv = hot.kind == T_MENU_ITEM && hot.index == k;
-        if (k == menu_sel || hv)
-            gfx_rrect(s, r.x + 4, r.y, r.w - 8, r.h, 8, 0xFFFFFF, k == menu_sel ? 28 : 18);
-        const struct app_def *a = &apps[filtered[k]];
-        gfx_image(s, r.x + (r.w - 32) / 2, r.y + 12, &icons[a->icon][ICON_32], 255);
-        int lw = text_width(&font_ui, a->name);
-        if (lw <= r.w - 8)
-            text_draw(s, r.x + (r.w - lw) / 2, r.y + 54, &font_ui, a->name, TEXT);
-        else
-            text_draw_fit(s, r.x + 4, r.y + 54, r.w - 8, &font_ui, a->name, TEXT);
-    }
-    if (!nfiltered)
-        text_draw_center(s, (struct rect){ m.x, m.y + 180, m.w, 30 }, &font_ui, "No apps match your search", TEXT_DIM);
-
-    int by = m.y + m.h - 64;
-    gfx_blend(s, m.x + 1, by, m.w - 2, 1, 0xFFFFFF, 18);
-    gfx_image(s, m.x + 28, by + 16, &icons[ICON_USER][ICON_32], 255);
-    text_draw(s, m.x + 70, by + 16, &font_ui_bold, "root", TEXT);
-    text_draw(s, m.x + 70, by + 32, &font_ui, "Monis " MONIS_VERSION, TEXT_DIM);
-    struct rect pr = power_rect();
-    pr.y += dy;
-    if (hot.kind == T_POWER || power_popup)
-        gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 8, 0xFFFFFF, 26);
-    gfx_image(s, pr.x + 6, pr.y + 6, &icons[ICON_POWER][ICON_32], 255);
-
-    if (power_popup) {
-        struct rect pp = popup_rect();
-        gfx_shadow(s, pp.x, pp.y + 3, pp.w, pp.h, 10, 10, 120);
-        gfx_rrect(s, pp.x, pp.y, pp.w, pp.h, 10, 0x262930, 255);
-        gfx_rrect_outline(s, pp.x, pp.y, pp.w, pp.h, 10, 0x3A3F4B, 255);
-        static const char *const labels[2] = { "Restart", "Shut down" };
-        static const int picons[2] = { ICON_REBOOT, ICON_POWER };
-        for (int i = 0; i < 2; i++) {
-            struct rect ir = popup_item_rect(i);
-            if (hot.kind == T_POPUP && hot.index == i)
-                gfx_rrect(s, ir.x, ir.y, ir.w, ir.h, 6, 0xFFFFFF, 24);
-            gfx_image(s, ir.x + 10, ir.y + 11, &icons[picons[i]][ICON_16], 255);
-            text_draw(s, ir.x + 36, ir.y + (ir.h - font_ui.line_h) / 2, &font_ui, labels[i], TEXT);
+        bool hv = hot.kind == T_CMDBAR_ROW && hot.index == k;
+        if (k == cmdbar_sel || hv)
+            gfx_rrect(s, r.x, r.y, r.w, r.h, ROW_RADIUS, RAISED_BG, 255);
+        if (k == cmdbar_sel)
+            gfx_fill(s, r.x, r.y + 4, 2, r.h - 8, ACCENT);
+        const struct cmdbar_result *res = &results[k];
+        int icon = res->kind == RES_APP ? apps[res->app].icon :
+                   res->kind == RES_SETTINGS ? ICON_SETTINGS :
+                   res->kind == RES_RUN ? ICON_TERMINAL :
+                   res->kind == RES_SEARCH ? ICON_SEARCH : ICON_CALC;
+        gfx_image_tint(s, r.x + 12, r.y + (r.h - 20) / 2, &icons[icon][ICON_32], TEXT_DIM, 255);
+        text_draw(s, r.x + 44, r.y + (r.h - font_ui.line_h) / 2, &font_ui, res->text, TEXT_HI);
+        if (res->sub[0]) {
+            int sw = text_width(&font_ui_bold, res->sub);
+            text_draw(s, r.x + r.w - sw - 14, r.y + (r.h - font_ui.line_h) / 2, &font_ui_bold, res->sub, ACCENT);
         }
     }
 }
@@ -1107,29 +1811,55 @@ static struct rect cursor_rect(void)
 static void compose(struct rect r)
 {
     back->clip = r;
-    for (int y = r.y; y < r.y + r.h; y++)
-        memcpy(&back->px[(size_t)y * back->stride + r.x], &wallpaper[(size_t)y * W + r.x], (size_t)r.w * 4);
-    draw_icons(back);
-    int f = focused();
-    for (int i = 0; i < nz; i++) {
-        int wi = zorder[i];
-        struct gwin *w = &wins[wi];
-        if (!w->used || w->hidden || (w->minimized && w->anim != ANIM_MIN))
-            continue;
-        if (rect_empty(rect_intersect(anim_area(w), r)))
-            continue;
-        if (w->anim)
-            draw_animated(back, wi, wi == f);
-        else
-            draw_window_at(back, wi, w->x, w->y, wi == f, 95);
+    if (locked) {
+        draw_lock_screen(back);
+        back->clip = (struct rect){ 0, 0, W, H };
+        fb_blit((struct rect){ 0, 0, W, H });
+        return;
+    }
+    if (ws_sliding && timer_ticks() - ws_anim_t0 >= WS_ANIM_MS)
+        ws_sliding = false;
+    if (ws_sliding) {
+        int e = ws_anim_progress();
+        int off = W * e / 256;
+        int from_x = ws_slide_dir > 0 ? -off : off;
+        int to_x   = ws_slide_dir > 0 ? W - off : off - W;
+        gfx_copy(back, from_x, 0, &ws_snap[0]);
+        gfx_copy(back, to_x, 0, &ws_snap[1]);
+    } else {
+        for (int y = r.y; y < r.y + r.h; y++)
+            memcpy(&back->px[(size_t)y * back->stride + r.x], &wallpaper[(size_t)y * W + r.x], (size_t)r.w * 4);
+        draw_icons(back);
+        int f = focused();
+        for (int i = 0; i < nz; i++) {
+            int wi = zorder[i];
+            struct gwin *w = &wins[wi];
+            if (!w->used || w->hidden || (w->minimized && w->anim != ANIM_MIN) || w->workspace != current_ws)
+                continue;
+            if (rect_empty(rect_intersect(anim_area(w), r)))
+                continue;
+            if (w->anim)
+                draw_animated(back, wi, wi == f);
+            else
+                draw_window_at(back, wi, w->x, w->y, wi == f,
+                               wi == f ? THEME_SHADOW_ALPHA_FOCUS : THEME_SHADOW_ALPHA_BLUR);
+        }
     }
     if (drag_mode == DRAG_RESIZE) {
         gfx_rrect(back, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h, RADIUS, ACCENT, 36);
         gfx_rrect_outline(back, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h, RADIUS, ACCENT, 220);
     }
-    draw_taskbar(back);
-    if (menu_open)
-        draw_menu(back);
+    if (drag_mode == DRAG_MOVE && snap_preview) {
+        struct rect sr = snap_target(snap_preview);
+        gfx_rrect(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 46);
+        gfx_rrect_outline(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 200);
+    }
+    draw_rail(back);
+    if (status_open || status_closing)
+        draw_status_sheet(back);
+    if (cmdbar_open || cmdbar_closing)
+        draw_cmdbar(back);
+    draw_toasts(back);
     struct rect cr = cursor_rect();
     gfx_image(back, cr.x, cr.y, &cursors[cursor_shape], 255);
     back->clip = (struct rect){ 0, 0, W, H };
@@ -1141,35 +1871,41 @@ static void compose(struct rect r)
 static struct target hit_test(int x, int y)
 {
     struct target t = { T_NONE, -1, 0, 0, { 0, 0, 0, 0 } };
-    if (menu_open) {
-        if (power_popup) {
-            for (int i = 0; i < 2; i++)
-                if (rect_contains(popup_item_rect(i), x, y))
-                    return (struct target){ T_POPUP, i, 0, 0, popup_item_rect(i) };
-            if (rect_contains(popup_rect(), x, y))
-                return (struct target){ T_MENU, -1, 0, 0, popup_rect() };
-        }
-        if (rect_contains(menu_rect(), x, y)) {
-            if (rect_contains(power_rect(), x, y))
-                return (struct target){ T_POWER, 0, 0, 0, power_rect() };
-            for (int k = 0; k < nfiltered; k++)
-                if (rect_contains(menu_item_rect(k), x, y))
-                    return (struct target){ T_MENU_ITEM, k, 0, 0, menu_item_rect(k) };
-            if (rect_contains(search_rect(), x, y))
-                return (struct target){ T_SEARCH, 0, 0, 0, search_rect() };
-            return (struct target){ T_MENU, -1, 0, 0, menu_rect() };
-        }
+    if (cmdbar_open) {
+        struct rect c = cmdbar_rect();
+        if (rect_contains(c, x, y))
+            return (struct target){ T_CMDBAR, -1, 0, 0, c };
+        for (int k = 0; k < nresults; k++)
+            if (rect_contains(cmdbar_row_rect(k), x, y))
+                return (struct target){ T_CMDBAR_ROW, k, 0, 0, cmdbar_row_rect(k) };
     }
-    if (y >= H - TASKBAR_H) {
-        int list[MAXWIN];
-        int n = taskbar_windows(list);
-        if (rect_contains(task_item_rect(0, n), x, y))
-            return (struct target){ T_START, 0, 0, 0, task_item_rect(0, n) };
+    if (status_open) {
+        for (int i = 0; i < 3; i++)
+            if (rect_contains(status_power_row(i), x, y))
+                return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };
+        if (rect_contains(rect_inset(status_disp_slider(), -6), x, y))
+            return (struct target){ T_STATUS_SLIDER, 1, 0, 0, status_disp_slider() };
+        if (rect_contains(status_net_settings(), x, y))
+            return (struct target){ T_STATUS_NETSET, 0, 0, 0, status_net_settings() };
+        if (rect_contains(status_sheet_rect(), x, y))
+            return (struct target){ T_STATUS_SHEET, -1, 0, 0, status_sheet_rect() };
+    }
+    if (rect_contains(rail_mark_rect(), x, y))
+        return (struct target){ T_RAIL_MARK, 0, 0, 0, rail_mark_rect() };
+    {
+        int list[APP_COUNT];
+        int n = rail_apps(list);
         for (int k = 0; k < n; k++)
-            if (rect_contains(task_item_rect(k + 1, n), x, y))
-                return (struct target){ T_TASKWIN, list[k], 0, 0, task_item_rect(k + 1, n) };
-        return (struct target){ T_TASKBAR, -1, 0, 0, taskbar_rect() };
+            if (rect_contains(rail_item_rect(k), x, y))
+                return (struct target){ T_RAIL_APP, k, 0, 0, rail_item_rect(k) };
     }
+    for (int i = 0; i < NWORKSPACES; i++)
+        if (rect_contains(rect_inset(rail_ws_bar_rect(i), -6), x, y))
+            return (struct target){ T_RAIL_WS, i, 0, 0, rail_ws_bar_rect(i) };
+    if (rect_contains(rail_status_rect(), x, y))
+        return (struct target){ T_RAIL_STATUS, 0, 0, 0, rail_status_rect() };
+    if (rect_contains(rail_rect(), x, y))
+        return (struct target){ T_RAIL, -1, 0, 0, rail_rect() };
     for (int i = nz - 1; i >= 0; i--) {
         int wi = zorder[i];
         struct gwin *w = &wins[wi];
@@ -1195,9 +1931,10 @@ static struct target hit_test(int x, int y)
             return (struct target){ T_WIN, wi, P_TITLE, 0, (struct rect){ fr.x, fr.y, fr.w, TITLE_H } };
         return (struct target){ T_WIN, wi, P_CLIENT, 0, client_rect(w) };
     }
-    for (int i = 0; i < APP_COUNT; i++)
-        if (rect_contains(icon_rect(i), x, y))
-            return (struct target){ T_ICON, i, 0, 0, icon_rect(i) };
+    if (show_desktop_icons)
+        for (int i = 0; i < APP_COUNT; i++)
+            if (rect_contains(icon_rect(i), x, y))
+                return (struct target){ T_ICON, i, 0, 0, icon_rect(i) };
     t.kind = T_DESKTOP;
     return t;
 }
@@ -1209,8 +1946,10 @@ static bool same_target(struct target a, struct target b)
 
 static bool hover_visual(struct target t)
 {
-    return t.kind == T_ICON || t.kind == T_START || t.kind == T_TASKWIN || t.kind == T_MENU_ITEM ||
-           t.kind == T_POWER || t.kind == T_POPUP || (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
+    return t.kind == T_ICON || t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS ||
+           t.kind == T_RAIL_STATUS || t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER ||
+           t.kind == T_STATUS_NETSET ||
+           (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
 }
 
 static int shape_for(struct target t)
@@ -1225,9 +1964,18 @@ static int shape_for(struct target t)
     }
     if (t.kind == T_WIN && t.part == P_CLIENT)
         return CURSOR_TEXT;
-    if (t.kind == T_SEARCH)
+    if (t.kind == T_CMDBAR)
         return CURSOR_TEXT;
     return CURSOR_ARROW;
+}
+
+/* rail icons draw their label chip to the right of their own hit rect --
+ * widen the hover damage so it actually repaints. */
+static struct rect hover_damage_rect(struct target t)
+{
+    if (t.kind == T_RAIL_APP)
+        return (struct rect){ t.r.x, t.r.y - 4, t.r.w + 220, t.r.h + 8 };
+    return t.r;
 }
 
 static void update_hover(void)
@@ -1235,10 +1983,16 @@ static void update_hover(void)
     struct target t = hit_test(mx, my);
     if (!same_target(t, hot)) {
         if (hover_visual(hot))
-            add_damage(hot.r);
+            add_damage(hover_damage_rect(hot));
         if (hover_visual(t))
-            add_damage(t.r);
+            add_damage(hover_damage_rect(t));
         hot = t;
+        if (t.kind == T_RAIL_APP) {
+            rail_hover_app = t.index;
+            rail_hover_t0 = timer_ticks();
+        } else {
+            rail_hover_app = -1;
+        }
     }
     int shape = drag_mode == DRAG_RESIZE ? cursor_shape : shape_for(t);
     if (shape != cursor_shape) {
@@ -1256,37 +2010,72 @@ static void click(void)
     last_click = t;
     last_click_tick = now;
 
-    if (menu_open && t.kind != T_MENU && t.kind != T_MENU_ITEM && t.kind != T_POWER &&
-        t.kind != T_POPUP && t.kind != T_SEARCH && t.kind != T_START) {
-        set_menu(false);
+    if (cmdbar_open && t.kind != T_CMDBAR && t.kind != T_CMDBAR_ROW) {
+        set_cmdbar(false);
         return;
+    }
+    if (status_open && t.kind != T_RAIL_STATUS && t.kind != T_STATUS_SHEET && t.kind != T_STATUS_POWER &&
+        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_NETSET) {
+        set_status(false);
     }
     if (t.kind != T_ICON && selected_icon >= 0) {
         add_damage(icon_rect(selected_icon));
         selected_icon = -1;
     }
     switch (t.kind) {
-    case T_START:
-        set_menu(!menu_open);
+    case T_RAIL_MARK:
+        set_cmdbar(!cmdbar_open);
         break;
-    case T_TASKWIN: {
-        struct gwin *w = &wins[t.index];
-        if (!w->minimized && t.index == focused())
-            minimize(t.index);
-        else
-            restore(t.index);
+    case T_RAIL_STATUS:
+        set_status(!status_open);
+        break;
+    case T_RAIL_WS:
+        if (t.index != current_ws)
+            gui_switch_workspace(t.index > current_ws ? 1 : -1);
+        break;
+    case T_RAIL_APP: {
+        int list[APP_COUNT];
+        rail_apps(list);
+        int app = list[t.index];
+        int wl[MAXWIN];
+        int nw = app_windows(app, wl);
+        if (nw == 0) {
+            gui_launch(app);
+        } else {
+            int f = focused();
+            int cur = -1;
+            for (int i = 0; i < nw; i++)
+                if (wl[i] == f) { cur = i; break; }
+            if (cur >= 0 && !wins[wl[cur]].minimized) {
+                minimize(wl[cur]);
+            } else {
+                int next = cur >= 0 ? (cur + 1) % nw : 0;
+                restore(wl[next]);
+            }
+        }
         break;
     }
-    case T_MENU_ITEM:
-        menu_sel = t.index;
+    case T_CMDBAR_ROW:
+        cmdbar_sel = t.index;
         launch_selected();
         break;
-    case T_POWER:
-        power_popup = !power_popup;
-        add_damage(menu_outer());
+    case T_STATUS_POWER:
+        if (t.index == 0) {                      /* Lock: back to the lock screen */
+            set_status(false);
+            locked = true;
+            add_damage((struct rect){ 0, 0, W, H });
+        } else {
+            power_action(t.index == 1 ? 0 : 1);  /* 1 Restart, 2 Shut down */
+        }
         break;
-    case T_POPUP:
-        power_action(t.index);
+    case T_STATUS_SLIDER:
+        slider_drag = t.index;
+        slider_set_from_mouse(t.index, mx);
+        add_damage(status_sheet_rect());
+        break;
+    case T_STATUS_NETSET:
+        set_status(false);
+        gui_launch(APP_SETTINGS);
         break;
     case T_ICON:
         if (dbl) {
@@ -1313,11 +2102,24 @@ static void click(void)
             toggle_max(t.index);
         } else if (t.part == P_MIN) {
             minimize(t.index);
-        } else if (t.part == P_TITLE && !w->maximized) {
+        } else if (t.part == P_TITLE) {
+            if (w->maximized || w->snapped) {
+                /* pop back to the pre-snap/pre-maximize size, keeping the
+                 * cursor at the same relative spot in the titlebar so the
+                 * drag continues smoothly (dragging a snapped window away
+                 * restores its previous size). */
+                int rel = w->w ? clampi(mx - w->x, 0, w->w) : 0;
+                int frac_num = rel, frac_den = w->w ? w->w : 1;
+                w->maximized = false;
+                w->snapped = 0;
+                set_geometry(t.index, w->nx, w->ny, w->nw, w->nh);
+                mx = w->x + w->nw * frac_num / frac_den;
+            }
             drag_mode = DRAG_MOVE;
             drag_win = t.index;
             drag_dx = mx - w->x;
             drag_dy = my - w->y;
+            snap_preview = 0;
         } else if (t.part == P_EDGE) {
             drag_mode = DRAG_RESIZE;
             drag_win = t.index;
@@ -1336,6 +2138,10 @@ static void click(void)
 
 static void release(void)
 {
+    if (slider_drag >= 0) {
+        slider_drag = -1;
+        add_damage(status_sheet_rect());
+    }
     if (capture >= 0) {
         struct gwin *w = &wins[capture];
         if (w->used && w->kind == WIN_APP)
@@ -1346,6 +2152,27 @@ static void release(void)
         add_damage(rect_inset(drag_rect, -2));
         set_geometry(drag_win, drag_rect.x, drag_rect.y, drag_rect.w, drag_rect.h);
     }
+    if (drag_mode == DRAG_MOVE && snap_preview && wins[drag_win].used && resizable(&wins[drag_win])) {
+        struct gwin *w = &wins[drag_win];
+        if (!w->maximized && !w->snapped) {
+            w->nx = w->x; w->ny = w->y; w->nw = w->w; w->nh = w->h;
+        }
+        struct rect r = snap_target(snap_preview);
+        if (snap_preview == 3) {
+            w->snapped = 0;
+            w->maximized = true;
+            set_geometry(drag_win, r.x, r.y, r.w, r.h);
+        } else {
+            w->maximized = false;
+            w->snapped = snap_preview;
+            set_geometry(drag_win, r.x, r.y, r.w, r.h);
+        }
+        add_damage(r);
+    }
+    if (snap_preview) {
+        add_damage(snap_target(snap_preview));
+        snap_preview = 0;
+    }
     drag_mode = DRAG_NONE;
 }
 
@@ -1353,18 +2180,44 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
 {
     if (!active)
         return;
+    bool down = buttons & 1, was_down = mbuttons & 1;
+    if (locked) {
+        mbuttons = buttons;
+        if (down && !was_down) {
+            locked = false;
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
     add_damage(cursor_rect());
     mx = clampi(mx + dx, 0, W - 1);
     my = clampi(my + dy, 0, H - 1);
-    bool down = buttons & 1, was_down = mbuttons & 1;
     mbuttons = buttons;
 
     if (drag_mode == DRAG_MOVE && down) {
         struct gwin *w = &wins[drag_win];
         add_damage(win_outer(w));
-        w->x = clampi(mx - drag_dx, 60 - w->w, W - 60);
-        w->y = clampi(my - drag_dy, 0, H - TASKBAR_H - TITLE_H);
+        int rw = rail_w();
+        w->x = clampi(mx - drag_dx, rw, W - 60);   /* windows never go under the rail */
+        w->y = clampi(my - drag_dy, 0, H - TITLE_H);
         add_damage(win_outer(w));
+        int side = 0;
+        if (my <= SNAP_MARGIN)
+            side = 3;
+        else if (mx <= rw + SNAP_MARGIN)
+            side = 1;
+        else if (mx >= W - 1 - SNAP_MARGIN)
+            side = 2;
+        if (side != snap_preview) {
+            if (snap_preview)
+                add_damage(snap_target(snap_preview));
+            snap_preview = side;
+            if (side)
+                add_damage(snap_target(side));
+        }
+    } else if (slider_drag >= 0 && down) {
+        slider_set_from_mouse(slider_drag, mx);
+        add_damage(status_sheet_rect());
     } else if (drag_mode == DRAG_RESIZE && down) {
         struct rect r = drag_start;
         int ddx = mx - drag_mx, ddy = my - drag_my;
@@ -1400,7 +2253,15 @@ void gui_tick(void)
     uint64_t minute = rtc_now() / 60;
     if (minute != last_minute) {
         last_minute = minute;
-        add_damage(clock_rect());
+        add_damage(locked ? (struct rect){ 0, 0, W, H } : rail_status_rect());
+    }
+    if (locked) {
+        if (damaged) {
+            damaged = false;
+            need_render = false;
+            compose(damage);
+        }
+        return;
     }
     if (now - last_blink >= BLINK_MS) {
         last_blink = now;
@@ -1408,8 +2269,8 @@ void gui_tick(void)
         int f = focused();
         if (f >= 0)
             mark_cursor(&wins[f]);
-        if (menu_open && search_len)
-            add_damage(search_rect());
+        if (cmdbar_open && cmdbar_len)
+            add_damage(cmdbar_rect());
     }
     bool animating = false;
     for (int i = 0; i < MAXWIN; i++)
@@ -1417,9 +2278,48 @@ void gui_tick(void)
             animating = true;
             add_damage(anim_area(&wins[i]));
         }
-    if (menu_open && now - menu_t0 < ANIM_MS + FRAME_MS) {
+    if (ws_sliding) {
         animating = true;
-        add_damage(menu_outer());
+        add_damage((struct rect){ 0, 0, W, H });
+    }
+    if (cmdbar_open && now - cmdbar_t0 < CMDBAR_ANIM_MS + FRAME_MS) {
+        animating = true;
+        add_damage(cmdbar_outer());
+    }
+    if (cmdbar_closing) {
+        if (now - cmdbar_close_t0 >= CMDBAR_ANIM_MS)
+            cmdbar_closing = false;
+        else
+            animating = true;
+        add_damage(cmdbar_outer());
+    }
+    if (status_open && now - status_t0 < CMDBAR_ANIM_MS + FRAME_MS) {
+        animating = true;
+        add_damage((struct rect){ 0, 0, W, H });
+    }
+    if (status_closing) {
+        if (now - status_close_t0 >= CMDBAR_ANIM_MS)
+            status_closing = false;
+        else
+            animating = true;
+        add_damage((struct rect){ 0, 0, W, H });
+    }
+    for (int i = 0; i < MAX_TOASTS; i++) {
+        struct toast *t = &toasts[i];
+        if (!t->used)
+            continue;
+        animating = true;
+        add_damage((struct rect){ 0, 0, W, H });
+        if (!t->closing && now - t->t0 >= TOAST_AUTO_MS) {
+            t->closing = true;
+            t->close_t0 = now;
+        } else if (t->closing && now - t->close_t0 >= TOAST_ANIM_MS) {
+            t->used = false;
+        }
+    }
+    if (rail_hover_app >= 0 && now - rail_hover_t0 < HOVER_LABEL_MS + FRAME_MS) {
+        animating = true;
+        add_damage(hover_damage_rect((struct target){ T_RAIL_APP, rail_hover_app, 0, 0, rail_item_rect(rail_hover_app) }));
     }
     if (!need_render && !animating)
         return;
@@ -1463,12 +2363,13 @@ void gui_init(void)
     if (!wallpaper)
         return;
     build_wallpaper();
-    mx = W / 2;
+    mx = rail_w() + 40;
     my = H / 2;
     drag_win = -1;
     hot.kind = T_NONE;
-    refilter();
+    cmdbar_refresh();
     active = true;
+    locked = true;
     console_suspend();
     add_damage((struct rect){ 0, 0, W, H });
 }
@@ -1497,29 +2398,34 @@ int gui_app_create(const struct win_desc *d)
         }
     if (wi < 0)
         return -ENOMEM;
-    int cw = clampi(d->w, 120, W - 40), ch = clampi(d->h, 80, H - TASKBAR_H - TITLE_H - 20);
+    int cw = clampi(d->w, 120, W - 40), ch = clampi(d->h, 80, H - TITLE_H - 20);
     uint32_t *px = kmalloc((size_t)cw * ch * 4);
     if (!px)
         return -ENOMEM;
     struct gwin *w = &wins[wi];
     memset(w, 0, sizeof *w);
     w->content = (struct surface){ px, cw, ch, cw, { 0, 0, cw, ch } };
-    gfx_fill(&w->content, 0, 0, cw, ch, 0x1E2027);
+    gfx_fill(&w->content, 0, 0, cw, ch, THEME_SURFACE_WINDOW);
     w->used = true;
     w->kind = WIN_APP;
     w->owner_pid = current->pid;
     w->flags = d->flags;
     w->icon = (d->icon >= 0 && d->icon < ICON_COUNT) ? d->icon : ICON_APP;
+    w->app = APP_TERMINAL;                     /* best-effort: match the built-in app by its icon */
+    for (int i = 0; i < APP_COUNT; i++)
+        if (apps[i].icon == w->icon) { w->app = i; break; }
+    w->workspace = current_ws;
     strlcpy(w->title, d->title, sizeof w->title);
     w->w = cw;
     w->h = ch + TITLE_H;
     int n = cascade++ % 6;
-    w->x = clampi((W - w->w) / 2 - 60 + n * 30, 0, MAX(0, W - w->w));
-    w->y = clampi((H - TASKBAR_H - w->h) / 2 - 40 + n * 30, 0, MAX(0, H - TASKBAR_H - w->h));
+    int rw = rail_w();
+    w->x = clampi(rw + (W - rw - w->w) / 2 - 60 + n * 30, rw, MAX(rw, W - w->w));
+    w->y = clampi((H - w->h) / 2 - 40 + n * 30, 0, MAX(0, H - w->h));
     zorder[nz++] = wi;
     focus(wi);
     start_anim(w, ANIM_OPEN);
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
     if (cw != d->w || ch != d->h) {            /* it did not fit: tell the program its real size */
         struct win_event ev;
         memset(&ev, 0, sizeof ev);
@@ -1542,6 +2448,7 @@ int gui_app_present(int id, const struct win_blit *b)
         return 0;
     for (int y = r.y; y < r.y + r.h; y++)
         memcpy(&w->content.px[y * w->content.stride + r.x], b->pixels + (size_t)y * b->stride + r.x, (size_t)r.w * 4);
+    w->presented = true;
     if (shown(w))
         add_damage((struct rect){ w->x + r.x, w->y + TITLE_H + r.y, r.w, r.h });
     return 0;
@@ -1584,7 +2491,7 @@ static void app_close(int wi)
         if (w->anim == ANIM_NONE)
             win_destroy(wi);
     }
-    add_damage(taskbar_rect());
+    add_damage(rail_rect());
 }
 
 int gui_app_ctl(int id, int op, uint64_t arg)
@@ -1592,7 +2499,7 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     if (!active)
         return -ENODEV;
     if (op == WINCTL_WALLPAPER) {
-        if (arg > 2)
+        if (arg >= NUM_WALLPAPERS)
             return -EINVAL;
         wallpaper_preset = (int)arg;
         build_wallpaper();
@@ -1601,6 +2508,28 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     }
     if (op == WINCTL_SCREEN)
         return (W << 16) | H;
+    if (op == WINCTL_SHOW_ICONS) {
+        show_desktop_icons = arg != 0;
+        add_damage((struct rect){ 0, 0, W, H });
+        return 0;
+    }
+    if (op == WINCTL_NOTIFY) {
+        const struct win_notify *n = (const struct win_notify *)arg;
+        /* docs/design/rail.md #5: "the app accent comes from the calling
+         * app's accent". A GUI program's own WIN_APP window (if it has one)
+         * tells us which app it is; a plain CLI tool running in a terminal
+         * (e.g. user/bin/notify.c) has none, so fall back to the Terminal
+         * accent since that's the app the notification visually comes from. */
+        uint32_t accent = ACCENT_TERMINAL;
+        for (int i = 0; i < MAXWIN; i++)
+            if (wins[i].used && wins[i].kind == WIN_APP && wins[i].owner_pid == current->pid) {
+                int a = wins[i].app;
+                accent = apps[a >= 0 && a < APP_COUNT ? a : APP_TERMINAL].accent;
+                break;
+            }
+        push_toast(n->title, n->body, accent);
+        return 0;
+    }
     struct gwin *w = app_win(id);
     if (!w)
         return -EBADF;
@@ -1608,7 +2537,7 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     case WINCTL_SET_TITLE:
         strlcpy(w->title, (const char *)arg, sizeof w->title);
         add_damage((struct rect){ w->x, w->y, w->w, TITLE_H });
-        add_damage(taskbar_rect());
+        add_damage(rail_rect());
         return 0;
     case WINCTL_CLOSE:
         app_close(id - 1);
@@ -1626,8 +2555,22 @@ void gui_process_exit(int pid)
             app_close(i);
 }
 
+void gui_notify(const char *title, const char *body, uint32_t accent)
+{
+    if (!active)
+        return;
+    push_toast(title, body, accent);
+}
+
 void gui_app_key(int key, uint32_t mods)
 {
+    if (locked) {
+        if (key == '\n' || key == '\r' || key == ' ') {
+            locked = false;
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
     int f = focused();
     if (f < 0 || wins[f].kind != WIN_APP)
         return;

@@ -15,13 +15,16 @@ mb2_header:
     dd MB2_ARCH
     dd mb2_header_end - mb2_header
     dd 0x100000000 - (MB2_MAGIC + MB2_ARCH + (mb2_header_end - mb2_header))
-    ; framebuffer request: 1024x768x32, optional (text mode is accepted too)
+    ; framebuffer request: 1920x1080x32, optional (text mode is accepted too).
+    ; This is only a hint for bootloaders that pick the mode themselves;
+    ; GRUB with the multiboot2 loader honours boot/grub.cfg's gfxpayload
+    ; list instead, which carries the real fallback chain.
     align 8, db 0
     dw 5
     dw 1
     dd 20
-    dd 1024
-    dd 768
+    dd 1920
+    dd 1080
     dd 32
     align 8, db 0
     ; end tag
