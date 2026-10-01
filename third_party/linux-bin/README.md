@@ -62,3 +62,23 @@ it:
   `CLONE_VM|CLONE_VFORK` with a `SIGCHLD` exit signal and an explicit child
   stack pointer - distinct from both the thread combo and the plain
   `fork()`-like case (no sharing flags at all).
+
+## WP-201: dynamic glibc (M3)
+
+`dyn-hello.c` (printf + dlopen("libm.so.6") + dlsym cos) is built on the WSL
+host WITHOUT -static. Programs with PT_INTERP are loaded by
+`load_image()` (kernel/proc/proc.c): the interpreter is mapped just below
+LINUX_MMAP_TOP (0x7F0000000000), AT_BASE/AT_ENTRY/AT_PHDR/AT_EXECFN/
+AT_HWCAP2/AT_MINSIGSTKSZ are set, no AT_SYSINFO_EHDR (no vDSO).
+
+`third_party/linux-sysroot/` is copied into `/linux` in the image; Linux
+tasks see it at the normal paths through the "/linux"+path overlay
+(`linux_overlay_path`, not applied to /proc, /dev, /home, /tmp).
+Runtime files are copied from the WSL Debian 13 host (glibc 2.41-12+deb13u3,
+libstdc++ 14.2.0-19; LGPL-2.1+ / GPL-3 with GCC runtime exception),
+dereferenced to their SONAME names since MonisFS has no symlinks:
+ld-linux-x86-64.so.2, libc, libm, libpthread, libdl, librt, libgcc_s,
+libstdc++, libresolv, libnss_files, plus libtinfo/libselinux/libpcre2-8/libcap
+for bash/ls. `etc/ld.so.cache` generated with
+`ldconfig -r third_party/linux-sysroot -C /etc/ld.so.cache`; etc/passwd,
+group, nsswitch.conf are hand-written (root only). Image grew 28M -> 35M.
