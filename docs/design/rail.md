@@ -114,7 +114,50 @@ Slate (neutral, no glow), Night (near-black, thin amber horizon line). No photos
   the toolbar.
 - Terminal: bg #121316, text #C9CBD0, cursor amber, JetBrains Mono.
 
-## 8. Do / don't
+## 8. Familiar & finished (user direction, 2026-10-01)
+
+The Rail, command bar and window cards stay exactly as designed. Everything AROUND them must feel
+like a mature, familiar OS — "OK, that is a decent-looking OS" — familiar to Windows users without
+copying Windows' look. Concretely:
+
+- Familiar behaviour (Windows muscle memory works): Alt+Tab switcher (a centred overlay of live
+  window thumbnails + titles, amber focus ring), Alt+F4 closes, Super opens the command bar,
+  Super+D shows the desktop, Super+E opens Files, Super+Left/Right/Up snap/maximise, Ctrl+C/V/X/Z
+  everywhere text exists, right-click context menus (desktop: Change wallpaper / Display settings /
+  Open Terminal here; files: Open, Rename, Delete, Copy path, Properties), drag-and-drop in Files,
+  double-click to open, F2 rename, Delete key, Enter to open.
+- Pointer: a modern cursor set (arrow, hand, I-beam, resize ↔ ↕ ⤡ ⤢, move, wait spinner) drawn
+  crisp and anti-aliased with a soft 1 px dark outline + small shadow, at 1x and 2x.
+- Context menus & popovers: surface.overlay, radius 10, 6 px padding, rows 32 px with icon + label
+  + right-aligned shortcut in text.faint, separators, hover surface.raised, 120 ms fade.
+- Files app = a proper explorer: navigation sidebar (Home, Desktop, Documents, Downloads,
+  Pictures, Music, Linux files, Trash), a path/breadcrumb bar with back/forward/up, search field,
+  view switcher (grid with large file-type icons / list with columns Name · Modified · Type · Size,
+  sortable), a details/status strip, file-type icons in the line-glyph family with a coloured
+  type badge (image, video, audio, document, archive, code, executable, folder).
+  Image thumbnails in grid view.
+- Settings = a real settings app: left navigation with glyph + label (System, Display, Network &
+  Wi-Fi, Bluetooth, Personalisation, Apps, Accounts, Time & language, Accessibility, Privacy,
+  Update, About), content as cards (radius 12, surface.raised) with title, description and the
+  control on the right — the familiar modern-settings layout in Monis colours.
+- Dialogs: modal sheets (radius 12) with a dimmed backdrop, title, body, right-aligned buttons
+  (primary amber), Enter/Esc work. Used for confirmations ("Delete 3 files?"), errors, and app
+  "Save changes?" prompts.
+- Every app gets: a real app icon in the rail glyph style, a window minimum size, remembered size
+  and position, keyboard focus visible, scrolling with smooth wheel + scrollbar that appears on
+  hover (6 px, rounded), no clipped or overlapping text anywhere, empty states with a glyph and a
+  sentence ("This folder is empty") instead of blank space.
+- Desktop: the wallpaper must look rich, not empty: a refined Graphite Glow (deeper amber/blue glow,
+  subtle grain) plus 2–3 more polished presets; optional desktop clock/date widget top-right
+  (Inter 72 light / 15 dim) toggled in Personalisation. Desktop shows icons for Home and Trash
+  only if enabled.
+- Text polish: consistent sizes from §1 only, sentence case, ellipsis for overflow, tabular
+  numbers in clocks/tables, never default-looking monospace in UI except where code/time.
+- Motion: everything that appears animates (popovers, menus, dialogs, toasts, Alt+Tab) with the
+  §4 timings; nothing pops.
+- Sound later: subtle notification/error sounds once the audio driver exists.
+
+## 9. Do / don't
 - Do keep amber rare: focus, selection, running marks, primary actions. Never large amber areas.
 - Don't add borders to separate things that spacing can separate.
 - Don't reintroduce taskbars, start menus, docks, traffic lights or Windows caption buttons.
