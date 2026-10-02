@@ -2,6 +2,7 @@
 #include "types.h"
 #include "arch.h"
 #include "lib.h"
+#include "pci.h"
 #include "mm.h"
 #include "sched.h"
 #include "fs.h"
@@ -229,7 +230,12 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     dev_init();
     if (bootinfo.mod_count) {
         uint32_t nf, nd;
-        initrd_load(P2V(bootinfo.mods[0].start), bootinfo.mods[0].end - bootinfo.mods[0].start, &nf, &nd);
+        uint64_t before = pmm_free_pages();
+        initrd_load(P2V(bootinfo.mods[0].start), bootinfo.mods[0].end - bootinfo.mods[0].start,
+                    bootinfo.mods[0].start, &nf, &nd);
+        kprintf("initrd: %lu MiB module; free RAM %lu MiB before unpack, %lu MiB after (of %lu MiB)\n",             (unsigned long)((bootinfo.mods[0].end - bootinfo.mods[0].start) >> 20),
+                (unsigned long)(before >> 8), (unsigned long)(pmm_free_pages() >> 8),
+                (unsigned long)(pmm_total_pages() >> 8));
         boot_ok("Root file system: %u files, %u directories unpacked from the initrd", nf, nd);
     } else {
         boot_fail("No initrd was loaded: the system has no programs");
@@ -243,9 +249,11 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     cli();
     boot_ok("Scheduler: preemptive, %d ms time slices, TSC at %u MHz", TIME_SLICE_MS, cpu.tsc_mhz);
 
+    pci_scan();
     ehci_init_all();
     persist_init();
     net_init();
+    pci_report();
 
     char *init_argv[] = { "/bin/init", NULL };
     int pid = proc_spawn("/bin/init", init_argv, 1, tty_console(), 0);

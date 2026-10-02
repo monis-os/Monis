@@ -414,7 +414,8 @@ static int reg_wait(struct ar9285 *ah, uint32_t off, uint32_t mask, uint32_t val
 static void seterr(struct ar9285 *ah, const char *msg)
 {
     strlcpy(ah->err, msg, sizeof(ah->err));
-    kprintf("ar9285: error: %s\n", msg);
+    kprintf("ar9285: error: %s (AR_RTC_STATUS=0x%08x AR_RTC_RC=0x%08x AR_SREV=0x%08x)\n", msg,
+            rr32(ah, AR_RTC_STATUS), rr32(ah, AR_RTC_RC), rr32(ah, AR_SREV));
 }
 
 /* ath9k_hw_mac_to_clks, hw.c:70-75 */
@@ -603,7 +604,8 @@ static int eeprom_load(struct ar9285 *ah)
     if (swab16(magic) == AR5416_EEPROM_MAGIC) {
         need_swap = 1;
     } else if (magic != AR5416_EEPROM_MAGIC) {
-        seterr(ah, "bad EEPROM magic");
+        ksnprintf(ah->err, sizeof ah->err, "EEPROM magic 0x%04x, want 0xa55a", magic);
+        kprintf("ar9285: error: %s\n", ah->err);
         return -1;
     }
 
@@ -625,7 +627,8 @@ static int eeprom_load(struct ar9285 *ah)
     for (i = 0; i < el; i++)
         sum ^= ah->eep[i];
     if (sum != 0xffff) {
-        seterr(ah, "bad EEPROM checksum");
+        ksnprintf(ah->err, sizeof ah->err, "EEPROM checksum 0x%04x, want 0xffff", sum);
+        kprintf("ar9285: error: %s\n", ah->err);
         return -1;
     }
 
@@ -660,7 +663,16 @@ int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio)
     memset(ah, 0, sizeof(*ah));
     ah->regs = mmio;
 
-    kprintf("ar9285: attach: waking chip\n");
+    {
+        uint32_t probe = rr32(ah, AR_SREV);
+        kprintf("ar9285: attach: stage 0, register read AR_SREV=0x%08x\n", probe);
+        if (probe == 0xffffffffu || probe == 0xdeadbeefu || probe == 0) {
+            ksnprintf(ah->err, sizeof ah->err, "register read 0x%08x (chip off/RF-kill?)", probe);
+            kprintf("ar9285: error: %s\n", ah->err);
+            return -1;
+        }
+    }
+    kprintf("ar9285: attach: stage 1, waking chip\n");
     if (force_wake(ah) < 0)
         return -1;
 
@@ -675,7 +687,7 @@ int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio)
     if (macver != AR_SREV_VERSION_9285) {
         kprintf("ar9285: attach: unexpected AR_SREV 0x%x (macVersion 0x%x)\n",
                 srev, macver);
-        seterr(ah, "not an AR9285 (macVersion mismatch)");
+        ksnprintf(ah->err, sizeof ah->err, "AR_SREV 0x%x is not an AR9285 (macVer 0x%x)", srev, macver);
         return -1;
     }
     ah->srev = srev;

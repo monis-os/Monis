@@ -333,6 +333,7 @@ void jme_init(void)
     if (!bar)
         return;
     pci_enable_dma(p);
+    pci_claim(p, "jme");
     regs = mmio_map(bar, 0x4000);
 
     wr(IENC, 0xFFFFFFFF);                      /* polled: no interrupts */

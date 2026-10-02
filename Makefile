@@ -54,7 +54,7 @@ ISO         := $(B)/monis.iso
 TEST_ISO    := $(B)/monis-test.iso
 USB_IMG     := $(B)/monis-usb.img
 RUN_IMG     := $(B)/usb-run.img
-QEMU_COMMON := -m 512M -machine pc -vga std -no-reboot -nic user,model=e1000
+QEMU_COMMON := -m 3G -machine pc -vga std -no-reboot -nic user,model=e1000
 QEMU_USB    := -device usb-ehci,id=ehci -drive if=none,id=stick,format=raw,file=$(RUN_IMG) \
                -device usb-storage,bus=ehci.0,drive=stick,bootindex=0
 
@@ -524,7 +524,7 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(shell find third_party/linux-sysroot -type f 2>/dev/null)
+$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(wildcard third_party/firefox-esr/libxul.so third_party/firefox-esr/omni.ja) $(shell find third_party/linux-sysroot -type f 2>/dev/null)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/netsurf $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
@@ -546,9 +546,12 @@ $(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $
 > @if [ -d third_party/linux-sysroot ]; then cp -r third_party/linux-sysroot/. $(B)/rootfs/linux/; fi
 > @mkdir -p $(B)/rootfs/linux/usr/libexec && cp third_party/linux-bin/monis-wayland $(B)/rootfs/linux/usr/libexec/monis-wayland && cp third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(B)/rootfs/linux/bin/
 > @chmod 755 $(B)/rootfs/bin/* $(B)/rootfs/linux/bin/*
-> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0644 --exclude=./bin --exclude=./linux/bin --exclude=./linux/usr/libexec -cf $@ -C $(B)/rootfs .
+> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0644 --exclude=./bin --exclude=./linux/bin --exclude=./linux/usr/libexec --exclude=./linux/usr/bin -cf $@ -C $(B)/rootfs .
 > @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./bin
 > @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./linux/bin ./linux/usr/libexec
+> @chmod 755 $(B)/rootfs/linux/usr/bin/firefox 2>/dev/null; tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./linux/usr/bin
+> @cp $@ $(B)/initrd-test.tar
+> @if [ -d third_party/firefox-esr ]; then tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 --transform='s,^\./,./linux/opt/firefox/,' -rf $@ -C third_party/firefox-esr . ; fi
 
 $(ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @echo "  ISO     $@"
@@ -563,7 +566,7 @@ $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @echo "  ISO     $@"
 > @rm -rf $(B)/iso-test && mkdir -p $(B)/iso-test/boot/grub
 > @objcopy --strip-debug $(B)/monis.elf $(B)/iso-test/boot/monis.elf
-> @cp $(B)/initrd.tar $(B)/iso-test/boot/initrd.tar
+> @cp $(B)/initrd-test.tar $(B)/iso-test/boot/initrd.tar
 > @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
 
@@ -587,7 +590,7 @@ run-headless: $(RUN_IMG)
 test: $(TEST_ISO)
 > @echo "  TEST    self-test boot in QEMU (headless, up to 180s)"
 > @rm -f $(B)/test.log
-> @timeout 180 $(QEMU) $(QEMU_COMMON) -cdrom $(TEST_ISO) -display none -serial file:$(B)/test.log || true
+> @timeout 180 $(QEMU) $(subst -m 3G,-m 512M,$(QEMU_COMMON)) -cdrom $(TEST_ISO) -display none -serial file:$(B)/test.log || true
 > @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test.log | tail -n 60
 > @grep -q "SELFTEST: ALL PASSED" $(B)/test.log && echo "  ==> PASS" || (echo "  ==> FAIL"; exit 1)
 

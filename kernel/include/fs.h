@@ -136,4 +136,4 @@ int epoll_wait_op(struct file *ep, void *out, int max, int64_t timeout_ms);
 void dev_init(void);
 
 /* initrd.c: unpack a ustar archive into the ramfs */
-void initrd_load(const void *data, size_t len, uint32_t *nfiles, uint32_t *ndirs);
+void initrd_load(const void *data, size_t len, uint64_t phys, uint32_t *nfiles, uint32_t *ndirs);

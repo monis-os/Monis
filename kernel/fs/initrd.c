@@ -35,8 +35,12 @@ static uint64_t octal(const char *s, size_t n)
     return v;
 }
 
-void initrd_load(const void *data, size_t len, uint32_t *nfiles, uint32_t *ndirs)
+/* `phys` is the module's physical address (0: keep the module). The unpacked
+ * files are copies on the kernel heap, so every module page already consumed is
+ * returned to the PMM as we go: a 350 MB payload costs ~350 MB, not 700 MB. */
+void initrd_load(const void *data, size_t len, uint64_t phys, uint32_t *nfiles, uint32_t *ndirs)
 {
+    uint64_t freed = phys ? ALIGN_UP(phys, PAGE_SIZE) : 0;
     const uint8_t *base = data;
     size_t off = 0;
     *nfiles = *ndirs = 0;
@@ -120,5 +124,15 @@ void initrd_load(const void *data, size_t len, uint32_t *nfiles, uint32_t *ndirs
             }
         }
         off += 512 + ALIGN_UP(size, 512);
+        if (phys) {
+            uint64_t upto = ALIGN_DOWN(phys + off, PAGE_SIZE);
+            for (; freed < upto; freed += PAGE_SIZE)
+                pmm_free(freed);
+        }
+    }
+    if (phys) {   /* the tail: trailing zero blocks and padding */
+        uint64_t upto = ALIGN_DOWN(phys + len, PAGE_SIZE);
+        for (; freed < upto; freed += PAGE_SIZE)
+            pmm_free(freed);
     }
 }

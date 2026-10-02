@@ -56,6 +56,9 @@ static int no_card(struct wifi_status *st)
     }
     if (st->state == WIFI_S_NONE) {
         printf("No supported Wi-Fi card (Atheros AR9285 only)\n");
+        if (st->message[0])
+            printf("%s\n", st->message);
+        printf("(run `lspci` to see every chip in this machine)\n");
         return 1;
     }
     return 0;
