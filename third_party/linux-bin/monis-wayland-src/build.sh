@@ -19,3 +19,5 @@ gcc -O2 -Wall -I$G -o ../wl-demo wl-demo.c $G/xdg-shell-protocol.c $(pkg-config 
 strip ../wl-demo
 gcc -O2 -Wall -o ../gtk-hello gtk-hello.c $(pkg-config --cflags --libs gtk+-3.0)
 strip ../gtk-hello
+gcc -O2 -Wall -o ../mmapcheck mmapcheck.c && strip ../mmapcheck
+gcc -O2 -Wall -o ../pixtest pixtest.c $(pkg-config --cflags --libs gtk+-3.0) && strip ../pixtest

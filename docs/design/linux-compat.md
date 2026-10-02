@@ -113,8 +113,25 @@ client-side cursors drawn into their own surface, not the Monis cursor), no clip
 stub), keyboard layout is "us" only, no key release/repeat timing, no GL (shm only), no icon theme.
 
 ### Client status
-wl-demo (animated shm gradient, click/key reactions) and foot (bash, ls) run framed by the Monis chrome with
-rail entries. GTK3 (`gtk-hello`, libs + schemas + xkb data in the sysroot, 39 MB total sysroot) gets as far as
-GDK Wayland init and the first widget map, then aborts: gdk-pixbuf reports "Unrecognized image file format"
-for the PNG icons inside libgtk's GResource (the builtin PNG loader never matches; cause not found, so the
-GTK button/entry/menu check is NOT VERIFIED). Next step: load a PNG from memory in a tiny program on Monis.
+wl-demo, foot (bash, ls) and `gtk-hello` (GTK3: menu bar with a popup menu, entry, button) run framed by the
+Monis chrome with rail entries; verified in QEMU (button click, typing, menu popup) and on the WSL host with
+the fake bridge (clipboard copy/paste inside GTK goes through the server's wl_data_device).
+
+GTK3 root cause (found with `mmapcheck` and `pixtest`, see `monis-wayland-src/`): kernel file mappings were
+fine (byte-exact against pread for 8 MB libgtk). gdk-pixbuf 2.42 (Debian build, GDK_PIXBUF_USE_GIO_MIME)
+sniffs image types with `g_content_type_guess`, which needs the shared-mime-info database; without
+`/usr/share/mime/mime.cache` every PNG (all of GTK's icons) was "Unrecognized image file format". The sysroot
+now carries `usr/share/mime/mime.cache`, the gdk-pixbuf loaders + cache, glib schemas (org.gtk.Settings.*),
+an xkb-data subset, hicolor index.theme. Sysroot size: 52 MB (was 8.4 MB before WP-204).
+
+Window geometry: GTK3 always draws client-side decorations and shadows on Wayland. The server honours
+`xdg_surface.set_window_geometry`: the Monis window is the geometry rectangle, input coordinates are shifted
+by the geometry origin, popups are positioned relative to it and alpha-blended into the parent. GTK's own
+title bar is still drawn inside the Monis chrome (GTK3 has no xdg-decoration support).
+
+### Gaps
+No subsurface compositing, no viewporter / xdg-output / fractional scale / cursor-shape (set_cursor is
+accepted and ignored; clients keep the Monis cursor), clipboard is selection-only (no drag and drop, no
+primary selection), keyboard layout is "us" only, no key release / repeat timing (Monis delivers presses only),
+no GL (shm only), no icon theme beyond the icons compiled into libgtk. Linux execve ignores the caller's
+environment (fixed default env in proc.c), so per-process variables cannot be set yet.

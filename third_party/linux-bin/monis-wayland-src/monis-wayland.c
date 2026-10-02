@@ -169,6 +169,7 @@ struct surface {
     struct popup *pu;
     uint32_t *base;                 /* persistent copy of the committed content */
     int bw, bh;
+    int gx, gy, gw, gh;             /* xdg window geometry (excludes client-side shadows) */
     bool mapped;
 };
 
@@ -209,7 +210,7 @@ static struct {
     uint32_t serial;
     struct wl_list toplevels;
     struct wl_list frames;
-    struct wl_list ptrs, kbds;
+    struct wl_list ptrs, kbds, dds;
     struct surface *ptr_surf;       /* pointer focus (toplevel or popup surface) */
     struct toplevel *ptr_tl;
     struct surface *kbd_surf;
@@ -268,6 +269,7 @@ static void kbd_set_mods(struct surface *s, uint32_t m)
     FOR_CLIENT_RES(&S.kbds, s, r) wl_keyboard_send_modifiers(r, next_serial(), m, 0, 0, 0);
 }
 
+static void selection_to_focus(void);
 static void kbd_focus(struct surface *s)
 {
     if (S.kbd_surf == s) return;
@@ -287,6 +289,7 @@ static void kbd_focus(struct surface *s)
             wl_keyboard_send_modifiers(r, next_serial(), 0, 0, 0, 0);
         }
         wl_array_release(&keys);
+        selection_to_focus();
     }
 }
 
@@ -319,8 +322,10 @@ static void present_rect(struct toplevel *t, int x, int y, int w, int h)
 {
     struct surface *s = t->s;
     if (!t->win || !s->base) return;
-    int x1 = imin(x + w, s->bw), y1 = imin(y + h, s->bh);
-    x = imax(x, 0); y = imax(y, 0);
+    int gx = s->gx, gy = s->gy;
+    int gw = s->gw > 0 ? s->gw : s->bw, gh = s->gh > 0 ? s->gh : s->bh;
+    int x1 = imin(imin(x + w, s->bw), gx + gw), y1 = imin(imin(y + h, s->bh), gy + gh);
+    x = imax(imax(x, 0), gx); y = imax(imax(y, 0), gy);
     if (x1 <= x || y1 <= y) return;
     uint32_t *px = s->base;
     if (!wl_list_empty(&t->popups)) {
@@ -336,15 +341,25 @@ static void present_rect(struct toplevel *t, int x, int y, int w, int h)
         wl_list_for_each(p, &t->popups, link) {
             struct surface *ps = p->s;
             if (!ps->base) continue;
-            int ax0 = imax(x, p->x), ay0 = imax(y, p->y);
-            int ax1 = imin(x1, p->x + ps->bw), ay1 = imin(y1, p->y + ps->bh);
+            int ox = p->x - ps->gx, oy = p->y - ps->gy;      /* popup surface origin in the parent's surface coords */
+            int ax0 = imax(x, ox), ay0 = imax(y, oy);
+            int ax1 = imin(x1, ox + ps->bw), ay1 = imin(y1, oy + ps->bh);
             for (int j = ay0; j < ay1; j++)
-                for (int i = ax0; i < ax1; i++)
-                    t->out[j * s->bw + i] = ps->base[(j - p->y) * ps->bw + (i - p->x)] | 0xFF000000u;
+                for (int i = ax0; i < ax1; i++) {
+                    uint32_t sp = ps->base[(j - oy) * ps->bw + (i - ox)], a = sp >> 24;
+                    uint32_t *dp = &t->out[j * s->bw + i];
+                    if (a == 255) *dp = sp;
+                    else if (a) {       /* premultiplied ARGB over the parent */
+                        uint32_t d = *dp, ia = 255 - a, o = 0;
+                        for (int sh = 0; sh < 24; sh += 8)
+                            o |= (uint32_t)imin(255, (int)((sp >> sh) & 255) + (int)((((d >> sh) & 255) * ia) / 255)) << sh;
+                        *dp = o | 0xFF000000u;
+                    }
+                }
         }
         px = t->out;
     }
-    struct win_blit b = { px, s->bw, x, y, x1 - x, y1 - y };
+    struct win_blit b = { px + (size_t)gy * s->bw + gx, s->bw, x - gx, y - gy, x1 - x, y1 - y };
     win_present(t->win, &b);
 }
 
@@ -474,7 +489,7 @@ static bool surface_take_buffer(struct surface *s, int *rx, int *ry, int *rw, in
 static void popup_changed(struct popup *p, int x, int y, int w, int h)
 {
     if (!p->parent) return;
-    present_rect(p->parent, p->x + x, p->y + y, w, h);
+    present_rect(p->parent, p->x - p->s->gx + x, p->y - p->s->gy + y, w, h);
 }
 
 static void surf_commit(struct wl_client *c, struct wl_resource *r)
@@ -486,7 +501,7 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
         if (s->role == ROLE_TOPLEVEL && s->tl) { s->xdg_cfg_sent = true; toplevel_configure(s->tl, 0, 0); }
         else if (s->role == ROLE_POPUP && s->pu) {
             s->xdg_cfg_sent = true;
-            xdg_popup_send_configure(s->pu->res, s->pu->x, s->pu->y, s->pu->w, s->pu->h);
+            xdg_popup_send_configure(s->pu->res, s->pu->x - (s->pu->parent && s->pu->parent->s ? s->pu->parent->s->gx : 0), s->pu->y - (s->pu->parent && s->pu->parent->s ? s->pu->parent->s->gy : 0), s->pu->w, s->pu->h);
             xdg_surface_send_configure(s->xdg, next_serial());
         }
     }
@@ -499,7 +514,7 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
                 s->mapped = false;
                 wl_list_remove(&p->link);
                 wl_list_init(&p->link);
-                if (p->parent) present_rect(p->parent, p->x, p->y, s->bw, s->bh);
+                if (p->parent) present_rect(p->parent, p->x - s->gx, p->y - s->gy, s->bw, s->bh);
             }
         } else {
             int x = 0, y = 0, w = 0, h = 0;
@@ -510,12 +525,12 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
                     if (!t->win) {
                         struct win_desc d;
                         memset(&d, 0, sizeof d);
-                        d.w = s->bw; d.h = s->bh; d.flags = WIN_RESIZABLE; d.icon = -1;
+                        d.w = s->gw > 0 ? s->gw : s->bw; d.h = s->gh > 0 ? s->gh : s->bh; d.flags = WIN_RESIZABLE; d.icon = -1;
                         const char *n = t->title[0] ? t->title : t->app_id[0] ? t->app_id : "Wayland";
                         snprintf(d.title, sizeof d.title, "%s", n);
                         int id = win_create(&d);
                         if (id > 0) {
-                            t->win = id; t->w = s->bw; t->h = s->bh;
+                            t->win = id; t->w = d.w; t->h = d.h;
                             if (!S.kbd_surf || S.kbd_surf != s) kbd_focus(s);
                         } else fprintf(stderr, "monis-wayland: win_create failed %d\n", id);
                         x = 0; y = 0; w = s->bw; h = s->bh;
@@ -567,7 +582,7 @@ static void surface_resource_destroy(struct wl_resource *r)
             struct toplevel *par = p->parent;
             wl_list_remove(&p->link);
             wl_list_init(&p->link);
-            present_rect(par, p->x, p->y, s->bw, s->bh);
+            present_rect(par, p->x - s->gx, p->y - s->gy, s->bw, s->bh);
         } else if (p->parent) wl_list_remove(&p->link);
         p->s = NULL;
         p->parent = NULL;
@@ -738,7 +753,7 @@ static void popup_resource_destroy(struct wl_resource *r)
             p->s->mapped = false;
             wl_list_remove(&p->link);
             wl_list_init(&p->link);
-            present_rect(par, p->x, p->y, p->s->bw, p->s->bh);
+            present_rect(par, p->x - p->s->gx, p->y - p->s->gy, p->s->bw, p->s->bh);
         }
         p->s->role = ROLE_NONE;
     } else if (p->parent) wl_list_remove(&p->link);
@@ -818,13 +833,20 @@ static void xs_get_popup(struct wl_client *c, struct wl_resource *r, uint32_t id
     switch (ps->gravity) { case 1: case 5: case 7: y = ay - ps->h; break; case 2: case 6: case 8: y = ay; break; }
     x += ps->ox + bx; y += ps->oy + by;
     if (tl && tl->s) {
-        if (x + ps->w > tl->s->bw) x = tl->s->bw - ps->w;
-        if (y + ps->h > tl->s->bh) y = tl->s->bh - ps->h;
+        x += tl->s->gx; y += tl->s->gy;
+        if (x + ps->w > tl->s->gx + (tl->s->gw ? tl->s->gw : tl->s->bw)) x = tl->s->gx + (tl->s->gw ? tl->s->gw : tl->s->bw) - ps->w;
+        if (y + ps->h > tl->s->gy + (tl->s->gh ? tl->s->gh : tl->s->bh)) y = tl->s->gy + (tl->s->gh ? tl->s->gh : tl->s->bh) - ps->h;
     }
     p->x = imax(0, x); p->y = imax(0, y); p->w = ps->w; p->h = ps->h;
     wl_resource_set_implementation(p->res, &popup_impl, p, popup_resource_destroy);
 }
-static void xs_set_geometry(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h) { (void)c; (void)r; (void)x; (void)y; (void)w; (void)h; }
+static void xs_set_geometry(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    (void)c;
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s || w <= 0 || h <= 0) return;
+    s->gx = x; s->gy = y; s->gw = w; s->gh = h;
+}
 static void xs_ack(struct wl_client *c, struct wl_resource *r, uint32_t serial) { (void)c; (void)r; (void)serial; }
 static const struct xdg_surface_interface xdg_surface_impl = {
     .destroy = surf_destroy_req, .get_toplevel = xs_get_toplevel, .get_popup = xs_get_popup,
@@ -881,27 +903,91 @@ static void decom_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
     wl_resource_set_implementation(r, &decom_impl, NULL, NULL);
 }
 
-/* ---- wl_data_device_manager: a stub, enough for GTK to start ---- */
-static void ds_offer(struct wl_client *c, struct wl_resource *r, const char *m) { (void)c; (void)r; (void)m; }
+/* ---- wl_data_device_manager: clipboard (selection) between clients; drag and drop is not supported ---- */
+struct dsrc {
+    struct wl_resource *res;
+    char *mimes[16];
+    int nmimes;
+};
+static struct dsrc *selection;           /* the current clipboard owner */
+
+static void dsrc_destroy(struct wl_resource *r)
+{
+    struct dsrc *d = wl_resource_get_user_data(r);
+    if (selection == d) {
+        selection = NULL;
+        selection_to_focus();
+    }
+    for (int i = 0; i < d->nmimes; i++) free(d->mimes[i]);
+    free(d);
+}
+static void ds_offer(struct wl_client *c, struct wl_resource *r, const char *m)
+{
+    (void)c;
+    struct dsrc *d = wl_resource_get_user_data(r);
+    if (d->nmimes < 16) d->mimes[d->nmimes++] = strdup(m);
+}
 static void ds_actions(struct wl_client *c, struct wl_resource *r, uint32_t a) { (void)c; (void)r; (void)a; }
 static const struct wl_data_source_interface ds_impl = { .offer = ds_offer, .destroy = surf_destroy_req, .set_actions = ds_actions };
+
+static void do_accept(struct wl_client *c, struct wl_resource *r, uint32_t s, const char *m) { (void)c; (void)r; (void)s; (void)m; }
+static void do_receive(struct wl_client *c, struct wl_resource *r, const char *mime, int32_t fd)
+{
+    (void)c;
+    struct dsrc *d = wl_resource_get_user_data(r);
+    if (d && d == selection) wl_data_source_send_send(d->res, mime, fd);
+    close(fd);
+}
+static void do_finish(struct wl_client *c, struct wl_resource *r) { (void)c; (void)r; }
+static void do_actions(struct wl_client *c, struct wl_resource *r, uint32_t a, uint32_t p) { (void)c; (void)r; (void)a; (void)p; }
+static const struct wl_data_offer_interface offer_impl = { .accept = do_accept, .receive = do_receive, .destroy = surf_destroy_req,
+                                                            .finish = do_finish, .set_actions = do_actions };
+
+/* Tells every data device of the keyboard-focused client about the current selection. */
+static void selection_to_focus(void)
+{
+    if (!S.kbd_surf) return;
+    struct wl_client *cl = S.kbd_surf->client;
+    struct seat_res *sr;
+    wl_list_for_each(sr, &S.dds, link) {
+        struct wl_resource *dev = sr->res;
+        if (wl_resource_get_client(dev) != cl) continue;
+        if (!selection) { wl_data_device_send_selection(dev, NULL); continue; }
+        struct wl_resource *off = wl_resource_create(cl, &wl_data_offer_interface, wl_resource_get_version(dev), 0);
+        if (!off) continue;
+        wl_resource_set_implementation(off, &offer_impl, selection, NULL);
+        wl_data_device_send_data_offer(dev, off);
+        for (int i = 0; i < selection->nmimes; i++) wl_data_offer_send_offer(off, selection->mimes[i]);
+        wl_data_device_send_selection(dev, off);
+    }
+}
+
 static void dd_start(struct wl_client *c, struct wl_resource *r, struct wl_resource *src, struct wl_resource *origin, struct wl_resource *icon, uint32_t serial)
 { (void)c; (void)r; (void)src; (void)origin; (void)icon; (void)serial; }
 static void dd_sel(struct wl_client *c, struct wl_resource *r, struct wl_resource *src, uint32_t serial)
-{ (void)c; (void)r; (void)src; (void)serial; }
+{
+    (void)c; (void)r; (void)serial;
+    struct dsrc *n = src ? wl_resource_get_user_data(src) : NULL;
+    if (selection && selection != n) wl_data_source_send_cancelled(selection->res);
+    selection = n;
+    selection_to_focus();
+}
 static const struct wl_data_device_interface dd_impl = { .start_drag = dd_start, .set_selection = dd_sel, .release = surf_destroy_req };
 static void ddm_create_source(struct wl_client *c, struct wl_resource *r, uint32_t id)
 {
-    struct wl_resource *s = wl_resource_create(c, &wl_data_source_interface, wl_resource_get_version(r), id);
-    if (!s) { wl_client_post_no_memory(c); return; }
-    wl_resource_set_implementation(s, &ds_impl, NULL, NULL);
+    struct dsrc *d = calloc(1, sizeof *d);
+    d->res = wl_resource_create(c, &wl_data_source_interface, wl_resource_get_version(r), id);
+    if (!d->res) { free(d); wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(d->res, &ds_impl, d, dsrc_destroy);
 }
 static void ddm_get_device(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *seat)
 {
     (void)seat;
-    struct wl_resource *d = wl_resource_create(c, &wl_data_device_interface, wl_resource_get_version(r), id);
-    if (!d) { wl_client_post_no_memory(c); return; }
-    wl_resource_set_implementation(d, &dd_impl, NULL, NULL);
+    struct seat_res *sr = calloc(1, sizeof *sr);
+    sr->res = wl_resource_create(c, &wl_data_device_interface, wl_resource_get_version(r), id);
+    if (!sr->res) { free(sr); wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(sr->res, &dd_impl, sr, seat_res_destroy);
+    wl_list_insert(&S.dds, &sr->link);
 }
 static const struct wl_data_device_manager_interface ddm_impl = { .create_data_source = ddm_create_source, .get_data_device = ddm_get_device };
 static void ddm_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
@@ -916,8 +1002,9 @@ static void ddm_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
 static struct popup *popup_at(struct toplevel *t, int x, int y)
 {
     struct popup *p, *hit = NULL;
+    if (t->s) { x += t->s->gx; y += t->s->gy; }          /* window -> surface coordinates */
     wl_list_for_each(p, &t->popups, link)
-        if (p->s && p->s->bw && x >= p->x && y >= p->y && x < p->x + p->s->bw && y < p->y + p->s->bh) hit = p;
+        if (p->s && p->s->bw && x >= p->x && y >= p->y && x < p->x + (p->s->gw ? p->s->gw : p->s->bw) && y < p->y + (p->s->gh ? p->s->gh : p->s->bh)) hit = p;
     return hit;
 }
 
@@ -925,8 +1012,9 @@ static void pointer_at(struct toplevel *t, int x, int y)
 {
     struct popup *p = popup_at(t, x, y);
     S.ptr_tl = t;
-    if (p) ptr_to(p->s, x - p->x, y - p->y);
-    else if (t->s) ptr_to(t->s, x, y);
+    int sx = x + (t->s ? t->s->gx : 0), sy = y + (t->s ? t->s->gy : 0);
+    if (p) ptr_to(p->s, sx - p->x + p->s->gx, sy - p->y + p->s->gy);
+    else if (t->s) ptr_to(t->s, sx, sy);
 }
 
 static void send_button(uint32_t code, bool down)
@@ -1083,7 +1171,7 @@ int main(void)
     S.dpy = wl_display_create();
     if (!S.dpy) { fprintf(stderr, "monis-wayland: wl_display_create failed\n"); return 1; }
     S.loop = wl_display_get_event_loop(S.dpy);
-    wl_list_init(&S.toplevels); wl_list_init(&S.frames); wl_list_init(&S.ptrs); wl_list_init(&S.kbds);
+    wl_list_init(&S.toplevels); wl_list_init(&S.frames); wl_list_init(&S.ptrs); wl_list_init(&S.kbds); wl_list_init(&S.dds);
     int sz = win_ctl(0, WINCTL_SCREEN, 0);
     S.sw = sz > 0 ? (sz >> 16) & 0xFFFF : 1024;
     S.sh = sz > 0 ? sz & 0xFFFF : 768;
