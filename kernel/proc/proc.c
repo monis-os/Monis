@@ -310,6 +310,7 @@ static struct inode *load_overlay_lookup(const char *path, int *err)
     return vfs_lookup(path, err);
 }
 
+static int img_depth;   /* #! recursion guard (loads are serialised by the caller) */
 /* Build a new address space containing the ELF program at `path` with argv on its stack. */
 static int load_image(const char *path, char *const argv[], int argc, char *const envp[], int envc, struct image *img)
 {
@@ -324,6 +325,49 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
 
     const uint8_t *data = ino->data;
     uint64_t size = ino->size;
+    /* "#!interpreter [arg]": run the interpreter with the script path as its argument
+     * (one level only; the interpreter itself must be an ELF). */
+    if (size > 2 && data[0] == '#' && data[1] == '!') {
+        char line[200], *interp, *opt = NULL;
+        uint64_t n = 0;
+        while (n + 2 < size && n < sizeof line - 1 && data[2 + n] != '\n') {
+            line[n] = (char)data[2 + n];
+            n++;
+        }
+        line[n] = 0;
+        interp = line;
+        while (*interp == ' ' || *interp == '\t')
+            interp++;
+        char *sp = interp;
+        while (*sp && *sp != ' ' && *sp != '\t')
+            sp++;
+        if (*sp) {
+            *sp++ = 0;
+            while (*sp == ' ' || *sp == '\t')
+                sp++;
+            if (*sp) {
+                opt = sp;
+                char *e = sp + strlen(sp);
+                while (e > sp && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
+                    *--e = 0;
+            }
+        }
+        if (!*interp || img_depth)
+            return -ENOEXEC;
+        char *nargv[MAX_ARGS + 1];
+        int nargc = 0;
+        nargv[nargc++] = interp;
+        if (opt)
+            nargv[nargc++] = opt;
+        nargv[nargc++] = (char *)path;
+        for (int i = 1; i < argc && nargc < MAX_ARGS; i++)
+            nargv[nargc++] = argv[i];
+        nargv[nargc] = NULL;
+        img_depth++;
+        int r = load_image(interp, nargv, nargc, envp, envc, img);
+        img_depth--;
+        return r;
+    }
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)data;
     if (size < sizeof *eh || memcmp(eh->e_ident, "\x7f" "ELF", 4) != 0 ||
         eh->e_ident[4] != ELFCLASS64 || eh->e_ident[5] != ELFDATA2LSB ||
