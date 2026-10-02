@@ -225,7 +225,12 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     dev_init();
     if (bootinfo.mod_count) {
         uint32_t nf, nd;
-        initrd_load(P2V(bootinfo.mods[0].start), bootinfo.mods[0].end - bootinfo.mods[0].start, &nf, &nd);
+        uint64_t before = pmm_free_pages();
+        initrd_load(P2V(bootinfo.mods[0].start), bootinfo.mods[0].end - bootinfo.mods[0].start,
+                    bootinfo.mods[0].start, &nf, &nd);
+        kprintf("initrd: %lu MiB module; free RAM %lu MiB before unpack, %lu MiB after (of %lu MiB)\n",             (unsigned long)((bootinfo.mods[0].end - bootinfo.mods[0].start) >> 20),
+                (unsigned long)(before >> 8), (unsigned long)(pmm_free_pages() >> 8),
+                (unsigned long)(pmm_total_pages() >> 8));
         boot_ok("Root file system: %u files, %u directories unpacked from the initrd", nf, nd);
     } else {
         boot_fail("No initrd was loaded: the system has no programs");

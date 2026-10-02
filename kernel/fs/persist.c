@@ -280,7 +280,7 @@ void persist_init(void)
         if (part_read(&part, slot_base(s) + 1, (uint32_t)(ALIGN_UP(hs[s].data_len, 512) / 512), data) == 0 &&
             crc32(data, hs[s].data_len) == hs[s].crc) {
             clear_dir("/home");
-            initrd_load(data, hs[s].data_len, &nf, &nd);
+            initrd_load(data, hs[s].data_len, 0, &nf, &nd);
             restored = true;
             generation = hs[s].generation;
             current_slot = s;
