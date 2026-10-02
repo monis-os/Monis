@@ -534,3 +534,14 @@ static void us_release(struct file *f)
 }
 
 static const struct fops unix_fops = { us_read, us_write, us_poll, us_release, S_IFSOCK, NULL, NULL };
+
+/* FIONREAD: bytes queued for this socket (stream: all; datagram: the first message). */
+size_t unix_nread(struct file *f)
+{
+    struct usock *s = f->priv;
+    if (!s)
+        return 0;
+    if (s->type == SOCK_STREAM_K || !s->qh)
+        return s->qbytes;
+    return s->qh->len - s->qh->off;
+}

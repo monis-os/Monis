@@ -7,6 +7,7 @@
 #include "arch.h"
 #include "lib.h"
 #include "sched.h"
+#include "unix.h"
 #include "fs.h"
 #include "mm.h"
 #include "futex.h"
@@ -574,6 +575,17 @@ void linux_syscall(struct regs *r)
         if (!f) { ret = -EBADF; break; }
         if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); break; }
         if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); break; }
+        if (unix_is(f) && (a2 == 0x541B || a2 == 0x5421)) {   /* FIONREAD / FIONBIO */
+            if (!lok(a3, 4, a2 == 0x541B)) { ret = -EFAULT; break; }
+            if (a2 == 0x541B)
+                *(int *)a3 = (int)unix_nread(f);
+            else if (*(int *)a3)
+                f->flags |= O_NONBLOCK;
+            else
+                f->flags &= ~O_NONBLOCK;
+            ret = 0;
+            break;
+        }
         if (a2 == LINUX_TIOCGWINSZ) {
             /* Both structs start with two little-endian u16 (ws_row, ws_col); the Monis
              * ioctl writes those straight into the caller's (user) buffer, which is at
@@ -626,7 +638,20 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_fadvise64:
+    case 187:   /* readahead */
         ret = 0;
+        break;
+    case 118:   /* getresuid(ruid, euid, suid) */
+    case 120:   /* getresgid */
+        if (!lok(a1, 4, true) || !lok(a2, 4, true) || !lok(a3, 4, true)) { ret = -EFAULT; break; }
+        *(uint32_t *)a1 = *(uint32_t *)a2 = *(uint32_t *)a3 = 0;
+        ret = 0;
+        break;
+    case 146:   /* sched_get_priority_max */
+        ret = ((int)a1 == 1 || (int)a1 == 2) ? 99 : 0;
+        break;
+    case 147:   /* sched_get_priority_min */
+        ret = ((int)a1 == 1 || (int)a1 == 2) ? 1 : 0;
         break;
     case LINUX_SYS_prctl:
         /* PR_SET_NAME / PR_GET_NAME for real (16-byte comm buffer); PR_SET_VMA
