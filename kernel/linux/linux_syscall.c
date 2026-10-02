@@ -647,6 +647,17 @@ void linux_syscall(struct regs *r)
         *(uint32_t *)a1 = *(uint32_t *)a2 = *(uint32_t *)a3 = 0;
         ret = 0;
         break;
+    case 140:   /* getpriority: nice 0 */
+        ret = 20;
+        break;
+    case 229:   /* clock_getres: 1 ms */
+        if (a2) {
+            if (!lok(a2, sizeof(struct linux_timespec), true)) { ret = -EFAULT; break; }
+            struct linux_timespec ts = { 0, 1000000 };
+            memcpy((void *)a2, &ts, sizeof ts);
+        }
+        ret = 0;
+        break;
     case 146:   /* sched_get_priority_max */
         ret = ((int)a1 == 1 || (int)a1 == 2) ? 99 : 0;
         break;
@@ -749,10 +760,16 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_getrandom: {
         if (!lok(a1, a2, true)) { ret = -EFAULT; break; }
         uint8_t *buf = (uint8_t *)a1;
-        uint64_t seed = timer_ticks() * 2654435761u + (uint64_t)(uintptr_t)buf;
+        /* One persistent xorshift state stirred with the TSC: two callers with the same
+         * tick and buffer address must not get the same bytes (Firefox's mojo port
+         * names collided with the old per-call LCG). */
+        static uint64_t rs = 0x9E3779B97F4A7C15ULL;
         for (uint64_t i = 0; i < a2; i++) {
-            seed = seed * 6364136223846793005ULL + 1;
-            buf[i] = (uint8_t)(seed >> 33);
+            rs ^= rdtsc() + timer_ticks();
+            rs ^= rs << 13;
+            rs ^= rs >> 7;
+            rs ^= rs << 17;
+            buf[i] = (uint8_t)((rs * 0x2545F4914F6CDD1DULL) >> 56);
         }
         ret = (int64_t)a2;
         break;
