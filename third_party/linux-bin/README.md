@@ -118,3 +118,13 @@ extracted with `dpkg-deb -x`; the binary `foot` and `libfcft`/`libutf8proc` come
 - https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb `86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12` (DejaVu licence; DejaVuSans*.ttf)
 
 `DejaVuSansMono*.ttf` come from the host's `fonts-dejavu-mono` package (same upstream release).
+
+`nettest.c`, `wp208.c` (WP-208): dynamic glibc test programs (build: `gcc -O2 [-pthread]`,
+installed prebuilt as `/linux/bin/{nettest,wp208}` from `third_party/linux-sysroot/bin`).
+nettest = getaddrinfo + blocking/non-blocking/epoll HTTP GET, UDP, refused connect, sockopts;
+wp208 = Firefox tolerances (MAP_DROPPABLE, 64 GiB PROT_NONE, seccomp/unshare/clone-newuser,
+/proc + /sys cpu files, posix_spawn) and a 300-thread stress test.
+Sysroot additions (copied from Debian 13 / glibc 2.41 packages libx11-xcb1 2:1.8.12-1 and libasound2t64, getent):
+- libX11-xcb.so.1 sha256 c73c2e98ad556a412dd6eef44b857dbd3cc02f191db8af30968084565f60f311
+- libasound.so.2  sha256 0faa79c7a37189b9efcd9bff5874cd1af1c05b0cc66831733087d84cbe87e811
+- bin/getent      sha256 febaad54367a3baaba71c681bee091c6ea71232956d48cb4aa6d702c219d2b74
