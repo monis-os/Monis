@@ -327,6 +327,35 @@ static int lx_copy_argv(uint64_t uargv, char storage[LX_MAX_ARGV][PATH_MAX], cha
     return 0;
 }
 
+/* Copies the caller's envp into one packed buffer (bounded: LX_ENV_MAX entries,
+ * 64 KiB of strings); entries past the limits are dropped, not an error. */
+static char lx_envbuf[65536];
+static char *lx_envp[LX_ENV_MAX];
+static int lx_copy_envp(uint64_t uenv, int *envc)
+{
+    size_t off = 0;
+    int n = 0;
+    for (; n < LX_ENV_MAX; n++) {
+        if (!lok(uenv + n * 8, 8, false))
+            return -EFAULT;
+        uint64_t p = ((uint64_t *)uenv)[n];
+        if (!p)
+            break;
+        size_t room = sizeof lx_envbuf - off;
+        size_t l = 0;
+        while (l < room && lok(p + l, 1, false) && ((char *)p)[l])
+            l++;
+        if (l >= room)
+            break;
+        memcpy(lx_envbuf + off, (char *)p, l);
+        lx_envbuf[off + l] = 0;
+        lx_envp[n] = lx_envbuf + off;
+        off += l + 1;
+    }
+    *envc = n;
+    return 0;
+}
+
 static void log_unimplemented(uint64_t n)
 {
     static uint8_t seen[512];
@@ -740,7 +769,10 @@ void linux_syscall(struct regs *r)
                 if (current->files->fds[i]) { file_close(current->files->fds[i]); current->files->fds[i] = NULL; }
                 fd_set_cloexec(current->files, (uint64_t)i, false);
             }
-        ret = proc_exec(rpath, argv, argc);
+        int envc = 0;
+        err = a3 ? lx_copy_envp(a3, &envc) : 0;
+        if (err) { ret = err; break; }
+        ret = proc_exec(rpath, argv, argc, lx_envp, envc);
         break;
     }
     case LINUX_SYS_wait4: {

@@ -146,7 +146,7 @@ SYSCALL(sys_exec)
     if (argc == 0)
         argv[argc++] = path;
     argv[argc] = NULL;
-    err = proc_exec(path, argv, argc);
+    err = proc_exec(path, argv, argc, NULL, 0);
 out:
     kfree(buf);
     return err;

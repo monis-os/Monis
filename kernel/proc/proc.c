@@ -148,13 +148,18 @@ static uint64_t setup_monis_stack(char *const argv[], int argc)
  * binary has none; `execfn` is the path it was exec'd with (AT_EXECFN). */
 static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t phdr_vaddr,
                                    uint64_t interp_base, const char *execfn,
-                                   char *const argv[], int argc)
+                                   char *const argv[], int argc, char *const cenvp[], int cenvc)
 {
-    static const char *const envp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux",
+    static const char *const denvp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux",
         "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/tmp/xdg", "GDK_BACKEND=wayland", "XDG_DATA_DIRS=/usr/share", "LANG=C.UTF-8",
         "GTK_CSD=0", "NO_AT_BRIDGE=1", "GSETTINGS_BACKEND=memory", "GTK_A11Y=none" };
+    /* execve passes the caller's environment through (cenvp != NULL, possibly
+     * empty); only processes spawned by Monis-native parents get the default. */
+    char *const *envp = cenvp ? cenvp : (char *const *)denvp;
+    const int nenv = cenvp ? cenvc : LINUX_NENV;
     uint64_t sp = USER_STACK_TOP;
-    uint64_t uargv[MAX_ARGS + 1], uenvp[LINUX_NENV + 1];
+    uint64_t uargv[MAX_ARGS + 1];
+    uint64_t uenvp[LX_ENV_MAX + 1];
 
     for (int i = argc - 1; i >= 0; i--) {
         size_t len = strlen(argv[i]) + 1;
@@ -162,14 +167,14 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
         memcpy((void *)sp, argv[i], len);
         uargv[i] = sp;
     }
-    for (int i = LINUX_NENV - 1; i >= 0; i--) {
+    for (int i = nenv - 1; i >= 0; i--) {
         size_t len = strlen(envp[i]) + 1;
         sp -= len;
         memcpy((void *)sp, envp[i], len);
         uenvp[i] = sp;
     }
     uargv[argc] = 0;
-    uenvp[LINUX_NENV] = 0;
+    uenvp[nenv] = 0;
 
     static const char platform[] = "x86_64";
     sp -= sizeof platform;
@@ -216,15 +221,15 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
 
     /* Total pushed below sp so far must leave (argc+1 + LINUX_NENV+1 + n + 1[argc]) * 8
      * bytes 16-byte aligned at the final sp. */
-    uint64_t below = (uint64_t)(1 + (argc + 1) + (LINUX_NENV + 1)) * 8 + (uint64_t)n * 8;
+    uint64_t below = (uint64_t)(1 + (argc + 1) + (nenv + 1)) * 8 + (uint64_t)n * 8;
     sp = ALIGN_DOWN(sp - below, 16) + below;   /* pre-align so sp after all pushes is 16-aligned */
 
     sp -= (uint64_t)n * 8;
     memcpy((void *)sp, auxv, (size_t)n * 8);
     sp -= 8;
     *(uint64_t *)sp = 0;                              /* envp NULL */
-    sp -= (uint64_t)LINUX_NENV * 8;
-    memcpy((void *)sp, uenvp, (size_t)LINUX_NENV * 8);
+    sp -= (uint64_t)nenv * 8;
+    memcpy((void *)sp, uenvp, (size_t)nenv * 8);
     sp -= 8;
     *(uint64_t *)sp = 0;                              /* argv NULL */
     sp -= (uint64_t)argc * 8;
@@ -306,7 +311,7 @@ static struct inode *load_overlay_lookup(const char *path, int *err)
 }
 
 /* Build a new address space containing the ELF program at `path` with argv on its stack. */
-static int load_image(const char *path, char *const argv[], int argc, struct image *img)
+static int load_image(const char *path, char *const argv[], int argc, char *const envp[], int envc, struct image *img)
 {
     int err = 0;
     struct inode *ino = vfs_lookup(path, &err);
@@ -444,7 +449,7 @@ static int load_image(const char *path, char *const argv[], int argc, struct ima
 
     uint64_t sp;
     if (personality == PERS_LINUX)
-        sp = setup_linux_stack(eh, base, base + ehdr_vaddr, interp_base, path, argv, argc);
+        sp = setup_linux_stack(eh, base, base + ehdr_vaddr, interp_base, path, argv, argc, envp, envc);
     else
         sp = setup_monis_stack(argv, argc);
 
@@ -481,7 +486,7 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
     if (!t)
         return -ENOMEM;
     struct image img;
-    int err = load_image(path, argv, argc, &img);
+    int err = load_image(path, argv, argc, NULL, 0, &img);
     if (err) {
         task_free(t);
         return err;
@@ -704,10 +709,10 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
     return c->pid;
 }
 
-int proc_exec(const char *path, char *const argv[], int argc)
+int proc_exec(const char *path, char *const argv[], int argc, char *const envp[], int envc)
 {
     struct image img;
-    int err = load_image(path, argv, argc, &img);
+    int err = load_image(path, argv, argc, envp, envc, &img);
     if (err)
         return err;
     write_cr3(img.pml4);
