@@ -5,6 +5,7 @@
 #include "gui.h"
 #include "arch.h"
 #include "lib.h"
+#include "multiboot2.h"
 
 static bool shift_l, shift_r, ctrl, alt, altgr, caps, num = true, e0;
 static int keymap = KEYMAP_US;
@@ -132,6 +133,10 @@ static void set_leds(void)
 static bool nav_key(uint8_t code)
 {
     bool shift = shift_l || shift_r;
+    if (gui_active() && ctrl && alt && (code == 0x4B || code == 0x4D)) {   /* Ctrl+Alt+Left/Right */
+        gui_switch_workspace(code == 0x4D ? 1 : -1);
+        return true;
+    }
     if (gui_menu_open()) {
         if (code == 0x48) { gui_menu_key(MENU_KEY_UP); return true; }
         if (code == 0x50) { gui_menu_key(MENU_KEY_DOWN); return true; }
@@ -230,6 +235,7 @@ static void handle_scancode(uint8_t sc)
         if (alt && code == 0x0F) { gui_cycle_focus(); return; }     /* Alt+Tab  */
         if (alt && code == 0x3E) { gui_close_focused(); return; }   /* Alt+F4   */
         if (ctrl && code == 0x01) { gui_toggle_menu(); return; }    /* Ctrl+Esc */
+        if (ctrl && code == 0x39) { gui_toggle_menu(); return; }    /* Ctrl+Space */
         if (gui_menu_open()) {
             if (code == 0x1C) { gui_menu_key(MENU_KEY_ENTER); return; }
             if (code == 0x01) { gui_menu_key(MENU_KEY_ESC); return; }
@@ -295,9 +301,17 @@ static void kbd_irq(struct regs *r)
 void keyboard_init(int map)
 {
     keymap = map;
-    uint8_t bda = *(volatile uint8_t *)P2V(0x417);  /* BIOS keyboard flags */
-    num = bda & 0x20;
-    caps = bda & 0x40;
+    /* The BIOS Data Area at 0x417 is only meaningful when booted via legacy
+     * BIOS; under UEFI (multiboot2 EFI system-table tag seen) firmware is
+     * not obligated to maintain it, so skip it and start with LEDs off. */
+    if (!bootinfo.boot_efi) {
+        uint8_t bda = *(volatile uint8_t *)P2V(0x417);  /* BIOS keyboard flags */
+        num = bda & 0x20;
+        caps = bda & 0x40;
+    } else {
+        num = 0;
+        caps = 0;
+    }
     for (int i = 0; i < 64 && (inb(0x64) & 1); i++)
         (void)inb(0x60);
     irq_register(1, kbd_irq);

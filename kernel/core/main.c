@@ -79,6 +79,10 @@ static void parse_multiboot(uint64_t mbi_phys)
             }
             break;
         }
+        case MB2_TAG_EFI32:
+        case MB2_TAG_EFI64:
+            bootinfo.boot_efi = true;
+            break;
         case MB2_TAG_ACPI_NEW:
         case MB2_TAG_ACPI_OLD:
             if (tag->type == MB2_TAG_ACPI_NEW || !bootinfo.has_rsdp) {
@@ -258,7 +262,9 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
             char *argv[3] = { "/bin/settings", "--apply", NULL };   /* saved wallpaper + keyboard */
             proc_spawn("/bin/settings", argv, 2, tty_console(), 1);
         }
-        gui_launch(APP_TERMINAL);
+        /* No app auto-launches at boot any more: gui_init() shows a plain
+         * lock/sign-in screen first (kernel/gui/gui.c), which fades away
+         * on Enter or a click. */
     } else {
         kputs("\n");
     }
