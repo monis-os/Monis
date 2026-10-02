@@ -22,6 +22,10 @@ void gui_toggle_menu(void);
 bool gui_menu_open(void);
 void gui_menu_key(int key);
 void gui_menu_char(char c);
+void gui_alttab(int dir);            /* Alt+Tab (+1) / Alt+Shift+Tab (-1) */
+void gui_alt_released(void);         /* Alt let go: commit the Alt+Tab choice */
+void gui_show_desktop(void);         /* Super+D */
+void gui_snap(int dir);              /* Super+arrows: 1 left, 2 right, 3 up, 4 down */
 void gui_switch_workspace(int dir);   /* -1 previous, +1 next: Ctrl+Alt+Left/Right */
 int gui_launch(int app);
 void gui_owner_exited(void *win);
