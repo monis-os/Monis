@@ -17,6 +17,9 @@ struct file *lx_proc_open(const char *path, int flags, int *err);
 bool lx_fs_syscall(struct regs *r, int64_t *ret);
 bool lx_mem_syscall(struct regs *r, int64_t *ret);
 bool lx_sock_syscall(struct regs *r, int64_t *ret);
+int64_t lx_inet_socket(uint64_t type, uint64_t proto);                 /* WP-208: AF_INET */
+bool lx_inet_call(struct regs *r, struct file *f, int64_t *ret);
+int64_t lx_inet_ioctl(struct file *f, uint64_t req, uint64_t arg);
 bool lx_ext_syscall(struct regs *r, int64_t *ret);      /* true: handled, *ret is the result */
 
 /* helpers exported from linux_syscall.c / linux_ext.c */

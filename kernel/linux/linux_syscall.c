@@ -544,6 +544,7 @@ void linux_syscall(struct regs *r)
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
         if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); break; }
+        if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); break; }
         if (a2 == LINUX_TIOCGWINSZ) {
             /* Both structs start with two little-endian u16 (ws_row, ws_col); the Monis
              * ioctl writes those straight into the caller's (user) buffer, which is at
@@ -617,12 +618,25 @@ void linux_syscall(struct regs *r)
             ret = 0;
         } else if (a1 == 0x53564d41) {
             ret = 0;
+        } else if (a1 == 38 || a1 == 4 || a1 == 29 || a1 == 36 || a1 == 0x59616d61) {
+            ret = 0;            /* NO_NEW_PRIVS, SET_DUMPABLE, TIMERSLACK, CHILD_SUBREAPER, SET_PTRACER (WP-208) */
+        } else if (a1 == 39 || a1 == 3) {
+            ret = 1;            /* GET_NO_NEW_PRIVS, GET_DUMPABLE */
+        } else if (a1 == 21) {
+            ret = 0;            /* PR_GET_SECCOMP: not filtered */
         } else {
             ret = -EINVAL;
         }
         break;
     case LINUX_SYS_madvise:
         ret = 0;
+        break;
+    case 317:                   /* seccomp(): no filters on Monis; Firefox's probe accepts EINVAL (WP-208) */
+        ret = -EINVAL;
+        break;
+    case 272:                   /* unshare(): no namespaces */
+    case 308:                   /* setns() */
+        ret = -EPERM;
         break;
     case LINUX_SYS_arch_prctl:
         if (a1 == LINUX_ARCH_SET_FS) {

@@ -156,6 +156,7 @@ static void make_proc_files(void)
                    "stepping   : %u\nnx         : %s\ntsc MHz    : %u\n",
                    cpu.vendor, cpu.brand, cpu.family, cpu.model, cpu.stepping,
                    cpu.nx ? "yes" : "no", cpu.tsc_mhz));
+    vfs_write_file("/proc/meminfo", "placeholder\n", 12);   /* Linux programs get generated text (linux_fs.c) */
     vfs_mkdir_p("/tmp");
     vfs_mkdir_p("/home");
 }

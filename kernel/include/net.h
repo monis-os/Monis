@@ -64,6 +64,11 @@ ssize_t tcp_recv(struct tcb *t, void *buf, size_t n);   /* -EAGAIN: nothing yet,
 ssize_t tcp_send(struct tcb *t, const void *buf, size_t n);   /* -EAGAIN: buffer full */
 void tcp_close(struct tcb *t);                          /* the connection finishes on its own */
 bool tcp_port_used(uint16_t port);
+uint32_t tcp_poll(struct tcb *t);                       /* K_POLL* bits (WP-208) */
+int tcp_error(struct tcb *t);                           /* sticky -errno or 0 */
+uint32_t tcp_nread(struct tcb *t);
+ssize_t tcp_peek(struct tcb *t, void *buf, size_t n);
+int tcp_shutdown_wr(struct tcb *t);
 
 /* socket.c */
 struct socket;
@@ -77,3 +82,20 @@ ssize_t sock_sendto(struct socket *s, const void *buf, size_t n, const struct so
 ssize_t sock_recvfrom(struct socket *s, void *buf, size_t n, struct sockaddr_in *sa);
 int sock_setopt(struct socket *s, int opt, uint64_t val);
 void sock_close(struct socket *s);
+/* WP-208: Linux personality hooks */
+#define LSO_REUSEADDR 1u
+#define LSO_KEEPALIVE 2u
+#define LSO_NODELAY   4u
+#define LSO_BROADCAST 8u
+uint32_t sock_poll(struct socket *s);
+int sock_type(struct socket *s);
+void sock_set_fnb(struct socket *s, bool nb);           /* O_NONBLOCK of the open file */
+int sock_connect_lx(struct socket *s, const struct sockaddr_in *sa);
+int sock_getname(struct socket *s, bool peer, struct sockaddr_in *sa);
+int sock_shutdown(struct socket *s, int how);
+int sock_error(struct socket *s);                       /* SO_ERROR: take-and-clear */
+uint32_t sock_nread(struct socket *s);
+ssize_t sock_send(struct socket *s, const void *buf, size_t n, int flags, const struct sockaddr_in *sa);
+ssize_t sock_recv(struct socket *s, void *buf, size_t n, int flags, struct sockaddr_in *sa);
+uint32_t *sock_optbits(struct socket *s);
+void net_write_resolv(void);

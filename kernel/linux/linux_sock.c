@@ -248,6 +248,19 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
     uint64_t n = r->rax, a1 = r->rdi, a2 = r->rsi, a3 = r->rdx, a4 = r->r10, a5 = r->r8, a6 = r->r9;
     (void)a6;
     int64_t err = 0;
+    if (n == 41 && a1 == 2) {                    /* AF_INET (WP-208) */
+        *ret = lx_inet_socket(a2, a3);
+        return true;
+    }
+    if (n == 53 && a1 == 2) {
+        *ret = -95;                              /* EOPNOTSUPP */
+        return true;
+    }
+    if ((n >= 42 && n <= 52 && n != 53) || n == 54 || n == 55 || n == 288) {
+        struct file *f0 = lx_getf(a1);
+        if (f0 && f0->sock && lx_inet_call(r, f0, ret))
+            return true;
+    }
     switch (n) {
     case 41: {      /* socket(domain, type, protocol) */
         if (a1 != LX_AF_UNIX) { *ret = -EAFNOSUPPORT; return true; }

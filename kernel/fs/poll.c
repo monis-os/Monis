@@ -17,7 +17,7 @@ uint32_t file_poll(struct file *f)
     if (f->pipe)
         return pipe_poll(f->pipe, f->pipe_write);
     if (f->sock)
-        return K_POLLIN | K_POLLOUT;           /* inet sockets: block inside read, as before */
+        return sock_poll(f->sock);             /* real readiness (WP-208) */
     if (f->ino && f->ino->dev && f->ino->dev->poll)
         return f->ino->dev->poll(f);
     return K_POLLIN | K_POLLOUT;

@@ -293,6 +293,68 @@ void tcp_close(struct tcb *t)
     }
 }
 
+/* ---- readiness / shutdown helpers for the Linux socket layer (WP-208) ---- */
+#define TP_IN    0x001
+#define TP_OUT   0x004
+#define TP_ERR   0x008
+#define TP_HUP   0x010
+#define TP_RDHUP 0x2000
+
+uint32_t tcp_poll(struct tcb *t)
+{
+    uint32_t m = 0;
+    if (t->state == SYN_SENT)
+        return 0;
+    if (t->err)
+        m |= TP_ERR | TP_HUP | TP_IN | TP_OUT;
+    if (t->rlen)
+        m |= TP_IN;
+    if (t->fin_rcvd)
+        m |= TP_IN | TP_RDHUP;
+    if (t->state == CLOSED)
+        m |= TP_HUP | TP_IN;
+    if ((t->state == ESTABLISHED || t->state == CLOSE_WAIT) && !t->fin_queued && BUF - t->slen >= 2048)
+        m |= TP_OUT;
+    if (t->fin_rcvd && (t->state == LAST_ACK || t->state == CLOSING || t->state == TIME_WAIT))
+        m |= TP_HUP;
+    return m;
+}
+
+int tcp_error(struct tcb *t) { return t->err; }
+uint32_t tcp_nread(struct tcb *t) { return t->rlen; }
+
+ssize_t tcp_peek(struct tcb *t, void *buf, size_t n)
+{
+    if (t->rlen) {
+        uint32_t c = (uint32_t)MIN(n, (size_t)t->rlen);
+        uint32_t first = MIN(c, BUF - t->rhead);
+        memcpy(buf, t->rbuf + t->rhead, first);
+        memcpy((uint8_t *)buf + first, t->rbuf, c - first);
+        return c;
+    }
+    return tcp_recv(t, buf, n);
+}
+
+/* shutdown(SHUT_WR): send the FIN but keep the socket (and its receive side) open. */
+int tcp_shutdown_wr(struct tcb *t)
+{
+    switch (t->state) {
+    case ESTABLISHED:
+        t->state = FIN_WAIT_1;
+        t->fin_queued = true;
+        output(t);
+        break;
+    case CLOSE_WAIT:
+        t->state = LAST_ACK;
+        t->fin_queued = true;
+        output(t);
+        break;
+    case SYN_SENT:
+        return -ENOTCONN;
+    }
+    return 0;
+}
+
 static void timeout(struct tcb *t, uint64_t now)
 {
     t->rtx_at = 0;

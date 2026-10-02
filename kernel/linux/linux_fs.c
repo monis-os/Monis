@@ -160,9 +160,55 @@ static struct file *proc_maps(void)
     return text_file(buf, pos);
 }
 
+/* WP-208: Linux-format /proc/cpuinfo, /proc/meminfo and /proc/self/status (Firefox reads them). */
+static struct file *proc_gen(const char *path, const char *rest)
+{
+    char *buf = kmalloc(2048);
+    if (!buf)
+        return NULL;
+    int w = -1;
+    if (!strcmp(path, "/proc/cpuinfo"))
+        w = ksnprintf(buf, 2048,
+                      "processor\t: 0\nvendor_id\t: %s\ncpu family\t: %u\nmodel\t\t: %u\nmodel name\t: %s\n"
+                      "stepping\t: %u\ncpu MHz\t\t: %u.000\ncache size\t: 4096 KB\nphysical id\t: 0\nsiblings\t: 1\n"
+                      "core id\t\t: 0\ncpu cores\t: 1\napicid\t\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\n"
+                      "flags\t\t: fpu tsc msr pae cx8 apic cmov mmx fxsr sse sse2 syscall nx lm\n"
+                      "bogomips\t: %u.00\nclflush size\t: 64\ncache_alignment\t: 64\n"
+                      "address sizes\t: 40 bits physical, 48 bits virtual\n\n",
+                      cpu.vendor, cpu.family, cpu.model, cpu.brand, cpu.stepping, cpu.tsc_mhz, cpu.tsc_mhz * 2);
+    else if (!strcmp(path, "/proc/meminfo")) {
+        uint64_t tot = pmm_total_pages() * 4, fr = pmm_free_pages() * 4;
+        w = ksnprintf(buf, 2048,
+                      "MemTotal:       %lu kB\nMemFree:        %lu kB\nMemAvailable:   %lu kB\nBuffers:               0 kB\n"
+                      "Cached:                0 kB\nSwapCached:            0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n"
+                      "Shmem:                 0 kB\nCommitLimit:    %lu kB\nVmallocTotal:   34359738367 kB\n",
+                      (unsigned long)tot, (unsigned long)fr, (unsigned long)fr, (unsigned long)tot);
+    } else if (rest && !strcmp(rest, "status")) {
+        uint64_t rss = 0;
+        w = ksnprintf(buf, 2048,
+                      "Name:\t%s\nUmask:\t0022\nState:\tR (running)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\n"
+                      "TracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t256\nGroups:\t0\nNStgid:\t%d\nNSpid:\t%d\n"
+                      "VmPeak:\t  1024 kB\nVmSize:\t  1024 kB\nVmRSS:\t  %lu kB\nThreads:\t1\nSigQ:\t0/1024\n"
+                      "CapInh:\t0000000000000000\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\nCapBnd:\t000001ffffffffff\n"
+                      "NoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed:\t1\nCpus_allowed_list:\t0\n",
+                      current->name, current->tgid, current->pid, current->ppid, current->tgid, current->tgid,
+                      (unsigned long)rss);
+    }
+    if (w < 0) {
+        kfree(buf);
+        return NULL;
+    }
+    return text_file(buf, (size_t)w);
+}
+
 struct file *lx_proc_open(const char *path, int flags, int *err)
 {
     const char *rest = proc_rest(path);
+    {
+        struct file *g = proc_gen(path, rest);
+        if (g)
+            return g;
+    }
     if (!rest)
         return NULL;
     if (!strcmp(rest, "maps")) {
