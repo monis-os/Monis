@@ -1,0 +1,15 @@
+#!/linux/bin/sh
+# Monis launcher for Firefox ESR (WP-209). Software rendering, no sandbox, one content process.
+FF=/linux/opt/firefox
+export HOME=/home
+export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland
+export MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_GPU_SANDBOX=1 MOZ_DISABLE_UTILITY_SANDBOX=1
+export MOZ_CRASHREPORTER_DISABLE=1 MOZ_CRASHREPORTER_NO_REPORT=1 MOZ_UPDATER=0
+export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ACCELERATED=0
+export MOZ_DBUS_REMOTE=0 MOZ_APP_LAUNCHER= NO_AT_BRIDGE=1 GTK_A11Y=none GTK_CSD=0 GSETTINGS_BACKEND=memory
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+P=/tmp/.mozilla-monis   # not /home: /home is snapshotted to the 64 MiB data partition
+mkdir -p "$P" "$XDG_RUNTIME_DIR" /tmp
+cp /linux/usr/share/monis/firefox-user.js "$P/user.js"
+exec "$FF/firefox-bin" --no-remote --profile "$P" "$@"
