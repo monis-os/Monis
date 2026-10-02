@@ -16,6 +16,10 @@ void gui_wheel(int dz);              /* dz > 0: wheel turned towards the user */
 struct tty *gui_focus_tty(void);
 void gui_cycle_focus(void);
 void gui_close_focused(void);
+void gui_alttab(int dir);            /* Alt+Tab (+1) / Alt+Shift+Tab (-1) */
+void gui_alt_released(void);         /* Alt let go: commit the Alt+Tab choice */
+void gui_show_desktop(void);         /* Super+D */
+void gui_snap(int dir);              /* Super+arrows: 1 left, 2 right, 3 up, 4 down */
 void gui_toggle_menu(void);
 bool gui_menu_open(void);
 void gui_menu_key(int key);

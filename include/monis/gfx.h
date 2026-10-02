@@ -51,13 +51,15 @@ enum {
     ICON_SEARCH, ICON_CLOSE, ICON_MINIMISE, ICON_MAXIMISE,
     ICON_WIFI0, ICON_WIFI1, ICON_WIFI2, ICON_WIFI3,
     ICON_BATTERY, ICON_VOLUME, ICON_MOON, ICON_BACK, ICON_FORWARD, ICON_RELOAD, ICON_HOME, ICON_PLUS,
+    ICON_DOWNLOAD, ICON_IMAGE, ICON_MUSIC, ICON_TRASH, ICON_PALETTE, ICON_APPS, ICON_CLOCK,
+    ICON_ACCESS, ICON_DISPLAY, ICON_LIST, ICON_TILES, ICON_UP, ICON_CHIP, ICON_CHECK, ICON_SORT,
     ICON_COUNT
 };
 /* Historical slot names: actual rendered pixel sizes are 28/24/20/16 (the
  * Rail spec's rail/command-bar sizes), see scripts/gen_icons.py SIZES. */
 enum { ICON_48, ICON_40, ICON_32, ICON_16 };
 enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSOR_RESIZE_NESW,
-       CURSOR_TEXT, CURSOR_COUNT };
+       CURSOR_TEXT, CURSOR_HAND, CURSOR_MOVE, CURSOR_WAIT, CURSOR_COUNT };
 
 #define CORNER_TL  1
 #define CORNER_TR  2
@@ -67,6 +69,7 @@ enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSO
 
 extern const struct image icons[ICON_COUNT][4];  /* indexed by ICON_48/ICON_40/ICON_32/ICON_16 */
 extern const struct image cursors[CURSOR_COUNT];
+extern const struct image cursor_wait_frames[8];   /* spinner animation, 8 frames */
 extern const struct font font_ui, font_ui_bold, font_title, font_large, font_mono;
 extern const struct font font_caps, font_section, font_clock;         /* Inter: 11 caps, 20 section, 72 lock clock */
 extern const struct font font_jbm11, font_jbm13, font_jbm15;          /* JetBrains Mono: rail time/day, numeric UI */

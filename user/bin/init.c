@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <monis.h>
 
@@ -48,6 +49,12 @@ int main(void)
 {
     struct sysinfo si;
     sysinfo(&si);
+
+    /* the standard folders Files shows in its sidebar (WP-205) */
+    static const char *const dirs[] = { "/home/Desktop", "/home/Documents", "/home/Downloads",
+                                        "/home/Pictures", "/home/Music", "/home/.trash", "/tmp" };
+    for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
+        mkdir(dirs[i], 0777);
 
     if (strstr(si.cmdline, "autotest")) {
         printf("\x1b[1;36m[init]\x1b[0m autotest mode: running /bin/selftest\n");
