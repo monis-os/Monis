@@ -3,3 +3,4 @@ build/
 *.iso
 *.img
 *.log
+third_party/firefox-esr/
