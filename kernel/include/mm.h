@@ -119,6 +119,19 @@ int vma_clone_list(struct task *dst, struct task *src);
 bool vma_overlaps(struct task *t, uint64_t start, uint64_t end);
 uint64_t vma_find_gap_topdown(struct task *t, uint64_t below, uint64_t len);
 bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec);
+
+/* pagecache.c (WP-213) */
+struct pagecache_stats {
+    uint64_t hits, misses, evicted;
+    uint64_t cached;        /* pages in the cache */
+    uint64_t shared;        /* cached pages mapped by 2+ address spaces */
+    uint64_t mapped_refs;   /* total PTEs pointing at cache pages */
+};
+#define PAGECACHE_ON 1   /* 0 = pre-WP-213 behaviour (eager ELF load, per-process file page copies) */
+uint64_t pagecache_get(struct inode *ino, uint64_t idx);
+void pagecache_invalidate(struct inode *ino);
+uint64_t pagecache_shrink(void);
+void pagecache_stats(struct pagecache_stats *s);
 int vma_protect(struct task *t, uint64_t start, uint64_t end, uint32_t prot);
 void vma_heap_sync(struct task *t, uint64_t start, uint64_t new_end);
 

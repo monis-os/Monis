@@ -238,6 +238,14 @@ bool vmm_resolve_cow(uint64_t pml4, uint64_t va)
     if (!pte || !(*pte & PTE_P) || !(*pte & PTE_COW))
         return false;
     uint64_t frame = *pte & PTE_ADDR;
+    /* WP-213: page-cache pages are mapped COW even into read-only VMAs; a write
+     * the VMA doesn't allow must stay a fault. (Addresses with no VMA keep the
+     * old always-resolve behaviour.) */
+    if (current && current->mm && current->mm->pml4 == (pml4 & PTE_ADDR)) {
+        struct vma *cv = vma_find(current, va);
+        if (cv && !(cv->prot & VMA_PROT_WRITE))
+            return false;
+    }
     uint64_t flags = (*pte & (PTE_U | PTE_NX)) | PTE_W;
     if (page_refs(frame) <= 1) {
         *pte = (frame & PTE_ADDR) | flags | PTE_P;     /* sole owner: just make it writable */
