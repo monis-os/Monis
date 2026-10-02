@@ -10,6 +10,7 @@ stored as 8-bit coverage bitmaps plus metrics. "web" fonts additionally carry
 a sorted table of extra Unicode code points (Latin-1 Supplement, Latin
 Extended-A and common punctuation/symbols) at glyph indices 256...
 """
+import os
 import struct
 import sys
 from PIL import Image, ImageDraw, ImageFont
@@ -21,14 +22,35 @@ from PIL import Image, ImageDraw, ImageFont
 FONTDIRS = [
     "/usr/share/fonts/truetype/dejavu/",
     "/mnt/d/Darela/.venv/Lib/site-packages/matplotlib/mpl-data/fonts/ttf/",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "fonts", "inter") + "/",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "fonts", "jetbrains-mono") + "/",
 ]
 
+# Modern UI type per docs/design/rail.md #1: Inter (OFL, see
+# third_party/fonts/inter/README.md) at 11 caps / 13 body / 15 emphasis /
+# 20 section / 28 display / 72 lock clock. The Inter zip we have only ships
+# Regular/Medium/SemiBold/Bold static faces (no Light) -- font_clock falls
+# back to Regular per the spec's own fallback instruction.
+# font_mono is now JetBrains Mono per docs/design/rail.md #7 ("Terminal:
+# ... JetBrains Mono"): its glyph advance at 13px (7.8px) rounds to the same
+# 8px the terminal's cell grid (gui.c render_cell: 8x16px cells) already
+# uses for DejaVu Sans Mono (7.83px), and its ascent/descent (14/4) are
+# close enough to DejaVu's (13/4) that the 16px row height still fits --
+# the R1 note that a font swap needed the cell metrics checked first (see
+# scripts/gen_fonts.py's history) turned out fine, measured with PIL's
+# ImageFont.getlength()/getmetrics() against both ttf files.
 UI_FONTS = [
-    ("font_ui", "DejaVuSans.ttf", 13),
-    ("font_ui_bold", "DejaVuSans-Bold.ttf", 13),
-    ("font_title", "DejaVuSans-Bold.ttf", 14),
-    ("font_large", "DejaVuSans.ttf", 22),
-    ("font_mono", "DejaVuSansMono.ttf", 13),
+    ("font_ui", "Inter-Regular.ttf", 13),
+    ("font_ui_bold", "Inter-SemiBold.ttf", 13),
+    ("font_caps", "Inter-SemiBold.ttf", 11),
+    ("font_title", "Inter-SemiBold.ttf", 15),
+    ("font_section", "Inter-SemiBold.ttf", 20),
+    ("font_large", "Inter-SemiBold.ttf", 28),
+    ("font_clock", "Inter-Regular.ttf", 72),
+    ("font_mono", "JetBrainsMono-Regular.ttf", 13),
+    ("font_jbm11", "JetBrainsMono-Regular.ttf", 11),
+    ("font_jbm13", "JetBrainsMono-Regular.ttf", 13),
+    ("font_jbm15", "JetBrainsMono-Regular.ttf", 15),
 ]
 
 WEB_FONTS = [

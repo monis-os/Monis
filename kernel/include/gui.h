@@ -4,7 +4,9 @@
 
 struct tty;
 
-enum { APP_TERMINAL, APP_BROWSER, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, APP_SNAKE, APP_INFO, APP_COUNT };
+enum { APP_TERMINAL, APP_BROWSER, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, APP_SNAKE, APP_INFO, APP_COUNT,
+       APP_LINUX = APP_COUNT,   /* windows owned by Linux programs via the bridge: not launchable, rail-only */
+       APP_ALL };
 enum { MENU_KEY_UP = 1, MENU_KEY_DOWN, MENU_KEY_ENTER, MENU_KEY_ESC, MENU_KEY_LEFT, MENU_KEY_RIGHT };
 
 /* gui.c: the desktop (compositor, window manager, taskbar, start menu) */
@@ -20,8 +22,13 @@ void gui_toggle_menu(void);
 bool gui_menu_open(void);
 void gui_menu_key(int key);
 void gui_menu_char(char c);
+void gui_switch_workspace(int dir);   /* -1 previous, +1 next: Ctrl+Alt+Left/Right */
 int gui_launch(int app);
 void gui_owner_exited(void *win);
+/* A toast (docs/design/rail.md #5) posted directly by kernel code that has
+ * no owning window (e.g. kernel/net/wifi/wifi.c's connect/disconnect
+ * events); `accent` is one of the ACCENT_* tokens in monis/theme.h. */
+void gui_notify(const char *title, const char *body, uint32_t accent);
 
 /* windows of GUI programs (see win_* system calls) */
 #include <monis/abi.h>

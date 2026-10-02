@@ -78,3 +78,17 @@ void win_close(struct window *w)
     free(w->s.px);
     w->s.px = NULL;
 }
+
+/* A toast (docs/design/rail.md #5) tinted with the calling app's own accent.
+ * `w` may be NULL (or unopened) for a plain CLI tool with no GUI window --
+ * the kernel then falls back to the Terminal accent (kernel/gui/gui.c). */
+void win_notify(struct window *w, const char *title, const char *body)
+{
+    struct win_notify n;
+    memset(&n, 0, sizeof n);
+    if (title)
+        strncpy(n.title, title, sizeof n.title - 1);
+    if (body)
+        strncpy(n.body, body, sizeof n.body - 1);
+    sys_win_ctl(w && w->open ? w->id : 0, WINCTL_NOTIFY, (unsigned long)&n);
+}

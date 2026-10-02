@@ -47,9 +47,15 @@ struct font {
 enum {
     ICON_TERMINAL, ICON_MONITOR, ICON_EDITOR, ICON_CALC, ICON_SNAKE, ICON_INFO, ICON_LOGO,
     ICON_REBOOT, ICON_POWER, ICON_FILES, ICON_SETTINGS, ICON_BROWSER, ICON_FOLDER, ICON_FILE,
-    ICON_FILE_TEXT, ICON_APP, ICON_USER, ICON_NETWORK, ICON_COUNT
+    ICON_FILE_TEXT, ICON_APP, ICON_USER, ICON_NETWORK,
+    ICON_SEARCH, ICON_CLOSE, ICON_MINIMISE, ICON_MAXIMISE,
+    ICON_WIFI0, ICON_WIFI1, ICON_WIFI2, ICON_WIFI3,
+    ICON_BATTERY, ICON_VOLUME, ICON_MOON, ICON_BACK, ICON_FORWARD, ICON_RELOAD, ICON_HOME, ICON_PLUS,
+    ICON_COUNT
 };
-enum { ICON_48, ICON_32, ICON_16 };
+/* Historical slot names: actual rendered pixel sizes are 28/24/20/16 (the
+ * Rail spec's rail/command-bar sizes), see scripts/gen_icons.py SIZES. */
+enum { ICON_48, ICON_40, ICON_32, ICON_16 };
 enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSOR_RESIZE_NESW,
        CURSOR_TEXT, CURSOR_COUNT };
 
@@ -59,9 +65,11 @@ enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSO
 #define CORNER_BR  8
 #define CORNER_ALL 15
 
-extern const struct image icons[ICON_COUNT][3];
+extern const struct image icons[ICON_COUNT][4];  /* indexed by ICON_48/ICON_40/ICON_32/ICON_16 */
 extern const struct image cursors[CURSOR_COUNT];
 extern const struct font font_ui, font_ui_bold, font_title, font_large, font_mono;
+extern const struct font font_caps, font_section, font_clock;         /* Inter: 11 caps, 20 section, 72 lock clock */
+extern const struct font font_jbm11, font_jbm13, font_jbm15;          /* JetBrains Mono: rail time/day, numeric UI */
 /* Extended UTF-8 web fonts (build/gen/webfonts.c, libgui.a only -- the
  * kernel does not link them). */
 extern const struct font font_text, font_text_bold, font_text_italic, font_text_mono;
@@ -96,6 +104,7 @@ void gfx_circle_aa(struct surface *s, int cx, int cy, int r, uint32_t c, int alp
 void gfx_line_aa(struct surface *s, int x0, int y0, int x1, int y1, uint32_t c, int alpha);
 void gfx_shadow(struct surface *s, int x, int y, int w, int h, int r, int size, int alpha);
 void gfx_image(struct surface *s, int x, int y, const struct image *img, int alpha);
+void gfx_image_tint(struct surface *s, int x, int y, const struct image *img, uint32_t tint, int alpha);
 void gfx_copy_rounded(struct surface *dst, int x, int y, const struct surface *src, int r, int corners);
 void gfx_blend_surface(struct surface *dst, int x, int y, const struct surface *src, int alpha, int r);
 

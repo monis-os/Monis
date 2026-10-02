@@ -54,9 +54,50 @@ ISO         := $(B)/monis.iso
 TEST_ISO    := $(B)/monis-test.iso
 USB_IMG     := $(B)/monis-usb.img
 RUN_IMG     := $(B)/usb-run.img
-QEMU_COMMON := -m 3G -machine pc -no-reboot -nic user,model=e1000
+QEMU_COMMON := -m 3G -machine pc -vga std -no-reboot -nic user,model=e1000
 QEMU_USB    := -device usb-ehci,id=ehci -drive if=none,id=stick,format=raw,file=$(RUN_IMG) \
                -device usb-storage,bus=ehci.0,drive=stick,bootindex=0
+
+# ============================================================
+# UEFI bring-up (WP-197, Track E / Tulpar step 1) -- KNOWN BROKEN, NOT wired
+# into $(ISO)/$(TEST_ISO)/`all`/`test`. scripts/mkrescue_hybrid.sh (an
+# unprivileged unshare+bind-mount of a fetched x86_64-efi GRUB module set
+# over /usr/lib/grub) DOES make grub-mkrescue emit a BIOS+UEFI hybrid ISO,
+# but that hybrid ISO then fails to boot at all under BIOS/SeaBIOS in QEMU
+# (totally silent serial log, confirmed not just slow: a plain BIOS-only
+# ISO built from the identical build/iso-test tree boots and passes
+# selftest in ~20s). Root cause not yet found -- see docs/design/tulpar.md.
+# `make`/`make test` therefore still build the plain BIOS-only ISO below;
+# run-uefi/test-uefi and this block are left in place, unused, for whoever
+# picks this back up.
+# grub-mkrescue builds a hybrid BIOS+UEFI image once it can see BOTH the
+# i386-pc (BIOS) and x86_64-efi (UEFI) GRUB module sets under one directory
+# (-d GRUBDIR). scripts/fetch_grub_efi.sh symlinks the host's i386-pc
+# modules and either symlinks the host's x86_64-efi modules (if
+# grub-efi-amd64-bin is installed) or downloads+extracts the matching
+# official Debian .deb (no sudo/apt required; see docs/design/tulpar.md).
+# scripts/fetch_ovmf.sh does the same for the two OVMF firmware images used
+# to boot-test the result under UEFI in QEMU.
+# ============================================================
+GRUBDIR  := $(B)/grubdir
+OVMFDIR  := $(B)/ovmf
+DEBCACHE := $(B)/_deb-cache
+OVMF_CODE := $(OVMFDIR)/OVMF_CODE.fd
+OVMF_VARS := $(OVMFDIR)/OVMF_VARS.fd
+UEFI_VARS_RUN := $(B)/OVMF_VARS.run.fd
+QEMU_UEFI := -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+             -drive if=pflash,format=raw,file=$(UEFI_VARS_RUN)
+
+$(GRUBDIR)/x86_64-efi: scripts/fetch_grub_efi.sh
+> @mkdir -p $(DEBCACHE)
+> @bash scripts/fetch_grub_efi.sh $(GRUBDIR) $(DEBCACHE)
+
+$(OVMF_CODE): scripts/fetch_ovmf.sh
+> @mkdir -p $(DEBCACHE)
+> @bash scripts/fetch_ovmf.sh $(OVMFDIR) $(DEBCACHE)
+
+$(UEFI_VARS_RUN): $(OVMF_CODE)
+> @cp $(OVMF_VARS) $(UEFI_VARS_RUN)
 
 # ============================================================
 # NetSurf libraries (WP-151)
@@ -393,7 +434,7 @@ ns311: $(B)/ns311/libnetsurf-deps.a $(B)/ns311/libnetsurf-core.a
 # end NetSurf 3.11
 # ============================================================
 
-.PHONY: all run run-cd run-headless test clean
+.PHONY: all run run-cd run-headless test run-uefi test-uefi test-usb-uefi clean
 # WP-182 stage 2: `all` now builds the 3.11 archives (browser/svgtest link
 # against them, via $(B)/bin/browser's and $(B)/bin/svgtest's own
 # prerequisites, pulled in through $(ISO)/$(USB_IMG)); the 3.9 archives are
@@ -529,9 +570,9 @@ $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
 
-$(USB_IMG): $(ISO) scripts/mkusbimg.py
+$(USB_IMG): $(ISO) $(B)/BOOTX64.EFI scripts/mkusbimg.py
 > @echo "  USBIMG  $@"
-> @python3 scripts/mkusbimg.py $(ISO) $@
+> @python3 scripts/mkusbimg.py $(ISO) $@ --efi $(B)/BOOTX64.EFI
 
 # The emulated USB stick keeps its saved files until the image is rebuilt.
 $(RUN_IMG): $(USB_IMG)
@@ -552,6 +593,65 @@ test: $(TEST_ISO)
 > @timeout 180 $(QEMU) $(subst -m 3G,-m 512M,$(QEMU_COMMON)) -cdrom $(TEST_ISO) -display none -serial file:$(B)/test.log || true
 > @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test.log | tail -n 60
 > @grep -q "SELFTEST: ALL PASSED" $(B)/test.log && echo "  ==> PASS" || (echo "  ==> FAIL"; exit 1)
+
+# UEFI boot (WP-199): NOT via a hybrid BIOS+UEFI ISO (scripts/mkrescue_hybrid.sh
+# and the GRUBDIR/OVMFDIR fetch scripts above stay from WP-197's groundwork,
+# but that hybrid ISO failed to boot at all under SeaBIOS -- see
+# docs/design/tulpar.md). Instead: a single self-contained standalone GRUB
+# EFI image (scripts/mkstandalone_efi.sh, grub-mkstandalone -O x86_64-efi)
+# with the kernel, initrd and grub.cfg all embedded in its own memdisk, on a
+# small raw disk with one FAT32 ESP partition (scripts/mkespimg.py, via
+# mtools -- no loopback mount needed). -machine pc is kept (not q35) so
+# PS/2, PIC and PIT still behave exactly as under BIOS boot -- OVMF supports
+# UEFI on the "pc" machine too.
+EFI_IMG      := $(B)/monis-efi.img
+EFI_TEST_IMG := $(B)/monis-efi-test.img
+EFI_TEST_CFG := $(B)/boot-grub-efi-test.cfg
+
+$(B)/BOOTX64.EFI: $(B)/monis.elf $(B)/initrd.tar boot/grub-efi.cfg scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
+> @echo "  EFI     $@"
+> @bash scripts/mkstandalone_efi.sh $@ boot/grub-efi.cfg $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR)
+
+$(EFI_TEST_CFG): boot/grub-efi.cfg
+> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' $< > $@
+
+$(B)/BOOTX64-test.EFI: $(B)/monis.elf $(B)/initrd.tar $(EFI_TEST_CFG) scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
+> @echo "  EFI     $@"
+> @bash scripts/mkstandalone_efi.sh $@ $(EFI_TEST_CFG) $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR)
+
+$(EFI_IMG): $(B)/BOOTX64.EFI scripts/mkespimg.py
+> @echo "  ESPIMG  $@"
+> @python3 scripts/mkespimg.py $(B)/BOOTX64.EFI $@
+
+$(EFI_TEST_IMG): $(B)/BOOTX64-test.EFI scripts/mkespimg.py
+> @echo "  ESPIMG  $@"
+> @python3 scripts/mkespimg.py $(B)/BOOTX64-test.EFI $@
+
+run-uefi: $(EFI_IMG) $(UEFI_VARS_RUN)
+> $(QEMU) $(QEMU_COMMON) -drive file=$(EFI_IMG),format=raw $(QEMU_UEFI) -serial stdio
+
+test-uefi: $(EFI_TEST_IMG) $(UEFI_VARS_RUN)
+> @echo "  TEST    UEFI self-test boot in QEMU+OVMF (headless, up to 180s)"
+> @rm -f $(B)/test-uefi.log
+> @cp $(OVMF_VARS) $(UEFI_VARS_RUN)
+> @timeout 180 $(QEMU) $(QEMU_COMMON) -drive file=$(EFI_TEST_IMG),format=raw $(QEMU_UEFI) -display none -serial file:$(B)/test-uefi.log || true
+> @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test-uefi.log | tail -n 60
+> @grep -q "SELFTEST: ALL PASSED" $(B)/test-uefi.log && echo "  ==> PASS" || (echo "  ==> FAIL"; exit 1)
+
+# USB image UEFI boot-test (WP-199 step 5): the same monis-usb.img now
+# carries both the BIOS El Torito boot and an ESP (see scripts/mkusbimg.py);
+# boot it under OVMF as a raw drive to prove UEFI works from that image too.
+# Plain `format=raw` (default if=ide) is used, NOT if=virtio: OVMF's BDS only
+# auto-creates a boot entry that scans the partition table for an ATA/IDE
+# disk here (matching monis-efi.img's successful run-uefi/test-uefi config)
+# -- a virtio-blk disk showed up as an unrecognized "UEFI Misc Device" and
+# fell through to the EFI shell instead (confirmed against this exact image).
+test-usb-uefi: $(USB_IMG) $(UEFI_VARS_RUN)
+> @echo "  TEST    USB image UEFI self-test boot in QEMU+OVMF (headless, up to 180s)"
+> @rm -f $(B)/test-usb-uefi.log
+> @cp $(OVMF_VARS) $(UEFI_VARS_RUN)
+> @timeout 180 $(QEMU) $(QEMU_COMMON) -drive file=$(USB_IMG),format=raw $(QEMU_UEFI) -display none -serial file:$(B)/test-usb-uefi.log || true
+> @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test-usb-uefi.log | tail -n 60
 
 clean:
 > rm -rf $(B)
