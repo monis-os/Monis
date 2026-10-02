@@ -23,6 +23,7 @@
 #include <wayland-server.h>
 #include "xdg-shell-server-protocol.h"
 #include "xdg-decoration-unstable-v1-server-protocol.h"
+#include "server-decoration-server-protocol.h"
 #include "keymap_us.h"
 #define KEYMAP_SIZE (sizeof keymap_text - 1)   /* text + one NUL */
 
@@ -903,6 +904,30 @@ static void decom_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
     wl_resource_set_implementation(r, &decom_impl, NULL, NULL);
 }
 
+/* ---- org_kde_kwin_server_decoration_manager: GTK3 honours this one (not xdg-decoration);
+ * we always answer Server so GTK stops drawing its own title bar ---- */
+static void kde_req_mode(struct wl_client *c, struct wl_resource *r, uint32_t m)
+{ (void)c; (void)m; org_kde_kwin_server_decoration_send_mode(r, ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER); }
+static const struct org_kde_kwin_server_decoration_interface kde_deco_impl = { .release = surf_destroy_req, .request_mode = kde_req_mode };
+static void kde_create(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surf)
+{
+    (void)surf;
+    struct wl_resource *d = wl_resource_create(c, &org_kde_kwin_server_decoration_interface, 1, id);
+    if (!d) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(d, &kde_deco_impl, NULL, NULL);
+    org_kde_kwin_server_decoration_send_mode(d, ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
+    (void)r;
+}
+static const struct org_kde_kwin_server_decoration_manager_interface kde_dm_impl = { .create = kde_create };
+static void kde_dm_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
+{
+    (void)d; (void)v;
+    struct wl_resource *r = wl_resource_create(c, &org_kde_kwin_server_decoration_manager_interface, 1, id);
+    if (!r) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(r, &kde_dm_impl, NULL, NULL);
+    org_kde_kwin_server_decoration_manager_send_default_mode(r, ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER);
+}
+
 /* ---- wl_data_device_manager: clipboard (selection) between clients; drag and drop is not supported ---- */
 struct dsrc {
     struct wl_resource *res;
@@ -1185,6 +1210,7 @@ int main(void)
     wl_global_create(S.dpy, &xdg_wm_base_interface, 4, NULL, wm_bind);
     wl_global_create(S.dpy, &zxdg_decoration_manager_v1_interface, 1, NULL, decom_bind);
     wl_global_create(S.dpy, &wl_data_device_manager_interface, 3, NULL, ddm_bind);
+    wl_global_create(S.dpy, &org_kde_kwin_server_decoration_manager_interface, 1, NULL, kde_dm_bind);
     const char *sock = getenv("WAYLAND_DISPLAY");
     if (wl_display_add_socket(S.dpy, sock ? sock : "wayland-0")) {
         fprintf(stderr, "monis-wayland: cannot create the socket in %s: %s\n", rt, strerror(errno));
