@@ -61,6 +61,7 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = No
     esp_start_lba = None
     esp_sectors = None
     if efi_file is not None:
+        esp_mb = max(esp_mb, os.path.getsize(efi_file) // (1024 * 1024) + 24)   # WP-210: initrd now >48 MiB
         esp_sectors = esp_mb * 2048
         esp_start_lba = new_end
 

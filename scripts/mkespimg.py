@@ -25,6 +25,8 @@ def run(cmd):
 def mkespimg(efi_file: str, out_path: str, size_mb: int = 48) -> None:
     if not os.path.isfile(efi_file):
         sys.exit(f"Error: EFI file '{efi_file}' does not exist")
+    # WP-210: the EFI binary embeds the whole initrd (Linux sysroot included); grow the ESP to fit.
+    size_mb = max(size_mb, os.path.getsize(efi_file) // (1024 * 1024) + 24)
 
     sector = 512
     total_sectors = size_mb * 1024 * 1024 // sector
