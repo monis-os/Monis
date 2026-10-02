@@ -49,6 +49,7 @@ struct netdev *net_active(void);
 void wifi_init(void);
 void wifi_poll(void);
 int wifi_ctl(int op, void *arg, size_t count);
+const char *wifi_diag(void);        /* why there is no Wi-Fi (for `wifi status`) */
 
 /* e1000.c, jme.c */
 void e1000_init(void);

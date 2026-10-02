@@ -149,6 +149,7 @@ void e1000_init(void)
     if (!bar)
         return;
     pci_enable_dma(p);
+    pci_claim(p, "e1000");
     regs = mmio_map(bar, 0x20000);
 
     wr(IMC, 0xFFFFFFFF);

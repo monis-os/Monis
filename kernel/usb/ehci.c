@@ -387,6 +387,7 @@ void ehci_init_all(void)
         struct ehci *h = &hcs[nhc];
         memset(h, 0, sizeof *h);
         h->pci = found[i];
+        pci_claim(&found[i], "ehci");
         if (!hc_setup(h)) {
             boot_warn("USB: EHCI controller %02x:%02x.%x did not start", found[i].bus, found[i].slot, found[i].func);
             continue;

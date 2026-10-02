@@ -1030,33 +1030,97 @@ int wifi_ctl(int op, void *arg, size_t count)
 
 /* ---- start-up ---- */
 
+/* why there is no Wi-Fi, in words; shown by `wifi status` when there is no card */
+static char diag[96] = "wifi: not initialised";
+
+const char *wifi_diag(void)
+{
+    return diag;
+}
+
+static const char *vendor_name(uint16_t v)
+{
+    switch (v) {
+    case 0x8086: return "Intel";
+    case 0x168C: return "Atheros/Qualcomm";
+    case 0x14E4: return "Broadcom";
+    case 0x10EC: return "Realtek";
+    case 0x1814: return "Ralink/MediaTek";
+    case 0x11AB: return "Marvell";
+    case 0x1969: return "Atheros/Qualcomm";
+    default:     return "unknown vendor";
+    }
+}
+
+static void diag_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void diag_fail(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    kvsnprintf(diag, sizeof diag, fmt, ap);
+    va_end(ap);
+    boot_warn("%s", diag);
+}
+
 void wifi_init(void)
 {
-    struct pci_dev list[8], *p = NULL;
-    int n = pci_find_class(0x02, 0x80, 0x00, list, 8);    /* "other network controller" */
-    for (int i = 0; i < n && !p; i++)
-        if (list[i].vendor == 0x168C && list[i].device == 0x002B)
-            p = &list[i];
-    if (!p)
+    /* any 0x0280 function ("other network controller") is a wireless card */
+    const struct pci_info *wl = NULL;
+    for (int i = 0; i < pci_count() && !wl; i++) {
+        const struct pci_info *e = pci_info_at(i);
+        if (e->dev.class_code == 0x02 && e->dev.subclass == 0x80)
+            wl = e;
+    }
+    if (!wl) {
+        diag_fail("wifi: no wireless PCI device found (check Fn+F2 / BIOS WLAN switch)");
         return;
+    }
+    if (wl->dev.vendor != 0x168C || wl->dev.device != 0x002B) {
+        diag_fail("wifi: found %04x:%04x %s, no Monis driver for this chip", wl->dev.vendor,
+                  wl->dev.device, vendor_name(wl->dev.vendor));
+        return;
+    }
+    struct pci_dev dev = wl->dev, *p = &dev;
+    uint32_t raw0 = pci_read32(p, 0x10), raw1 = pci_read32(p, 0x14);
     uint64_t bar = pci_bar(p, 0);
-    if (!bar)
+    kprintf("wifi: Atheros AR9285 %04x:%04x at %02x:%02x.%x, class %02x%02x%02x, BAR0 raw %#x BAR1 raw %#x "
+            "-> address %#lx, PCI command %#x\n", dev.vendor, dev.device, dev.bus, dev.slot, dev.func,
+            dev.class_code, dev.subclass, dev.prog_if, raw0, raw1, (unsigned long)bar, pci_read16(p, 0x04));
+    pci_claim(p, "ar9285");
+    if (!bar) {
+        diag_fail("wifi: AR9285 BAR0 empty (raw %#x): BIOS did not assign it", raw0);
         return;
+    }
+    if (raw0 & 1) {
+        diag_fail("wifi: AR9285 BAR0 is an I/O port BAR (raw %#x), expected memory", raw0);
+        return;
+    }
     pci_enable_dma(p);
-    if (ar9285_attach(&hw, mmio_map(bar, 0x10000)) < 0) {
-        boot_warn("Wi-Fi: Atheros AR9285 found but it did not start: %s", hw.err);
+    kprintf("wifi: PCI command after enable: %#x\n", pci_read16(p, 0x04));
+    volatile uint8_t *regs = mmio_map(bar, 0x10000);
+    kprintf("wifi: mmio_map(%#lx, 64K) -> %p\n", (unsigned long)bar, (void *)regs);
+    if (!regs) {
+        diag_fail("wifi: AR9285 mmio_map(%#lx) failed (cannot map the registers)", (unsigned long)bar);
+        return;
+    }
+    if (ar9285_attach(&hw, regs) < 0) {
+        diag_fail("wifi: AR9285 init failed: %s", hw.err);
         return;
     }
     rxd_phys = dma_alloc_page();
     txd_phys = dma_alloc_page();
-    if (!rxd_phys || !txd_phys)
+    if (!rxd_phys || !txd_phys) {
+        diag_fail("wifi: Atheros AR9285 init failed: out of DMA memory for descriptors");
         return;
+    }
     rxd = P2V(rxd_phys);
     txd = P2V(txd_phys);
     for (int i = 0; i < NRX; i += 2) {
         uint64_t a = dma_alloc_page();
-        if (!a)
+        if (!a) {
+            diag_fail("wifi: Atheros AR9285 init failed: out of DMA memory for RX buffers");
             return;
+        }
         rxbuf_phys[i] = a;
         rxbuf_phys[i + 1] = a + BUFSZ;
         rxbuf[i] = P2V(a);
@@ -1064,8 +1128,10 @@ void wifi_init(void)
     }
     for (int i = 0; i < NTX; i += 2) {
         uint64_t a = dma_alloc_page();
-        if (!a)
+        if (!a) {
+            diag_fail("wifi: Atheros AR9285 init failed: out of DMA memory for TX buffers");
             return;
+        }
         txbuf_phys[i] = a;
         txbuf_phys[i + 1] = a + BUFSZ;
         txbuf[i] = P2V(a);

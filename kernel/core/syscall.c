@@ -648,6 +648,7 @@ SYSCALL(sys_wifi)
         if (r == -ENODEV) {
             memset(&buf->st, 0, sizeof buf->st);
             buf->st.state = WIFI_S_NONE;
+            strlcpy(buf->st.message, wifi_diag(), sizeof buf->st.message);
             r = 0;
         }
         if (!r)
