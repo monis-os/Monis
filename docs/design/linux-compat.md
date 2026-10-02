@@ -111,3 +111,10 @@ chmod/chown family accepted; link -> EPERM (fontconfig falls back to mkdir locks
 No subsurface compositing, no xdg-output / viewporter / fractional scale / cursor-shape (clients use
 client-side cursors drawn into their own surface, not the Monis cursor), no clipboard (data device is a
 stub), keyboard layout is "us" only, no key release/repeat timing, no GL (shm only), no icon theme.
+
+### Client status
+wl-demo (animated shm gradient, click/key reactions) and foot (bash, ls) run framed by the Monis chrome with
+rail entries. GTK3 (`gtk-hello`, libs + schemas + xkb data in the sysroot, 39 MB total sysroot) gets as far as
+GDK Wayland init and the first widget map, then aborts: gdk-pixbuf reports "Unrecognized image file format"
+for the PNG icons inside libgtk's GResource (the builtin PNG loader never matches; cause not found, so the
+GTK button/entry/menu check is NOT VERIFIED). Next step: load a PNG from memory in a tiny program on Monis.
