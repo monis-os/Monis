@@ -275,7 +275,31 @@ bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec)
         return true;
     }
 
+    /* WP-213: a read/exec fault on a file mapping (private or shared) maps the
+     * shared page-cache frame read-only; PTE_COW makes a later write (private
+     * mapping that is, or later becomes, writable) copy it first. A write fault
+     * on a not-present page, and MAP_SHARED+PROT_WRITE mappings, fall through
+     * to the per-process copy below. */
+    if (PAGECACHE_ON && (v->flags & VMA_FILE) && v->ino && !write &&
+        !((v->flags & VMA_SHARED) && (v->prot & VMA_PROT_WRITE))) {
+        uint64_t fidx = (v->off + (page - v->start)) / PAGE_SIZE;
+        uint64_t fr = pagecache_get(v->ino, fidx);
+        if (fr) {
+            uint64_t cb = PTE_U | PTE_COW;
+            if (!(v->prot & VMA_PROT_EXEC))
+                cb |= nx;
+            page_ref(fr);
+            if (vmm_map(t->mm->pml4, page, fr, cb) < 0) {
+                page_unref(fr);
+                return false;
+            }
+            return true;
+        }
+    }
+
     uint64_t pa = pmm_alloc_zero();
+    if (!pa && pagecache_shrink())
+        pa = pmm_alloc_zero();
     if (!pa)
         return false;
     if (v->flags & VMA_FILE) {

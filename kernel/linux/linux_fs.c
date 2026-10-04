@@ -178,11 +178,16 @@ static struct file *proc_gen(const char *path, const char *rest)
                       cpu.vendor, cpu.family, cpu.model, cpu.brand, cpu.stepping, cpu.tsc_mhz, cpu.tsc_mhz * 2);
     else if (!strcmp(path, "/proc/meminfo")) {
         uint64_t tot = pmm_total_pages() * 4, fr = pmm_free_pages() * 4;
+        struct pagecache_stats pc;
+        pagecache_stats(&pc);
         w = ksnprintf(buf, 2048,
                       "MemTotal:       %lu kB\nMemFree:        %lu kB\nMemAvailable:   %lu kB\nBuffers:               0 kB\n"
-                      "Cached:                0 kB\nSwapCached:            0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n"
-                      "Shmem:                 0 kB\nCommitLimit:    %lu kB\nVmallocTotal:   34359738367 kB\n",
-                      (unsigned long)tot, (unsigned long)fr, (unsigned long)fr, (unsigned long)tot);
+                      "Cached:         %lu kB\nSwapCached:            0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n"
+                      "Shmem:                 0 kB\nCommitLimit:    %lu kB\nVmallocTotal:   34359738367 kB\n"
+                      "PageCacheHits:  %lu\nPageCacheMiss:  %lu\nPageCacheShared: %lu pages\nPageCacheMapped: %lu ptes\n",
+                      (unsigned long)tot, (unsigned long)fr, (unsigned long)fr, (unsigned long)(pc.cached * 4),
+                      (unsigned long)tot, (unsigned long)pc.hits, (unsigned long)pc.misses,
+                      (unsigned long)pc.shared, (unsigned long)pc.mapped_refs);
     } else if (rest && !strcmp(rest, "status")) {
         uint64_t rss = 0;
         w = ksnprintf(buf, 2048,

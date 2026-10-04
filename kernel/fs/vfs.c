@@ -33,6 +33,7 @@ static void inode_free(struct inode *i)
 {
     if (i->shm)
         shm_unref(i->shm);
+    pagecache_invalidate(i);
     kfree(i->data);
     kfree(i);
 }
@@ -437,6 +438,7 @@ struct file *vfs_open(const char *path, int flags, int *err)
     if ((flags & O_TRUNC) && S_ISREG(i->mode) && acc != O_RDONLY) {
         if (i->shm)
             shm_resize(i->shm, 0);
+        pagecache_invalidate(i);
         i->size = 0;
         i->mtime = rtc_now();
         generation++;
@@ -534,6 +536,7 @@ ssize_t vfs_write(struct file *f, const void *buf, size_t n)
     }
     if (f->off > i->size)
         memset(i->data + i->size, 0, f->off - i->size);
+    pagecache_invalidate(i);
     memcpy(i->data + f->off, buf, n);
     f->off = end;
     if (end > i->size)
@@ -678,6 +681,7 @@ int vfs_truncate(struct inode *i, uint64_t size)
         i->data = d;
         i->cap = size;
     }
+    pagecache_invalidate(i);
     if (size > i->size)
         memset(i->data + i->size, 0, size - i->size);
     i->size = size;

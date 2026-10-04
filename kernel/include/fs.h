@@ -63,6 +63,7 @@ struct inode {
     uint64_t mtime;
     int open_count;
     bool unlinked;
+    uint32_t pc_pages;                 /* page-cache pages held for this inode (WP-213) */
 };
 
 struct pipe;

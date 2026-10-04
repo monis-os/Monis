@@ -246,7 +246,7 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
  * same file still gets proper file-backed VMAs). `limit` bounds every
  * mapped address from above (exclusive) so program and interpreter can
  * each be checked against their own placement window. */
-static int map_elf_segments(struct task *scratch, uint64_t pml4, const uint8_t *data, uint64_t size,
+static int map_elf_segments_eager(struct task *scratch, uint64_t pml4, const uint8_t *data, uint64_t size,
                              uint64_t base, const Elf64_Phdr *phdrs, int phnum, uint64_t limit,
                              uint64_t *top_out)
 {
@@ -289,6 +289,82 @@ static int map_elf_segments(struct task *scratch, uint64_t pml4, const uint8_t *
         if (!vma_overlaps(scratch, vstart, vend) &&
             !vma_insert(scratch, vstart, vend, vprot, VMA_ANON, NULL, 0))
             return -ENOMEM;
+    }
+    *top_out = top;
+    return 0;
+}
+
+/* WP-213: file-backed, lazily faulted PT_LOAD mapping. Pages that lie entirely
+ * inside a segment's file contents become a MAP_PRIVATE VMA on the inode and are
+ * served read-only from the shared page cache on first touch (writes COW). The
+ * partial page at the file/.bss boundary is built here (file bytes + zero tail)
+ * and the pure .bss pages are a lazily zero-filled anonymous VMA. Images whose
+ * segments aren't page-congruent or share boundary pages use the eager path. */
+static int map_elf_segments(struct task *scratch, uint64_t pml4, struct inode *ino, const uint8_t *data,
+                             uint64_t size, uint64_t base, const Elf64_Phdr *phdrs, int phnum,
+                             uint64_t limit, uint64_t *top_out)
+{
+    bool lazy = PAGECACHE_ON && ino != NULL;
+    for (int i = 0; i < phnum && lazy; i++) {
+        const Elf64_Phdr *a = &phdrs[i];
+        if (a->p_type != PT_LOAD || a->p_memsz == 0)
+            continue;
+        if (a->p_vaddr > limit - base || base + a->p_vaddr >= limit || a->p_memsz > limit - (base + a->p_vaddr) ||
+            ((a->p_vaddr ^ a->p_offset) & (PAGE_SIZE - 1))) {
+            lazy = false;
+            break;
+        }
+        uint64_t as = ALIGN_DOWN(a->p_vaddr, PAGE_SIZE), ae = ALIGN_UP(a->p_vaddr + a->p_memsz, PAGE_SIZE);
+        for (int j = 0; j < i; j++) {
+            const Elf64_Phdr *b = &phdrs[j];
+            if (b->p_type != PT_LOAD || b->p_memsz == 0)
+                continue;
+            uint64_t bs = ALIGN_DOWN(b->p_vaddr, PAGE_SIZE), be = ALIGN_UP(b->p_vaddr + b->p_memsz, PAGE_SIZE);
+            if (as < be && bs < ae)
+                lazy = false;
+        }
+    }
+    if (!lazy)
+        return map_elf_segments_eager(scratch, pml4, data, size, base, phdrs, phnum, limit, top_out);
+
+    uint64_t nx = vmm_nx(), top = 0;
+    for (int i = 0; i < phnum; i++) {
+        const Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+            continue;
+        if (base + ph->p_vaddr < 0x1000 || ph->p_filesz > ph->p_memsz || ph->p_offset > size ||
+            ph->p_filesz > size - ph->p_offset)
+            return -ENOEXEC;
+        uint64_t vaddr = base + ph->p_vaddr, fileend = vaddr + ph->p_filesz;
+        uint64_t vstart = ALIGN_DOWN(vaddr, PAGE_SIZE), vend = ALIGN_UP(vaddr + ph->p_memsz, PAGE_SIZE);
+        bool wr = (ph->p_flags & PF_W) != 0;
+        uint32_t vprot = VMA_PROT_READ | (wr ? VMA_PROT_WRITE : 0) | ((ph->p_flags & PF_X) ? VMA_PROT_EXEC : 0);
+        uint64_t fend = (!wr && ph->p_memsz == ph->p_filesz) ? ALIGN_UP(fileend, PAGE_SIZE)
+                                                             : ALIGN_DOWN(fileend, PAGE_SIZE);
+        if (fend < vstart)
+            fend = vstart;
+        if (fend > vend)
+            fend = vend;
+        if (fend > vstart &&
+            !vma_insert(scratch, vstart, fend, vprot, VMA_FILE, ino, ALIGN_DOWN(ph->p_offset, PAGE_SIZE)))
+            return -ENOMEM;
+        if (vend > fend) {
+            if (!vma_insert(scratch, fend, vend, vprot, VMA_ANON, NULL, 0))
+                return -ENOMEM;
+            if (fileend > fend) {                     /* boundary page: file bytes + zero tail */
+                uint64_t from = MAX(fend, vaddr);
+                uint64_t pa = pmm_alloc_zero();
+                if (!pa)
+                    return -ENOMEM;
+                memcpy((uint8_t *)P2V(pa) + (from - fend), data + ph->p_offset + (from - vaddr), fileend - from);
+                uint64_t bits = PTE_U | (wr ? PTE_W : 0) | ((ph->p_flags & PF_X) ? 0 : nx);
+                if (vmm_map(pml4, fend, pa, bits) < 0) {
+                    pmm_free(pa);
+                    return -ENOMEM;
+                }
+            }
+        }
+        top = MAX(top, vaddr + ph->p_memsz);
     }
     *top_out = top;
     return 0;
@@ -423,7 +499,7 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
     const uint64_t stack_base = USER_STACK_TOP - USER_STACK_VMA_SIZE;
     const uint64_t limit = stack_base;
     uint64_t top = 0;
-    err = map_elf_segments(&scratch, pml4, data, size, base, phdrs0, eh->e_phnum, limit, &top);
+    err = map_elf_segments(&scratch, pml4, ino, data, size, base, phdrs0, eh->e_phnum, limit, &top);
     if (err)
         goto fail;
     if (!top || base + eh->e_entry < 0x1000 || base + eh->e_entry >= top) {
@@ -462,7 +538,7 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
         }
         interp_base = ALIGN_DOWN(LINUX_MMAP_TOP - imax, PAGE_SIZE);
         uint64_t itop = 0;
-        err = map_elf_segments(&scratch, pml4, idata, isize, interp_base, iphdrs, ieh->e_phnum,
+        err = map_elf_segments(&scratch, pml4, iino, idata, isize, interp_base, iphdrs, ieh->e_phnum,
                                 LINUX_MMAP_TOP, &itop);
         if (err)
             goto fail;

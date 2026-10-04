@@ -27,3 +27,4 @@ int unix_peercred(struct file *f, int *pid);
 void unix_set_passcred(struct file *f, bool on);
 bool unix_get_passcred(struct file *f);
 int unix_type(struct file *f);
+size_t unix_nread(struct file *f);
