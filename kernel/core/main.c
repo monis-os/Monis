@@ -15,6 +15,7 @@
 #include "usb.h"
 #include "persist.h"
 #include "net.h"
+#include "hda.h"
 
 struct bootinfo bootinfo;
 
@@ -253,6 +254,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     ehci_init_all();
     persist_init();
     net_init();
+    hda_init();
     pci_report();
 
     char *init_argv[] = { "/bin/init", NULL };

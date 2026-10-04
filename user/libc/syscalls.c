@@ -333,6 +333,11 @@ int wifi(int op, void *arg, int count)
     return (int)check(SC3(SYS_WIFI, op, arg, count));
 }
 
+long audio(int op, long arg, long count)
+{
+    return (long)check(SC3(SYS_AUDIO, op, arg, count));
+}
+
 void __assert_fail(const char *expr, const char *file, int line)
 {
     fprintf(stderr, "Assertion failed: %s (%s:%d)\n", expr, file, line);

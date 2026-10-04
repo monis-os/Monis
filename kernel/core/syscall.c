@@ -10,6 +10,7 @@
 #include "gfx.h"
 #include "persist.h"
 #include "net.h"
+#include "audio.h"
 #include "linux.h"
 
 #define MAX_ARGS  32
@@ -688,6 +689,33 @@ SYSCALL(sys_wifi)
     return r;
 }
 
+SYSCALL(sys_audio)
+{
+    switch (a1) {
+    case AUDIO_INFO: {
+        struct audio_info ai;
+        if (!uok(a2, sizeof ai, true))
+            return -EFAULT;
+        audio_get_info(&ai);
+        memcpy((void *)a2, &ai, sizeof ai);
+        return 0;
+    }
+    case AUDIO_WRITE:
+        if (!uok(a2, a3, false))
+            return -EFAULT;
+        return audio_write((const void *)a2, a3);
+    case AUDIO_VOLUME:
+        return audio_volume((int64_t)a2);
+    case AUDIO_DRAIN:
+        audio_drain();
+        return 0;
+    case AUDIO_STOP:
+        audio_stop();
+        return 0;
+    }
+    return -EINVAL;
+}
+
 static const syscall_fn syscall_table[NR_SYSCALLS] = {
     [SYS_EXIT] = sys_exit,         [SYS_READ] = sys_read,         [SYS_WRITE] = sys_write,
     [SYS_OPEN] = sys_open,         [SYS_CLOSE] = sys_close,       [SYS_FORK] = sys_fork,
@@ -707,6 +735,7 @@ static const syscall_fn syscall_table[NR_SYSCALLS] = {
     [SYS_SOCKET] = sys_socket,     [SYS_CONNECT] = sys_connect,   [SYS_BIND] = sys_bind,
     [SYS_SENDTO] = sys_sendto,     [SYS_RECVFROM] = sys_recvfrom, [SYS_NETINFO] = sys_netinfo,
     [SYS_SOCKOPT] = sys_sockopt,   [SYS_WIFI] = sys_wifi,
+    [SYS_AUDIO] = sys_audio,
 };
 
 void syscall_dispatch(struct regs *r)

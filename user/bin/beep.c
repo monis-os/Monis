@@ -1,0 +1,54 @@
+/* beep [freq_hz] [ms]: play a sine tone (default 440 Hz, 200 ms) on the HDA
+ * audio device through SYS_AUDIO.  48 kHz s16le stereo, 5 ms fade in/out. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <errno.h>
+#include <monis.h>
+#include <monis/abi.h>
+
+#define RATE 48000
+
+int main(int argc, char **argv)
+{
+    int freq = argc > 1 ? atoi(argv[1]) : 440;
+    int ms = argc > 2 ? atoi(argv[2]) : 200;
+    if (freq < 20 || freq > 20000 || ms < 1 || ms > 60000) {
+        fprintf(stderr, "usage: beep [freq 20..20000] [ms 1..60000]\n");
+        return 1;
+    }
+    struct audio_info ai;
+    if (audio(AUDIO_INFO, (long)&ai, 0) < 0 || ai.state == AUDIO_S_NONE) {
+        fprintf(stderr, "beep: no audio device\n");
+        return 1;
+    }
+    long total = (long)RATE * ms / 1000;
+    long fade = RATE * 5 / 1000;
+    static int16_t buf[2048 * 2];
+    double phase = 0, step = 2.0 * 3.14159265358979323846 * freq / RATE;
+    for (long done = 0; done < total;) {
+        long n = total - done < 2048 ? total - done : 2048;
+        for (long i = 0; i < n; i++) {
+            long f = done + i;
+            double env = 1.0;
+            if (f < fade)
+                env = (double)f / fade;
+            else if (total - f < fade)
+                env = (double)(total - f) / fade;
+            int16_t s = (int16_t)(sin(phase) * 16000.0 * env);
+            phase += step;
+            if (phase > 6.283185307179586)
+                phase -= 6.283185307179586;
+            buf[2 * i] = buf[2 * i + 1] = s;
+        }
+        long r = audio(AUDIO_WRITE, (long)buf, n * 4);
+        if (r < 0) {
+            fprintf(stderr, "beep: %s\n", strerror(errno));
+            return 1;
+        }
+        done += n;
+    }
+    audio(AUDIO_DRAIN, 0, 0);
+    return 0;
+}

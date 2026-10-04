@@ -27,5 +27,6 @@ int sys_win_event(int id, struct win_event *ev, int timeout_ms);
 int sys_win_ctl(int id, int op, unsigned long arg);
 int netinfo(struct netinfo *ni);
 int wifi(int op, void *arg, int count);
+long audio(int op, long arg, long count);   /* AUDIO_* in <monis/abi.h>; arg is a pointer cast to long */
 
 #endif

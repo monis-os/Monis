@@ -83,7 +83,9 @@ def main():
         media = ['-cdrom', iso]
     extra = shlex.split(os.environ.get('QEMU_EXTRA_ARGS', ''))
     qemu = subprocess.Popen([
-        'qemu-system-x86_64', '-m', os.environ.get('QEMU_MEM', '512M'), '-machine', 'pc', '-vga', 'std', '-nic', 'user,model=e1000', *media, *extra,
+        'qemu-system-x86_64', '-m', os.environ.get('QEMU_MEM', '512M'), '-machine', 'pc', '-vga', 'std', '-nic', 'user,model=e1000',
+        '-audiodev', os.environ.get('QEMU_AUDIODEV', 'none,id=snd0'), '-device', 'intel-hda',
+        '-device', 'hda-duplex,audiodev=snd0', *media, *extra,
         '-display', 'none', '-serial', f'file:{outdir}/serial.log',
         '-monitor', f'tcp:127.0.0.1:{port},server,nowait', '-no-reboot',
     ])

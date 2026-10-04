@@ -2,6 +2,7 @@
  * it runs with interrupts disabled except in the idle loop and in user mode. */
 #include "sched.h"
 #include "net.h"
+#include "audio.h"
 #include "mm.h"
 #include "lib.h"
 #include "drivers.h"
@@ -108,6 +109,7 @@ void sched_tick(struct regs *r)
     timerfd_tick(now);
     gui_tick();
     net_poll();
+    audio_poll();
     if (now - last_status >= 500) {
         last_status = now;
         tty_status_tick();

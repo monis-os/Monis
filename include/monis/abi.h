@@ -57,7 +57,8 @@
 #define SYS_NETINFO     46  /* netinfo(struct netinfo *)                              */
 #define SYS_SOCKOPT     47  /* sockopt(fd, SO_*, value)                               */
 #define SYS_WIFI        48  /* wifi(op, arg, count)                                */
-#define NR_SYSCALLS   49
+#define SYS_AUDIO       49  /* audio(op, arg, count): PCM output, see AUDIO_* below   */
+#define NR_SYSCALLS   50
 
 /* errno values (Linux numbering) */
 #define EPERM         1
@@ -279,6 +280,34 @@ struct netinfo {
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
     uint32_t lease_s;
     char     driver[28];
+};
+
+/* Audio (SYS_AUDIO, WP-215).  One output device, fixed format: PCM s16le,
+ * 48000 Hz, stereo (4-byte frames).  There is no open(): the first write starts
+ * playback, the device stops itself after ~0.5 s without data.
+ *   audio(AUDIO_INFO, struct audio_info *, 0)   describe the device
+ *   audio(AUDIO_WRITE, buf, nbytes)             queue frames; blocks while the ring is
+ *                                               full; nbytes must be a multiple of 4
+ *   audio(AUDIO_VOLUME, v, 0)                   set 0..100, v>100 only queries; returns it
+ *   audio(AUDIO_DRAIN, 0, 0)                    wait until queued frames were played
+ *   audio(AUDIO_STOP, 0, 0)                     drop queued frames, stop the stream
+ * Errors: ENODEV (no HDA output found), EINVAL, EINTR, EIO (hardware stalled). */
+#define AUDIO_INFO      1
+#define AUDIO_WRITE     2
+#define AUDIO_VOLUME    3
+#define AUDIO_DRAIN     4
+#define AUDIO_STOP      5
+#define AUDIO_S_NONE    0   /* no device */
+#define AUDIO_S_IDLE    1
+#define AUDIO_S_PLAYING 2
+struct audio_info {
+    char     name[48];
+    char     codec[64];      /* codec vendor/name and the output path chosen */
+    uint32_t rate, channels, bits;
+    uint32_t volume;         /* 0..100 */
+    uint32_t state;          /* AUDIO_S_* */
+    uint32_t buffered;       /* bytes queued but not yet played */
+    uint64_t played;         /* total bytes played since the stream started */
 };
 
 /* Wi-Fi (SYS_WIFI) */
