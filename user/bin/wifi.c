@@ -82,6 +82,8 @@ static int cmd_status(void)
         printf("speed: %u.%u Mbit/s\n", st.rate_kbps / 1000, (st.rate_kbps / 100) % 10);
     if (st.message[0])
         printf("message: %s\n", st.message);
+    if (st.counters[0])
+        printf("%s", st.counters);
     return 0;
 }
 

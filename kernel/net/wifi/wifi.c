@@ -63,6 +63,7 @@ struct bss {
     uint8_t channel;
     int8_t rssi;
     uint8_t security;
+    uint8_t pw_ccmp, pw_tkip, grp;         /* RSN ciphers in the beacon: pairwise has CCMP / TKIP; group suite type (4 CCMP, 2 TKIP, 0 unknown) */
     uint64_t seen;
     uint8_t rates[16];
     int nrates;
@@ -99,7 +100,18 @@ static int gtk_id;
 static bool have_ptk, have_gtk;
 static uint8_t last_replay[8];
 static bool replay_seen;
-static uint64_t tx_pn, rx_pn, rx_gpn;
+static uint64_t tx_pn;
+static uint64_t rx_pn_min[16], rx_gpn_min[16];   /* per TID: the lowest PN still acceptable (IEEE 802.11-2016 12.5.3.4.4) */
+
+/* data path counters for `wifi status` (reset on every connect) */
+static struct {
+    unsigned rx_data, rx_ucast, rx_group, rx_prot;
+    unsigned dec_ok_p, dec_ok_g, dec_fail_p, dec_fail_g, replay, to_ip;
+    unsigned tx_data, tx_acked;
+    unsigned fail_logged;
+} cnt;
+static bool tx_next_data;                       /* the frame tx_frame() is about to queue is a data frame */
+static bool txd_data[NTX];
 static uint8_t rsn_ie[22];
 
 /* rate control over the rates both sides support */
@@ -113,6 +125,8 @@ static bool rate_ok[ARRAY_SIZE(rates)];
 static int rate_idx, rate_fail, rate_good;
 
 static struct netdev wdev;
+
+void net_dhcp_counts(unsigned *discover, unsigned *offer, unsigned *ack);   /* net.c */
 
 static void set_state(int s, const char *msg)
 {
@@ -230,6 +244,8 @@ static void tx_reap(void)
             break;
         if (acked)
             hw.tx_ok++;
+        if (txd_data[tx_head] && acked)
+            cnt.tx_acked++;
         if (state == S_UP)
             rate_feedback(acked);
         tx_head = (tx_head + 1) % NTX;
@@ -243,10 +259,16 @@ static int tx_frame(const void *frame, size_t len, int rate, bool noack)
         return -EMSGSIZE;
     tx_reap();
     unsigned next = (tx_tail + 1) % NTX;
-    if (next == tx_head)
+    if (next == tx_head) {
+        tx_next_data = false;
         return -EAGAIN;
+    }
     memcpy(txbuf[tx_tail], frame, len);
     hw.tx_tries++;
+    txd_data[tx_tail] = tx_next_data;
+    if (tx_next_data)
+        cnt.tx_data++;
+    tx_next_data = false;
     ar9285_tx_desc_fill(&txd[tx_tail], (uint32_t)txbuf_phys[tx_tail], (uint32_t)len, rate, noack);
     tx_tail = next;
     tx_kick();
@@ -377,12 +399,17 @@ static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t l
             bool group_ccmp = l >= 6 && !memcmp(v + 2, "\x00\x0F\xAC\x04", 4);
             bool pair_ccmp = false, psk = false;
             size_t p = 6;
+            if (l >= 6 && !memcmp(v + 2, "\x00\x0F\xAC", 3))
+                b.grp = v[5];
             if (l >= p + 2) {
                 size_t n = (size_t)(v[p] | v[p + 1] << 8);
                 p += 2;
-                for (size_t k = 0; k < n && p + 4 <= l; k++, p += 4)
+                for (size_t k = 0; k < n && p + 4 <= l; k++, p += 4) {
                     if (!memcmp(v + p, "\x00\x0F\xAC\x04", 4))
-                        pair_ccmp = true;
+                        pair_ccmp = b.pw_ccmp = true;
+                    else if (!memcmp(v + p, "\x00\x0F\xAC\x02", 4))
+                        b.pw_tkip = true;
+                }
             }
             if (l >= p + 2) {
                 size_t n = (size_t)(v[p] | v[p + 1] << 8);
@@ -532,7 +559,9 @@ static void begin_connect(uint64_t now)
     rate_fail = rate_good = 0;
     have_ptk = have_gtk = replay_seen = false;
     tx_pn = 1;
-    rx_pn = rx_gpn = 0;
+    memset(rx_pn_min, 0, sizeof rx_pn_min);
+    memset(rx_gpn_min, 0, sizeof rx_gpn_min);
+    memset(&cnt, 0, sizeof cnt);
     if (!tune(cur.channel)) {
         fail("the radio failed to tune");
         return;
@@ -566,6 +595,8 @@ static size_t hdr_len(uint16_t fc)
         n += 2;                                /* QoS control */
     if ((fc & (FC_TODS | FC_FROMDS)) == (FC_TODS | FC_FROMDS))
         n += 6;
+    if ((fc & 0x000C) == FC_DATA && (fc & 0x0080) && (fc & 0x8000))
+        n += 4;                                /* HT control (QoS + order) */
     return n;
 }
 
@@ -573,7 +604,8 @@ static void ccmp_params(const uint8_t *f, size_t hl, const uint8_t pn[6], uint8_
 {
     uint16_t fc = (uint16_t)(f[0] | f[1] << 8);
     bool qos = (fc & 0x000C) == FC_DATA && (fc & 0x0080);
-    nonce[0] = qos ? (f[24] & 0x0F) : 0;
+    size_t qc = (fc & (FC_TODS | FC_FROMDS)) == (FC_TODS | FC_FROMDS) ? 30 : 24;
+    nonce[0] = qos ? (f[qc] & 0x0F) : 0;
     memcpy(nonce + 1, f + 10, 6);              /* A2 */
     for (int i = 0; i < 6; i++)
         nonce[7 + i] = pn[5 - i];
@@ -592,32 +624,41 @@ static void ccmp_params(const uint8_t *f, size_t hl, const uint8_t pn[6], uint8_
         n += 6;
     }
     if (qos) {
-        aad[n++] = f[hl - 2] & 0x0F;
+        aad[n++] = f[qc] & 0x0F;
         aad[n++] = 0;
     }
     *alen = n;
 }
 
-/* decrypts in place; returns the plaintext length after the MAC header, or -1 */
-static long ccmp_decrypt(uint8_t *f, size_t len, size_t hl, bool group)
+/* decrypts in place; returns the plaintext length after the MAC header, or
+ * -1 (replayed / malformed / MIC failure; *why says which, for the log).
+ * The key id in the CCMP header is ignored: pairwise frames use the PTK,
+ * group frames the one GTK. The PN replay counter is per TID (the QoS TC
+ * is nonce[0]; 0 for non-QoS frames). */
+static long ccmp_decrypt(uint8_t *f, size_t len, size_t hl, bool group, const char **why)
 {
+    *why = "short or no ExtIV";
     if (len < hl + 8 + 8 || !(f[hl + 3] & 0x20))
         return -1;
     uint8_t pn[6] = { f[hl], f[hl + 1], f[hl + 4], f[hl + 5], f[hl + 6], f[hl + 7] };
     uint64_t pnv = 0;
     for (int i = 5; i >= 0; i--)
         pnv = pnv << 8 | pn[i];
-    uint64_t *last = group ? &rx_gpn : &rx_pn;
-    if (pnv <= *last)
-        return -1;                             /* replayed */
     uint8_t nonce[13], aad[32];
     size_t alen;
     ccmp_params(f, hl, pn, nonce, aad, &alen);
+    uint64_t *min = (group ? rx_gpn_min : rx_pn_min) + (nonce[0] & 15);
+    if (pnv < *min) {
+        cnt.replay++;
+        *why = "replay";
+        return -1;
+    }
     size_t clen = len - hl - 8 - 8;
     uint8_t *ct = f + hl + 8;
+    *why = "MIC mismatch";
     if (aes_ccm_open(group ? gtk : tk, nonce, aad, alen, ct, clen, ct + clen, ct))
         return -1;
-    *last = pnv;
+    *min = pnv + 1;
     memmove(f + hl, ct, clen);
     return (long)clen;
 }
@@ -658,6 +699,7 @@ static int send_data(const uint8_t *da, uint16_t ethertype, const void *payload,
         aes_ccm_seal(tk, nonce, aad, alen, f + body, blen, f + body, f + body + blen);
         blen += 8;
     }
+    tx_next_data = true;
     return tx_frame(f, body + blen, rates[rate_idx].code, false);
 }
 
@@ -724,7 +766,7 @@ static bool take_gtk(const uint8_t *d, size_t n)
             gtk_id = d[i + 6] & 3;
             memcpy(gtk, d + i + 8, 16);
             have_gtk = true;
-            rx_gpn = 0;
+            memset(rx_gpn_min, 0, sizeof rx_gpn_min);   /* new GTK: the AP restarts its group PN */
             return true;
         }
         i += 2u + l;
@@ -801,12 +843,36 @@ static void data_input(uint8_t *f, size_t len)
         return;
     bool group = f[4] & 1;                     /* A1 multicast */
     size_t blen = len - hl;
+    cnt.rx_data++;
+    if (group)
+        cnt.rx_group++;
+    else
+        cnt.rx_ucast++;
     if (fc & FC_PROTECTED) {
+        cnt.rx_prot++;
         if (!(group ? have_gtk : have_ptk))
             return;
-        long n = ccmp_decrypt(f, len, hl, group);
-        if (n < 0)
+        const char *why;
+        long n = ccmp_decrypt(f, len, hl, group, &why);
+        if (n < 0) {
+            if (group)
+                cnt.dec_fail_g++;
+            else
+                cnt.dec_fail_p++;
+            if (cnt.fail_logged < 3) {
+                cnt.fail_logged++;
+                uint64_t pnv = (uint64_t)f[hl] | (uint64_t)f[hl + 1] << 8 | (uint64_t)f[hl + 4] << 16 |
+                               (uint64_t)f[hl + 5] << 24 | (uint64_t)f[hl + 6] << 32 | (uint64_t)f[hl + 7] << 40;
+                kprintf("wifi: decrypt fail #%u (%s, %s): fc %04x hdrlen %u keyid %u pn %012lx len %u\n",
+                        cnt.fail_logged, group ? "group" : "pairwise", why, fc, (unsigned)hl,
+                        (f[hl + 3] >> 6) & 3, (unsigned long)pnv, (unsigned)len);
+            }
             return;
+        }
+        if (group)
+            cnt.dec_ok_g++;
+        else
+            cnt.dec_ok_p++;
         blen = (size_t)n;
     } else if (secure && have_ptk) {
         /* cleartext after keys are set: only the handshake may pass */
@@ -831,6 +897,7 @@ static void data_input(uint8_t *f, size_t len)
     memcpy(eth, da, 6);
     memcpy(eth + 6, sa, 6);
     put_be16(eth + 12, type);
+    cnt.to_ip++;
     net_rx(eth, blen - 8 + 14);
 }
 
@@ -913,8 +980,18 @@ static void rx_poll(uint64_t now)
             uint16_t fc = (uint16_t)(f[0] | f[1] << 8);
             if ((fc & 0x000C) == FC_MGMT)
                 mgmt_input(f, flen, rssi, now);
-            else if ((fc & 0x000C) == FC_DATA && state >= S_ASSOC)
+            else if ((fc & 0x000C) == FC_DATA && state >= S_ASSOC) {
+                /* The MAC pads a header whose length is not a multiple of 4
+                 * (QoS data: 26 bytes) with 2 bytes before the body, as
+                 * ath9k_cmn_rx_skb_postprocess describes ("Remove pad"; padsize =
+                 * padpos & 3, only when a payload follows). Close the gap. */
+                size_t hl = hdr_len(fc), pad = hl & 3;
+                if (pad && flen >= hl + pad) {
+                    memmove(f + hl, f + hl + pad, flen - hl - pad);
+                    flen -= pad;
+                }
                 data_input(f, flen);
+            }
         }
         ar9285_rx_desc_init(d, rxd_addr((rx_next + 1) % NRX), (uint32_t)rxbuf_phys[rx_next], BUFSZ);
         rx_next = (rx_next + 1) % NRX;
@@ -1032,6 +1109,24 @@ int wifi_ctl(int op, void *arg, size_t count)
             ksnprintf(s->message, sizeof s->message, "%s | %s", message, dbg);
         }
         strlcpy(s->chip, "Atheros AR9285", sizeof s->chip);
+        {
+            unsigned disc, offer, ack;
+            net_dhcp_counts(&disc, &offer, &ack);
+            const char *pw = cur.pw_ccmp && cur.pw_tkip ? "CCMP+TKIP" : cur.pw_ccmp ? "CCMP" :
+                             cur.pw_tkip ? "TKIP" : "?";
+            const char *gr = cur.grp == 4 ? "CCMP" : cur.grp == 2 ? "TKIP" : "?";
+            ksnprintf(s->counters, sizeof s->counters,
+                      "rx data %u (unicast %u, group %u), protected %u\n"
+                      "decrypt ok %u pairwise %u group, fail %u pairwise %u group, replay %u\n"
+                      "to IP stack %u, tx data %u, acked %u\n"
+                      "AP ciphers %s/%s (pairwise/group), GTK id %d %s\n"
+                      "DHCP discover %u, offer %u, ack %u\n",
+                      cnt.rx_data, cnt.rx_ucast, cnt.rx_group, cnt.rx_prot,
+                      cnt.dec_ok_p, cnt.dec_ok_g, cnt.dec_fail_p, cnt.dec_fail_g, cnt.replay,
+                      cnt.to_ip, cnt.tx_data, cnt.tx_acked,
+                      state >= S_AUTH ? pw : "-", state >= S_AUTH ? gr : "-", gtk_id,
+                      have_gtk ? "installed" : "not installed", disc, offer, ack);
+        }
         return 0;
     }
     case WIFI_SCAN:
