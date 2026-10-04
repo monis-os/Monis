@@ -116,6 +116,8 @@
 #define AR_QTXDP(i)              (AR_Q0_TXDP + ((i) << 2))
 
 #define AR_DIAG_SW               0x8048
+#define AR_DIAG_ENCRYPT_DIS      0x00000008 /* ath9k reg.h:1693 */
+#define AR_DIAG_DECRYPT_DIS      0x00000010 /* ath9k reg.h:1694 */
 #define AR_DIAG_RX_DIS           0x00000020
 #define AR_DIAG_RX_ABORT         0x02000000
 
@@ -365,12 +367,26 @@
 #define AR_RxRate_S              24
 #define AR_DataLen               0x00000fff
 #define AR_RxDone                0x00000001
+#define AR_RxMore                0x00001000 /* status1 */
+#define AR_MichaelErr            0x00000020
 #define AR_RxFrameOK             0x00000002
 #define AR_CRCErr                0x00000004
 #define AR_DecryptCRCErr         0x00000008
 #define AR_PHYErr                0x00000010
 
 #define AR_KEYTABLE_TYPE_CLR     0x00000007
+#define AR_KEY_CACHE_SIZE        128        /* ath9k ath_reg.h:44; keymax of the AR9285 */
+#define AR_KEYTABLE(n)           (0x8800 + (n) * 32)       /* ath_reg.h:42-43 */
+#define AR_KEYTABLE_KEY0(n)      (AR_KEYTABLE(n) + 0)
+#define AR_KEYTABLE_KEY1(n)      (AR_KEYTABLE(n) + 4)
+#define AR_KEYTABLE_KEY2(n)      (AR_KEYTABLE(n) + 8)
+#define AR_KEYTABLE_KEY3(n)      (AR_KEYTABLE(n) + 12)
+#define AR_KEYTABLE_KEY4(n)      (AR_KEYTABLE(n) + 16)
+#define AR_KEYTABLE_TYPE(n)      (AR_KEYTABLE(n) + 20)
+#define AR_KEYTABLE_MAC0(n)      (AR_KEYTABLE(n) + 24)
+#define AR_KEYTABLE_MAC1(n)      (AR_KEYTABLE(n) + 28)
+#define AR_STA_ID1_CRPT_MIC_ENABLE 0x08000000
+#define AR_STA_ID1_MCAST_KSRCH   0x80000000
 
 /* ---------------------------------------------------------------------
  * Register access helpers.
@@ -686,6 +702,36 @@ static int eeprom_load(struct ar9285 *ah)
     return 0;
 }
 
+/* ath_hw_keyreset (ath9k ath/key.c) for every entry < keymax, which
+ * ath9k_init_softc / ath9k_cmn_init_crypto do at init: KEY0..KEY4 = 0, TYPE =
+ * AR_KEYTABLE_TYPE_CLR, MAC0/MAC1 = 0 (no AR_KEYTABLE_VALID bit). The chip
+ * does not clear the cache itself, and a stale valid entry makes the MAC
+ * decrypt received frames (garbage, since the key is not ours). Monis does
+ * all crypto in software, so no entry may ever be valid. */
+static void key_cache_reset(struct ar9285 *ah)
+{
+    for (int i = 0; i < AR_KEY_CACHE_SIZE; i++) {
+        ww32(ah, AR_KEYTABLE_KEY0(i), 0);
+        ww32(ah, AR_KEYTABLE_KEY1(i), 0);
+        ww32(ah, AR_KEYTABLE_KEY2(i), 0);
+        ww32(ah, AR_KEYTABLE_KEY3(i), 0);
+        ww32(ah, AR_KEYTABLE_KEY4(i), 0);
+        ww32(ah, AR_KEYTABLE_TYPE(i), AR_KEYTABLE_TYPE_CLR);
+        ww32(ah, AR_KEYTABLE_MAC0(i), 0);
+        ww32(ah, AR_KEYTABLE_MAC1(i), 0);
+    }
+}
+
+/* The MAC must neither decrypt received frames nor encrypt sent ones:
+ * AR_DIAG_DECRYPT_DIS / AR_DIAG_ENCRYPT_DIS (ath9k reg.h:1693-1694) on top of
+ * the empty key cache, and the crypto bits of AR_STA_ID1 (CRPT_MIC_ENABLE,
+ * MCAST_KSRCH; ath9k sets them only with hardware keys) clear. */
+static void sw_crypto_setup(struct ar9285 *ah)
+{
+    clr_bit32(ah, AR_STA_ID1, AR_STA_ID1_CRPT_MIC_ENABLE | AR_STA_ID1_MCAST_KSRCH);
+    set_bit32(ah, AR_DIAG_SW, AR_DIAG_ENCRYPT_DIS | AR_DIAG_DECRYPT_DIS);
+}
+
 /* ath9k_hw_configpcipowersave(ah, false) = ar9002_hw_configpcipowersave
  * (ar9002_hw.c:202-320), AR9285 path. Linux only runs it when ath_pci_aspm_init
  * (pci.c:819-875) finds L0s/L1 enabled in the PCIe Link Control register; the
@@ -750,6 +796,8 @@ int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio, int aspm_enabled)
     kprintf("ar9285: attach: waking chip\n");
     if (force_wake(ah) < 0)
         return -1;
+    key_cache_reset(ah);
+    sw_crypto_setup(ah);
 
     /* ath9k_hw_read_revisions: an ID byte of 0xFF means the extended layout
      * (macVersion = (val & 0xFFFC0000) >> 12, macRev = bits 11:8). Every
@@ -1669,6 +1717,8 @@ static void reset_opmode(struct ar9285 *ah, uint32_t save_def_antenna)
     ww32(ah, AR_ISR, ~0u);
 
     rmw32(ah, AR_STA_ID1, AR_STA_ID1_KSRCH_MODE, AR_STA_ID1_STA_AP | AR_STA_ID1_ADHOC);
+    key_cache_reset(ah);
+    sw_crypto_setup(ah);
 }
 
 /* ar9002_hw_set_channel, ar9002_phy.c:66-158. 2.4GHz-only branch
@@ -2136,6 +2186,7 @@ void ar9285_rx_start(struct ar9285 *ah, uint32_t first_desc_phys)
     ww32(ah, AR_RXDP, first_desc_phys);
     ww32(ah, AR_CR, AR_CR_RXE);
     clr_bit32(ah, AR_DIAG_SW, AR_DIAG_RX_DIS | AR_DIAG_RX_ABORT);
+    set_bit32(ah, AR_DIAG_SW, AR_DIAG_ENCRYPT_DIS | AR_DIAG_DECRYPT_DIS);   /* software crypto only */
 }
 
 int ar9285_rx_desc_done(const struct ar_desc *d, int *len, int *rssi, int *rate, int *ok)
@@ -2152,7 +2203,15 @@ int ar9285_rx_desc_done(const struct ar_desc *d, int *len, int *rssi, int *rate,
     *len = (int)(status1 & AR_DataLen);
     *rssi = (int)((status0 & AR_RxRSSIAnt00) >> AR_RxRSSIAnt00_S);
     *rate = (int)((status0 & AR_RxRate) >> AR_RxRate_S);
-    *ok = (status8 & (AR_RxFrameOK | AR_CRCErr | AR_DecryptCRCErr | AR_PHYErr)) == AR_RxFrameOK;
+    /* ath9k_hw_rxprocdesc / ath9k_rx_accept: only CRC and PHY errors make a
+     * frame unusable. With software crypto the MAC does not decrypt, so
+     * DecryptCRCErr / MichaelErr / KeyMiss (status8) are not our business and
+     * must not drop it; FrameOK is also clear when only a decrypt flag is set.
+     * A frame split over several descriptors (AR_RxMore, status1) is dropped:
+     * the 2 KiB buffer holds any frame we can receive. */
+    *ok = (status8 & (AR_CRCErr | AR_PHYErr)) == 0 &&
+          (status8 & (AR_RxFrameOK | AR_DecryptCRCErr | AR_MichaelErr)) != 0 &&
+          !(status1 & AR_RxMore);
     return 1;
 }
 
@@ -2225,5 +2284,5 @@ int ar9285_tx_busy(struct ar9285 *ah)
 unsigned ar9285_rx_desc_errors(const struct ar_desc *d)
 {
     uint32_t status8 = d->w[8];
-    return ((status8 & (AR_CRCErr | AR_DecryptCRCErr)) ? 1u : 0u) | ((status8 & AR_PHYErr) ? 2u : 0u);
+    return ((status8 & AR_CRCErr) ? 1u : 0u) | ((status8 & AR_PHYErr) ? 2u : 0u);
 }
