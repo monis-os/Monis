@@ -393,6 +393,9 @@ static inline void rmw32(struct ar9285 *ah, uint32_t off, uint32_t set, uint32_t
     ww32(ah, off, v);
 }
 
+/* SM(v, s) masked to its field */
+#define SMF(v, s, m)  (((uint32_t)(v) << (s)) & (m))
+
 static inline void set_bit32(struct ar9285 *ah, uint32_t off, uint32_t bits)
 {
     rmw32(ah, off, bits, 0);
@@ -874,19 +877,129 @@ static void spur_mitigate(struct ar9285 *ah, int freq_mhz)
                 bb_spur * 100);
 }
 
-/* ath9k_hw_4k_set_gain + ath9k_hw_4k_set_board_values, eeprom_4k.c:699-830.
- * Single chain (chain 0 only, mirrored to the block-1 registers as Linux
- * does). Antenna-diversity (modalHeader.version>=3 ant_div_ctl*) and the
- * ob/db PDADC bias table are NOT programmed here: they only feed the full
- * interpolated tx-power/PD-gain curve, which this port replaces with a
- * fixed power value (see set_fixed_txpower); Monis also has no antenna
- * diversity concept to hang the ant_div_ctl bits off of. */
-static void set_board_values(struct ar9285 *ah)
+/* ath9k_hw_analog_shift_rmw, eeprom.c:28-34 (config.analog_shiftreg = 1,
+ * hw.c:402): read-modify-write of one analog field, then 100 us settle. */
+static void analog_shift_rmw(struct ar9285 *ah, uint32_t reg, uint32_t mask, unsigned shift,
+                             uint32_t val)
 {
-    uint8_t txrxatten = 23;
-    uint8_t modal_ver = eepb(ah, EEP_OFF_MODALVERSION);
+    rmw32(ah, reg, (val << shift) & mask, mask);
+    udelay(100);
+}
 
-    ww32(ah, AR_PHY_SWITCH_COM, eepd(ah, EEP_OFF_ANTCTRLCOMMON));
+#define AR9285_AN_RF2G4              0x782C
+#define AR9285_AN_RF2G3_OB_0         0x00E00000
+#define AR9285_AN_RF2G3_OB_0_S       21
+#define AR9285_AN_RF2G3_OB_1         0x001C0000
+#define AR9285_AN_RF2G3_OB_1_S       18
+#define AR9285_AN_RF2G3_OB_2         0x00038000
+#define AR9285_AN_RF2G3_OB_2_S       15
+#define AR9285_AN_RF2G3_OB_3         0x00007000
+#define AR9285_AN_RF2G3_OB_3_S       12
+#define AR9285_AN_RF2G3_OB_4         0x00000E00
+#define AR9285_AN_RF2G3_OB_4_S       9
+#define AR9285_AN_RF2G3_DB1_0        0x000001C0
+#define AR9285_AN_RF2G3_DB1_0_S      6
+#define AR9285_AN_RF2G3_DB1_1        0x00000038
+#define AR9285_AN_RF2G3_DB1_1_S      3
+#define AR9285_AN_RF2G3_DB1_2        0x00000007
+#define AR9285_AN_RF2G3_DB1_2_S      0
+#define AR9285_AN_RF2G4_DB1_3        0xE0000000
+#define AR9285_AN_RF2G4_DB1_3_S      29
+#define AR9285_AN_RF2G4_DB1_4        0x1C000000
+#define AR9285_AN_RF2G4_DB1_4_S      26
+#define AR9285_AN_RF2G4_DB2_0        0x03800000
+#define AR9285_AN_RF2G4_DB2_0_S      23
+#define AR9285_AN_RF2G4_DB2_1        0x00700000
+#define AR9285_AN_RF2G4_DB2_1_S      20
+#define AR9285_AN_RF2G4_DB2_2        0x000E0000
+#define AR9285_AN_RF2G4_DB2_2_S      17
+#define AR9285_AN_RF2G4_DB2_3        0x0001C000
+#define AR9285_AN_RF2G4_DB2_3_S      14
+#define AR9285_AN_RF2G4_DB2_4        0x00003800
+#define AR9285_AN_RF2G4_DB2_4_S      11
+
+#define AR_PHY_SETTLING              0x9844
+#define AR_PHY_SETTLING_SWITCH       0x00003F80
+#define AR_PHY_SETTLING_SWITCH_S     7
+#define AR_PHY_DESIRED_SZ            0x9850
+#define AR_PHY_DESIRED_SZ_ADC        0x000000FF
+#define AR_PHY_DESIRED_SZ_ADC_S      0
+#define AR_PHY_RF_CTL2               0x9824
+#define AR_PHY_TX_END_DATA_START     0x000000FF
+#define AR_PHY_TX_END_DATA_START_S   0
+#define AR_PHY_TX_END_PA_ON          0x0000FF00
+#define AR_PHY_TX_END_PA_ON_S        8
+#define AR_PHY_RF_CTL3               0x9828
+#define AR_PHY_TX_END_TO_A2_RX_ON    0x00FF0000
+#define AR_PHY_TX_END_TO_A2_RX_ON_S  16
+#define AR_PHY_RF_CTL4               0x9834
+#define AR_PHY_RF_CTL4_TX_END_XPAB_OFF 0xFF000000
+#define AR_PHY_RF_CTL4_TX_END_XPAB_OFF_S 24
+#define AR_PHY_RF_CTL4_TX_END_XPAA_OFF 0x00FF0000
+#define AR_PHY_RF_CTL4_TX_END_XPAA_OFF_S 16
+#define AR_PHY_RF_CTL4_FRAME_XPAB_ON 0x0000FF00
+#define AR_PHY_RF_CTL4_FRAME_XPAB_ON_S 8
+#define AR_PHY_RF_CTL4_FRAME_XPAA_ON 0x000000FF
+#define AR_PHY_RF_CTL4_FRAME_XPAA_ON_S 0
+#define AR9280_PHY_CCA_THRESH62      0x000FF000
+#define AR9280_PHY_CCA_THRESH62_S    12
+#define AR_PHY_EXT_CCA0              0x99b8
+#define AR_PHY_EXT_CCA0_THRESH62     0x000000FF
+#define AR_PHY_EXT_CCA0_THRESH62_S   0
+#define AR_PHY_MULTICHAIN_GAIN_CTL   0x99ac
+#define AR_PHY_9285_ANT_DIV_CTL_ALL  0x7f000000
+#define AR_PHY_9285_ANT_DIV_CTL      0x01000000
+#define AR_PHY_9285_ANT_DIV_CTL_S    24
+#define AR_PHY_9285_ANT_DIV_ALT_LNACONF 0x06000000
+#define AR_PHY_9285_ANT_DIV_ALT_LNACONF_S 25
+#define AR_PHY_9285_ANT_DIV_MAIN_LNACONF 0x18000000
+#define AR_PHY_9285_ANT_DIV_MAIN_LNACONF_S 27
+#define AR_PHY_9285_ANT_DIV_ALT_GAINTB 0x20000000
+#define AR_PHY_9285_ANT_DIV_ALT_GAINTB_S 29
+#define AR_PHY_9285_ANT_DIV_MAIN_GAINTB 0x40000000
+#define AR_PHY_9285_ANT_DIV_MAIN_GAINTB_S 30
+#define AR_PHY_9285_FAST_DIV_BIAS    0x00007E00
+#define AR_PHY_9285_FAST_DIV_BIAS_S  9
+#define ATH_ANT_DIV_COMB_LNA2        1     /* enum ath9k_ant_div_comb_lna_conf (phy.h) */
+#define ATH_ANT_DIV_COMB_LNA1        2
+#define AR_PHY_CCK_DETECT            0xA208
+#define AR_PHY_CCK_DETECT_BB_ENABLE_ANT_FAST_DIV 0x2000
+#define AR_PHY_CCK_DETECT_BB_ENABLE_ANT_FAST_DIV_S 13
+#define AR_PHY_TX_PWRCTRL8           0xa278
+#define AR_PHY_TX_PWRCTRL9           0xa27C
+#define AR_PHY_TX_PWRCTRL10          0xa394
+#define AR_PHY_CH0_TX_PWRCTRL11      0xa398
+#define AR_PHY_CH0_TX_PWRCTRL12      0xa3dc
+#define AR_PHY_CH0_TX_PWRCTRL13      0xa3e0
+#define EEP_4K_BB_DESIRED_SCALE_MASK 0x1f
+
+/* more modal_eep_4k_header byte offsets (packed, see M() above) */
+#define EEP_OFF_SWITCHSETTLING  M(9)
+#define EEP_OFF_ADCDESIREDSIZE  M(12)
+#define EEP_OFF_TXENDTOXPAOFF   M(15)
+#define EEP_OFF_TXENDTORXON     M(16)
+#define EEP_OFF_TXFRAMETOXPAON  M(17)
+#define EEP_OFF_THRESH62        M(18)
+#define EEP_OFF_OBDB01          M(25)    /* ob_0:4 (low), ob_1:4 */
+#define EEP_OFF_DB1_01          M(26)    /* db1_0:4, db1_1:4 */
+#define EEP_OFF_TXFRAMETODATASTART M(28)
+#define EEP_OFF_TXFRAMETOPAON   M(29)
+#define EEP_OFF_DB2_01          M(36)    /* db2_0:4, db2_1:4 */
+#define EEP_OFF_OB23            M(38)    /* ob_2:4, ob_3:4 */
+#define EEP_OFF_OB4_ANTDIV1     M(39)    /* ob_4:4, antdiv_ctl1:4 */
+#define EEP_OFF_DB1_23          M(40)    /* db1_2:4, db1_3:4 */
+#define EEP_OFF_DB14_ANTDIV2    M(41)    /* db1_4:4, antdiv_ctl2:4 */
+#define EEP_OFF_DB2_23          M(42)    /* db2_2:4, db2_3:4 */
+#define EEP_OFF_DB24            M(43)    /* db2_4:4, reserved:4 */
+#define EEP_OFF_BBSCALE         M(46)    /* bb_scale_smrt_antenna */
+
+/* ath9k_hw_4k_set_gain, eeprom_4k.c:699-754. Single chain, chain 0 mirrored
+ * to the block-1 registers as Linux does. ath9k_hw_4k_get_eeprom_rev() is the
+ * base-header minor version, eepw(EEP_OFF_VERSION) & 0x0FFF. */
+static void set_gain(struct ar9285 *ah, uint8_t txrxatten_local)
+{
+    unsigned rev = eepw(ah, EEP_OFF_VERSION) & AR5416_EEP_VER_MINOR_MASK;
+
     rmw32(ah, AR_PHY_SWITCH_CHAIN_0, eepd(ah, EEP_OFF_ANTCTRLCHAIN0), 0);
 
     rmw32(ah, AR_PHY_TIMING_CTRL4(0),
@@ -896,31 +1009,177 @@ static void set_board_values(struct ar9285 *ah)
            AR_PHY_TIMING_CTRL4_IQCORR_Q_Q_COFF),
           AR_PHY_TIMING_CTRL4_IQCORR_Q_Q_COFF | AR_PHY_TIMING_CTRL4_IQCORR_Q_I_COFF);
 
-    if (modal_ver >= AR5416_EEP_MINOR_VER_3) {
+    if (rev >= AR5416_EEP_MINOR_VER_3) {
         uint8_t bswm = eepb(ah, EEP_OFF_BSWMARGIN0);
         uint8_t bswa = eepb(ah, EEP_OFF_BSWATTEN0);
         uint8_t x2m = eepb(ah, EEP_OFF_XATTEN2MARGIN0);
         uint8_t x2d = eepb(ah, EEP_OFF_XATTEN2DB0);
+        uint32_t blk;
 
-        txrxatten = eepb(ah, EEP_OFF_TXRXATTENCH0);
+        txrxatten_local = eepb(ah, EEP_OFF_TXRXATTENCH0);
 
-        rmw32(ah, AR_PHY_GAIN_2GHZ, (bswm << AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN_S) & AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN, AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN);
-        rmw32(ah, AR_PHY_GAIN_2GHZ, (bswa << AR_PHY_GAIN_2GHZ_XATTEN1_DB_S) & AR_PHY_GAIN_2GHZ_XATTEN1_DB, AR_PHY_GAIN_2GHZ_XATTEN1_DB);
-        rmw32(ah, AR_PHY_GAIN_2GHZ, (x2m << AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN_S) & AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN, AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN);
-        rmw32(ah, AR_PHY_GAIN_2GHZ, (x2d << AR_PHY_GAIN_2GHZ_XATTEN2_DB_S) & AR_PHY_GAIN_2GHZ_XATTEN2_DB, AR_PHY_GAIN_2GHZ_XATTEN2_DB);
-
-        rmw32(ah, AR_PHY_GAIN_2GHZ + 0x1000, (bswm << AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN_S) & AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN, AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN);
-        rmw32(ah, AR_PHY_GAIN_2GHZ + 0x1000, (bswa << AR_PHY_GAIN_2GHZ_XATTEN1_DB_S) & AR_PHY_GAIN_2GHZ_XATTEN1_DB, AR_PHY_GAIN_2GHZ_XATTEN1_DB);
-        rmw32(ah, AR_PHY_GAIN_2GHZ + 0x1000, (x2m << AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN_S) & AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN, AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN);
-        rmw32(ah, AR_PHY_GAIN_2GHZ + 0x1000, (x2d << AR_PHY_GAIN_2GHZ_XATTEN2_DB_S) & AR_PHY_GAIN_2GHZ_XATTEN2_DB, AR_PHY_GAIN_2GHZ_XATTEN2_DB);
+        for (blk = 0; blk <= 0x1000; blk += 0x1000) {
+            rmw32(ah, AR_PHY_GAIN_2GHZ + blk, SMF(bswm, AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN_S, AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN), AR_PHY_GAIN_2GHZ_XATTEN1_MARGIN);
+            rmw32(ah, AR_PHY_GAIN_2GHZ + blk, SMF(bswa, AR_PHY_GAIN_2GHZ_XATTEN1_DB_S, AR_PHY_GAIN_2GHZ_XATTEN1_DB), AR_PHY_GAIN_2GHZ_XATTEN1_DB);
+            rmw32(ah, AR_PHY_GAIN_2GHZ + blk, SMF(x2m, AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN_S, AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN), AR_PHY_GAIN_2GHZ_XATTEN2_MARGIN);
+            rmw32(ah, AR_PHY_GAIN_2GHZ + blk, SMF(x2d, AR_PHY_GAIN_2GHZ_XATTEN2_DB_S, AR_PHY_GAIN_2GHZ_XATTEN2_DB), AR_PHY_GAIN_2GHZ_XATTEN2_DB);
+        }
     }
 
     {
         uint8_t rxtxm = eepb(ah, EEP_OFF_RXTXMARGINCH0);
-        rmw32(ah, AR_PHY_RXGAIN, (txrxatten << AR9280_PHY_RXGAIN_TXRX_ATTEN_S) & AR9280_PHY_RXGAIN_TXRX_ATTEN, AR9280_PHY_RXGAIN_TXRX_ATTEN);
-        rmw32(ah, AR_PHY_RXGAIN, (rxtxm << AR9280_PHY_RXGAIN_TXRX_MARGIN_S) & AR9280_PHY_RXGAIN_TXRX_MARGIN, AR9280_PHY_RXGAIN_TXRX_MARGIN);
-        rmw32(ah, AR_PHY_RXGAIN + 0x1000, (txrxatten << AR9280_PHY_RXGAIN_TXRX_ATTEN_S) & AR9280_PHY_RXGAIN_TXRX_ATTEN, AR9280_PHY_RXGAIN_TXRX_ATTEN);
-        rmw32(ah, AR_PHY_RXGAIN + 0x1000, (rxtxm << AR9280_PHY_RXGAIN_TXRX_MARGIN_S) & AR9280_PHY_RXGAIN_TXRX_MARGIN, AR9280_PHY_RXGAIN_TXRX_MARGIN);
+        uint32_t blk;
+
+        for (blk = 0; blk <= 0x1000; blk += 0x1000) {
+            rmw32(ah, AR_PHY_RXGAIN + blk, SMF(txrxatten_local, AR9280_PHY_RXGAIN_TXRX_ATTEN_S, AR9280_PHY_RXGAIN_TXRX_ATTEN), AR9280_PHY_RXGAIN_TXRX_ATTEN);
+            rmw32(ah, AR_PHY_RXGAIN + blk, SMF(rxtxm, AR9280_PHY_RXGAIN_TXRX_MARGIN_S, AR9280_PHY_RXGAIN_TXRX_MARGIN), AR9280_PHY_RXGAIN_TXRX_MARGIN);
+        }
+    }
+}
+
+/* ath9k_hw_4k_set_board_values, eeprom_4k.c:756-1032 (AR9285, not 9271, 2.4
+ * GHz HT20/legacy). The ant_div_ctl bits are programmed as Linux does
+ * (modal version >= 3), including the LNA-combining setup that
+ * ath9k_hw_fill_cap_info (hw.c:2619-2625) enables when ant_div_ctl1 has
+ * bits 0 and 3 set. */
+static void set_board_values(struct ar9285 *ah)
+{
+    unsigned rev = eepw(ah, EEP_OFF_VERSION) & AR5416_EEP_VER_MINOR_MASK;
+    uint8_t modal_ver = eepb(ah, EEP_OFF_MODALVERSION);
+    uint8_t ob[5], db1[5], db2[5];
+    uint8_t b25 = eepb(ah, EEP_OFF_OBDB01), b26 = eepb(ah, EEP_OFF_DB1_01), b36 = eepb(ah, EEP_OFF_DB2_01);
+    uint8_t b38 = eepb(ah, EEP_OFF_OB23), b39 = eepb(ah, EEP_OFF_OB4_ANTDIV1);
+    uint8_t b40 = eepb(ah, EEP_OFF_DB1_23), b41 = eepb(ah, EEP_OFF_DB14_ANTDIV2);
+    uint8_t b42 = eepb(ah, EEP_OFF_DB2_23), b43 = eepb(ah, EEP_OFF_DB24);
+    uint8_t bb_desired_scale;
+    int i;
+
+    ww32(ah, AR_PHY_SWITCH_COM, eepd(ah, EEP_OFF_ANTCTRLCOMMON));
+
+    set_gain(ah, 23);
+
+    /* Initialize Ant Diversity settings from EEPROM */
+    if (modal_ver >= 3) {
+        uint8_t c1 = b39 >> 4, c2 = b41 >> 4;
+        uint32_t v;
+
+        v = rr32(ah, AR_PHY_MULTICHAIN_GAIN_CTL);
+        v &= ~AR_PHY_9285_ANT_DIV_CTL_ALL;
+        v |= SMF(c1, AR_PHY_9285_ANT_DIV_CTL_S, AR_PHY_9285_ANT_DIV_CTL);
+        v |= SMF(c2, AR_PHY_9285_ANT_DIV_ALT_LNACONF_S, AR_PHY_9285_ANT_DIV_ALT_LNACONF);
+        v |= SMF(c2 >> 2, AR_PHY_9285_ANT_DIV_MAIN_LNACONF_S, AR_PHY_9285_ANT_DIV_MAIN_LNACONF);
+        v |= SMF(c1 >> 1, AR_PHY_9285_ANT_DIV_ALT_GAINTB_S, AR_PHY_9285_ANT_DIV_ALT_GAINTB);
+        v |= SMF(c1 >> 2, AR_PHY_9285_ANT_DIV_MAIN_GAINTB_S, AR_PHY_9285_ANT_DIV_MAIN_GAINTB);
+        ww32(ah, AR_PHY_MULTICHAIN_GAIN_CTL, v);
+
+        v = rr32(ah, AR_PHY_CCK_DETECT);
+        v &= ~AR_PHY_CCK_DETECT_BB_ENABLE_ANT_FAST_DIV;
+        v |= SMF(c1 >> 3, AR_PHY_CCK_DETECT_BB_ENABLE_ANT_FAST_DIV_S, AR_PHY_CCK_DETECT_BB_ENABLE_ANT_FAST_DIV);
+        ww32(ah, AR_PHY_CCK_DETECT, v);
+
+        if ((c1 & 0x1) && ((c1 >> 3) & 0x1)) {     /* ATH9K_HW_CAP_ANT_DIV_COMB */
+            v = rr32(ah, AR_PHY_MULTICHAIN_GAIN_CTL);
+            v &= ~(AR_PHY_9285_ANT_DIV_MAIN_LNACONF | AR_PHY_9285_ANT_DIV_ALT_LNACONF);
+            v |= ATH_ANT_DIV_COMB_LNA1 << AR_PHY_9285_ANT_DIV_MAIN_LNACONF_S;
+            v |= ATH_ANT_DIV_COMB_LNA2 << AR_PHY_9285_ANT_DIV_ALT_LNACONF_S;
+            v &= ~AR_PHY_9285_FAST_DIV_BIAS;
+            ww32(ah, AR_PHY_MULTICHAIN_GAIN_CTL, v);
+        }
+    }
+
+    if (modal_ver >= 2) {
+        ob[0] = b25 & 0xf;  ob[1] = b25 >> 4;  ob[2] = b38 & 0xf;  ob[3] = b38 >> 4;  ob[4] = b39 & 0xf;
+        db1[0] = b26 & 0xf; db1[1] = b26 >> 4; db1[2] = b40 & 0xf; db1[3] = b40 >> 4; db1[4] = b41 & 0xf;
+        db2[0] = b36 & 0xf; db2[1] = b36 >> 4; db2[2] = b42 & 0xf; db2[3] = b42 >> 4; db2[4] = b43 & 0xf;
+    } else if (modal_ver == 1) {
+        ob[0] = b25 & 0xf;
+        ob[1] = ob[2] = ob[3] = ob[4] = b25 >> 4;
+        db1[0] = b26 & 0xf;
+        db1[1] = db1[2] = db1[3] = db1[4] = b26 >> 4;
+        db2[0] = b36 & 0xf;
+        db2[1] = db2[2] = db2[3] = db2[4] = b36 >> 4;
+    } else {
+        for (i = 0; i < 5; i++) {
+            ob[i] = b25 & 0xf;
+            db1[i] = b26 & 0xf;
+            db2[i] = b26 & 0xf;                /* sic: Linux uses db1_0 here */
+        }
+    }
+
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_OB_0, AR9285_AN_RF2G3_OB_0_S, ob[0]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_OB_1, AR9285_AN_RF2G3_OB_1_S, ob[1]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_OB_2, AR9285_AN_RF2G3_OB_2_S, ob[2]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_OB_3, AR9285_AN_RF2G3_OB_3_S, ob[3]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_OB_4, AR9285_AN_RF2G3_OB_4_S, ob[4]);
+
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_DB1_0, AR9285_AN_RF2G3_DB1_0_S, db1[0]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_DB1_1, AR9285_AN_RF2G3_DB1_1_S, db1[1]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G3, AR9285_AN_RF2G3_DB1_2, AR9285_AN_RF2G3_DB1_2_S, db1[2]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G4, AR9285_AN_RF2G4_DB1_3, AR9285_AN_RF2G4_DB1_3_S, db1[3]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G4, AR9285_AN_RF2G4_DB1_4, AR9285_AN_RF2G4_DB1_4_S, db1[4]);
+
+    analog_shift_rmw(ah, AR9285_AN_RF2G4, AR9285_AN_RF2G4_DB2_0, AR9285_AN_RF2G4_DB2_0_S, db2[0]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G4, AR9285_AN_RF2G4_DB2_1, AR9285_AN_RF2G4_DB2_1_S, db2[1]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G4, AR9285_AN_RF2G4_DB2_2, AR9285_AN_RF2G4_DB2_2_S, db2[2]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G4, AR9285_AN_RF2G4_DB2_3, AR9285_AN_RF2G4_DB2_3_S, db2[3]);
+    analog_shift_rmw(ah, AR9285_AN_RF2G4, AR9285_AN_RF2G4_DB2_4, AR9285_AN_RF2G4_DB2_4_S, db2[4]);
+
+    rmw32(ah, AR_PHY_SETTLING,
+          SMF(eepb(ah, EEP_OFF_SWITCHSETTLING), AR_PHY_SETTLING_SWITCH_S, AR_PHY_SETTLING_SWITCH),
+          AR_PHY_SETTLING_SWITCH);
+    rmw32(ah, AR_PHY_DESIRED_SZ,
+          SMF(eepb(ah, EEP_OFF_ADCDESIREDSIZE), AR_PHY_DESIRED_SZ_ADC_S, AR_PHY_DESIRED_SZ_ADC),
+          AR_PHY_DESIRED_SZ_ADC);
+
+    /* REG_RMW(AR_PHY_RF_CTL4, set, 0): bits are only ORed in, as in Linux */
+    rmw32(ah, AR_PHY_RF_CTL4,
+          SMF(eepb(ah, EEP_OFF_TXENDTOXPAOFF), AR_PHY_RF_CTL4_TX_END_XPAA_OFF_S, AR_PHY_RF_CTL4_TX_END_XPAA_OFF) |
+          SMF(eepb(ah, EEP_OFF_TXENDTOXPAOFF), AR_PHY_RF_CTL4_TX_END_XPAB_OFF_S, AR_PHY_RF_CTL4_TX_END_XPAB_OFF) |
+          SMF(eepb(ah, EEP_OFF_TXFRAMETOXPAON), AR_PHY_RF_CTL4_FRAME_XPAA_ON_S, AR_PHY_RF_CTL4_FRAME_XPAA_ON) |
+          SMF(eepb(ah, EEP_OFF_TXFRAMETOXPAON), AR_PHY_RF_CTL4_FRAME_XPAB_ON_S, AR_PHY_RF_CTL4_FRAME_XPAB_ON),
+          0);
+
+    rmw32(ah, AR_PHY_RF_CTL3,
+          SMF(eepb(ah, EEP_OFF_TXENDTORXON), AR_PHY_TX_END_TO_A2_RX_ON_S, AR_PHY_TX_END_TO_A2_RX_ON),
+          AR_PHY_TX_END_TO_A2_RX_ON);
+    rmw32(ah, AR_PHY_CCA,
+          SMF(eepb(ah, EEP_OFF_THRESH62), AR9280_PHY_CCA_THRESH62_S, AR9280_PHY_CCA_THRESH62),
+          AR9280_PHY_CCA_THRESH62);
+    rmw32(ah, AR_PHY_EXT_CCA0,
+          SMF(eepb(ah, EEP_OFF_THRESH62), AR_PHY_EXT_CCA0_THRESH62_S, AR_PHY_EXT_CCA0_THRESH62),
+          AR_PHY_EXT_CCA0_THRESH62);
+
+    if (rev >= AR5416_EEP_MINOR_VER_2) {
+        rmw32(ah, AR_PHY_RF_CTL2,
+              SMF(eepb(ah, EEP_OFF_TXFRAMETODATASTART), AR_PHY_TX_END_DATA_START_S, AR_PHY_TX_END_DATA_START),
+              AR_PHY_TX_END_DATA_START);
+        rmw32(ah, AR_PHY_RF_CTL2,
+              SMF(eepb(ah, EEP_OFF_TXFRAMETOPAON), AR_PHY_TX_END_PA_ON_S, AR_PHY_TX_END_PA_ON),
+              AR_PHY_TX_END_PA_ON);
+    }
+    /* rev >= 3 && IS_CHAN_HT40: swSettleHt40 -- HT40 is not supported here */
+
+    bb_desired_scale = eepb(ah, EEP_OFF_BBSCALE) & EEP_4K_BB_DESIRED_SCALE_MASK;
+    if (eepb(ah, EEP_OFF_TXGAINTYPE) == 0 && bb_desired_scale != 0) {
+        uint32_t pwrctrl, mask, clr;
+
+        mask = (1u << 0) | (1u << 5) | (1u << 10) | (1u << 15) | (1u << 20) | (1u << 25);
+        pwrctrl = mask * bb_desired_scale;
+        clr = mask * 0x1f;
+        rmw32(ah, AR_PHY_TX_PWRCTRL8, pwrctrl, clr);
+        rmw32(ah, AR_PHY_TX_PWRCTRL10, pwrctrl, clr);
+        rmw32(ah, AR_PHY_CH0_TX_PWRCTRL12, pwrctrl, clr);
+
+        mask = (1u << 0) | (1u << 5) | (1u << 15);
+        pwrctrl = mask * bb_desired_scale;
+        clr = mask * 0x1f;
+        rmw32(ah, AR_PHY_TX_PWRCTRL9, pwrctrl, clr);
+
+        mask = (1u << 0) | (1u << 5);
+        pwrctrl = mask * bb_desired_scale;
+        clr = mask * 0x1f;
+        rmw32(ah, AR_PHY_CH0_TX_PWRCTRL11, pwrctrl, clr);
+        rmw32(ah, AR_PHY_CH0_TX_PWRCTRL13, pwrctrl, clr);
     }
 }
 
@@ -970,7 +1229,6 @@ static void set_board_values(struct ar9285 *ah)
 #define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_4_S  22
 #define AR_PHY_PDADC_TBL_BASE       (AR_PHY_BASE + (672 << 2))   /* 0xA280 */
 
-#define SMF(v, s, m)  (((uint32_t)(v) << (s)) & (m))   /* SM() masked to its field */
 
 /* ath9k_hw_interpolate, eeprom.c:48-62 */
 static int16_t interpolate(uint16_t target, uint16_t src_left, uint16_t src_right,
@@ -1621,22 +1879,81 @@ static void pa_cal(struct ar9285 *ah)
     rmw32(ah, AR9285_AN_RF2G6, (ccomp_org << AR9285_AN_RF2G6_CCOMP_S) & AR9285_AN_RF2G6_CCOMP, AR9285_AN_RF2G6_CCOMP);
 }
 
-/* ath9k_hw_loadnf + ath9k_hw_start_nfcal, calib.c:222-... and calib.c:240-.
- * We keep a single scalar noise_floor (no 5-sample rolling history like
- * Linux's nfCalHist -- documented simplification, see report): seed the
- * chain-0 min/max CCA field with the AR9285 2.4GHz nominal NF, then kick
- * off the hardware's own NF measurement exactly as Linux does. */
-static void loadnf_and_start(struct ar9285 *ah)
+/* ath9k_hw_loadnf, calib.c:240-361, chain 0 only, no calibration history
+ * (ah->caldata == NULL, so the nominal noise floor of the AR9285 2.4 GHz
+ * limits, -118, is loaded). The nf goes into the writable low 9 bits of
+ * AR_PHY_CCA (nf_regs[0]); the read-only MINCCA_PWR status field is not
+ * touched. Returns 0, or -1 if the baseband did not finish loading (then
+ * the -50 restore is skipped, as Linux does, to avoid rx deafness). */
+static int loadnf(struct ar9285 *ah)
 {
-    rmw32(ah, AR_PHY_CCA,
-          ((uint32_t)(AR_PHY_CCA_NOM_VAL_9285_2GHZ & 0x1ff) << AR9280_PHY_MINCCA_PWR_S) &
-          AR9280_PHY_MINCCA_PWR,
-          AR9280_PHY_MINCCA_PWR);
-    ah->noise_floor = AR_PHY_CCA_NOM_VAL_9285_2GHZ;
+    int16_t nf = AR_PHY_CCA_NOM_VAL_9285_2GHZ;
+    uint32_t bb_agc_ctl = rr32(ah, AR_PHY_AGC_CONTROL);
+    unsigned j;
 
+    rmw32(ah, AR_PHY_CCA, ((uint32_t)nf << 1) & 0x1ff, 0x1ff);
+
+    /* stop NF cal if ongoing so the load completes immediately */
+    if (bb_agc_ctl & AR_PHY_AGC_CONTROL_NF)
+        clr_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_NF);
+
+    /* load the filtered NF into the baseband's internal minCCApwr */
+    clr_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_ENABLE_NF);
+    clr_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_NO_UPDATE_NF);
+    set_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_NF);
+
+    /* wait for the load (22200 x 10 us, calib.c:304-309) */
+    for (j = 0; j < 22200; j++) {
+        if ((rr32(ah, AR_PHY_AGC_CONTROL) & AR_PHY_AGC_CONTROL_NF) == 0)
+            break;
+        udelay(10);
+    }
+
+    /* restart the NF cal that was running before */
+    if (bb_agc_ctl & AR_PHY_AGC_CONTROL_NF) {
+        if (bb_agc_ctl & AR_PHY_AGC_CONTROL_ENABLE_NF)
+            set_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_ENABLE_NF);
+        if (bb_agc_ctl & AR_PHY_AGC_CONTROL_NO_UPDATE_NF)
+            set_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_NO_UPDATE_NF);
+        set_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_NF);
+    }
+
+    if (j == 22200) {
+        kprintf("ar9285: timeout loading the noise floor (AR_PHY_AGC_CONTROL=0x%08x)\n",
+                rr32(ah, AR_PHY_AGC_CONTROL));
+        return -1;
+    }
+
+    /* restore the max CCA power so the next NF cal is not capped by the
+     * value just loaded */
+    rmw32(ah, AR_PHY_CCA, ((uint32_t)(-50) << 1) & 0x1ff, 0x1ff);
+    ah->noise_floor = nf;
+    return 0;
+}
+
+/* ath9k_hw_start_nfcal(ah, update = true), calib.c:222-238 */
+static void start_nfcal(struct ar9285 *ah)
+{
     set_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_ENABLE_NF);
     clr_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_NO_UPDATE_NF);
     set_bit32(ah, AR_PHY_AGC_CONTROL, AR_PHY_AGC_CONTROL_NF);
+}
+
+/* ar9002_hw_do_getnf, ar9002_phy.c:331-337 (chain 0): the hardware's
+ * measured noise floor, a 9-bit signed value in AR_PHY_CCA[28:20]. Only
+ * meaningful once the NF calibration has finished (AGC_CONTROL NF clear). */
+int ar9285_read_nf(struct ar9285 *ah)
+{
+    int nf = (int)((rr32(ah, AR_PHY_CCA) & AR9280_PHY_MINCCA_PWR) >> AR9280_PHY_MINCCA_PWR_S);
+
+    if (rr32(ah, AR_PHY_AGC_CONTROL) & AR_PHY_AGC_CONTROL_NF)
+        return ah->noise_floor;              /* still calibrating */
+    if (nf & 0x100)
+        nf -= 0x200;                         /* sign_extend32(nf, 8) */
+    if (nf == 0)
+        return ah->noise_floor;
+    ah->noise_floor = nf;
+    return nf;
 }
 
 /* ar9002_hw_init_cal, ar9002_calib.c:845-935, AR9285 branch
@@ -1647,10 +1964,15 @@ static void loadnf_and_start(struct ar9285 *ah)
  * this driver doesn't have yet (see report). */
 static int init_cal(struct ar9285 *ah)
 {
-    if (clc(ah) < 0)
+    ah->last_cal = 0;
+    if (clc(ah) < 0) {
+        ah->last_cal = -1;                   /* carrier leakage / offset calibration timed out */
         return -1;
+    }
     pa_cal(ah);
-    loadnf_and_start(ah);
+    if (loadnf(ah) < 0)
+        ah->last_cal = -2;                   /* NF load timed out; continue as Linux does */
+    start_nfcal(ah);
     return 0;
 }
 

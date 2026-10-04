@@ -23,7 +23,12 @@ struct ar9285 {
     int cur_freq;                          /* MHz, 0 = none */
     int noise_floor;                       /* last noise floor reading, dBm */
     char err[64];                          /* why the last call failed */
+    int last_cal;                          /* last calibration result: 0 ok, -1 offset cal timed out, -2 NF load timed out */
+    int aspm;                              /* PCIe ASPM (L0s/L1) enabled on the link at attach time */
 };
+
+/* hardware noise floor in dBm (AR_PHY_CCA[28:20]); the last known value while a calibration is running */
+int ar9285_read_nf(struct ar9285 *ah);
 
 /* All return 0 on success or a negative errno, with a message in ah->err. */
 int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio);   /* wake, SREV, EEPROM, MAC address */
