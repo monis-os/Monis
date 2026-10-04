@@ -12,6 +12,8 @@ Script lines (one action per line, '#' starts a comment):
     mouse <dx> <dy>       move the mouse relatively (QEMU splits big moves)
     click                 left click
     down / up             press / release the left button (for dragging)
+    rclick                right click
+    keyhold <key> <ms>    hold a key combination down for <ms> without waiting (e.g. alt-tab 4000)
     shot <name>           save <outdir>/<name>.png
 Serial output goes to <outdir>/serial.log.
 """
@@ -177,6 +179,27 @@ def main():
             time.sleep(0.08)
             monitor('mouse_button 0')
             time.sleep(0.08)
+        elif op == 'rclick':
+            monitor('mouse_button 2')
+            time.sleep(0.08)
+            monitor('mouse_button 0')
+            time.sleep(0.08)
+        elif op == 'keyhold':                # keyhold <qemu-key> <ms>: keys stay down for ms, no waiting
+            k, _, ms = arg.rpartition(' ')
+            monitor('sendkey %s %s' % (k, ms))
+        elif op == 'mon':                    # mon <monitor command>: run it, append the reply to <outdir>/mon.txt
+            sock.sendall((arg + '\n').encode())
+            time.sleep(0.5)
+            out = b''
+            try:
+                while True:
+                    d = sock.recv(65536)
+                    if not d:
+                        break
+                    out += d
+            except OSError:
+                pass
+            open(os.path.join(outdir, 'mon.txt'), 'ab').write(('--- ' + arg + '\n').encode() + out)
         elif op == 'down':
             monitor('mouse_button 1')
             time.sleep(0.08)

@@ -42,7 +42,9 @@ static int cur;              /* caret byte offset into D.buf */
 static int want_col = -1;    /* desired column for vertical moves */
 static int row_off, col_off; /* scroll position: line / char column */
 static int blink;
-static int want_close;       /* the "save changes?" bar is showing */
+static int want_close;       /* a "save changes?" dialog is showing */
+static struct ui_dialog dlg;
+static int dlg_mode;         /* 0 = save changes?, 1 = error */
 static int closing_done;     /* time to exit the event loop */
 static int caret_moved;      /* set by editing/movement this frame */
 static char status_err[128];
@@ -337,7 +339,7 @@ static void draw(struct ui *ui)
         do_open(path_edit);
 
     /* text area geometry */
-    int text_h = wh - TOOLBAR_H - STATUS_H - (want_close ? CLOSEBAR_H : 0);
+    int text_h = wh - TOOLBAR_H - STATUS_H;
     if (text_h < 0)
         text_h = 0;
     struct rect ta = { 0, TOOLBAR_H, ww, text_h };
@@ -370,7 +372,7 @@ static void draw(struct ui *ui)
     caret_moved = 0;
 
     /* editing input only reaches the text area when the path box isn't focused */
-    int k = ui->key;
+    int k = ui->modal ? 0 : ui->key;
     if (k == 19) {                             /* Ctrl+S */
         if (save_file(path) < 0)
             snprintf(status_err, sizeof(status_err), "Error saving file");
@@ -413,6 +415,8 @@ static void draw(struct ui *ui)
             click_at(ui->mx, ui->my, ta, gutter_w, cw, lh);
     }
 
+    if (ui_hover(ui, ta))
+        ui_cursor(ui, CURSOR_TEXT);
     nl = total_lines();
     int caret_line = line_number_of(cur);
     int caret_ls = line_start(cur);
@@ -473,7 +477,7 @@ static void draw(struct ui *ui)
     }
 
     /* status bar */
-    int sy = wh - STATUS_H - (want_close ? CLOSEBAR_H : 0);
+    int sy = wh - STATUS_H;
     gfx_fill(s, 0, sy, ww, STATUS_H, UI_PANEL);
     gfx_fill(s, 0, sy, ww, 1, UI_BORDER);
     int ty = sy + (STATUS_H - font_ui.line_h) / 2;
@@ -487,27 +491,29 @@ static void draw(struct ui *ui)
     uint32_t mc = status_err[0] ? UI_DANGER : UI_DIM;
     text_draw(s, ww - 10 - text_width(&font_ui, msg), ty, &font_ui, msg, mc);
 
-    /* unsaved-changes bar */
-    if (want_close) {
-        int cy = wh - CLOSEBAR_H;
-        gfx_fill(s, 0, cy, ww, CLOSEBAR_H, UI_PANEL);
-        gfx_fill(s, 0, cy, ww, 1, UI_BORDER);
-        char msg2[300];
-        snprintf(msg2, sizeof(msg2), "Save changes to %s?", basename_of(path));
-        text_draw(s, 10, cy + (CLOSEBAR_H - font_ui.line_h) / 2, &font_ui, msg2, UI_TEXT);
-        struct rect bs = { ww - 260, cy + 4, 76, 28 };
-        struct rect bd = { ww - 176, cy + 4, 96, 28 };
-        struct rect bc = { ww - 72, cy + 4, 62, 28 };
-        if (ui_button(ui, ID_BAR_SAVE, bs, "Save", true)) {
-            if (save_file(path) == 0)
+    /* modal sheet: "Save changes?" / save errors (docs/design/rail.md #8) */
+    if (want_close == 1 && !dlg.open) {
+        char body[320];
+        snprintf(body, sizeof(body), "Do you want to save the changes you made to \"%s\"?", basename_of(path));
+        dlg_mode = 0;
+        ui_dialog_show(ui, &dlg, "Save changes?", body, "Save", "Don't save", "Cancel");
+        want_close = 2;
+    }
+    int dr = ui_dialog_run(ui, &dlg);
+    if (dr && dlg_mode == 0) {
+        want_close = 0;
+        if (dr == 1) {
+            if (save_file(path) == 0) {
                 closing_done = 1;
-            else
-                snprintf(status_err, sizeof(status_err), "Error saving file");
-        }
-        if (ui_button(ui, ID_BAR_NOSAVE, bd, "Don't save", false))
+            } else {
+                dlg_mode = 1;
+                ui_dialog_show(ui, &dlg, "Couldn't save", "The file couldn't be saved. Check that the location exists and has room.", "OK", NULL, NULL);
+            }
+        } else if (dr == 2) {
             closing_done = 1;
-        if (ui_button(ui, ID_BAR_CANCEL, bc, "Cancel", false))
-            want_close = 0;
+        }
+    } else if (dr) {
+        dlg_mode = 0;
     }
 
     update_title(w);
@@ -528,6 +534,7 @@ int main(int argc, char **argv)
     snprintf(title, sizeof(title), "%s - Notes", basename_of(path));
     if (win_open(&w, title, 700, 480, ICON_EDITOR, WIN_RESIZABLE) < 0)
         return 1;
+    sys_win_ctl(w.id, WINCTL_SET_MIN, (unsigned long)((420 << 16) | 260));
     strncpy(last_title, title, sizeof(last_title) - 1);
 
     ui.win = &w;
@@ -537,7 +544,7 @@ int main(int argc, char **argv)
 
     for (;;) {
         struct win_event ev;
-        int r = win_wait(&w, &ev, 500);
+        int r = win_wait(&w, &ev, ui_timeout(&ui, 500));
         if (r < 0)
             break;
         if (r > 0 && ev.type == WEV_CLOSE) {
@@ -547,7 +554,7 @@ int main(int argc, char **argv)
         }
         if (r > 0)
             ui_feed(&ui, &ev);
-        else
+        else if (!ui.modal)
             blink = !blink;
         draw(&ui);
         ui_end(&ui);

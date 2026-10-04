@@ -7,6 +7,7 @@
 #include "arch.h"
 #include "lib.h"
 #include "sched.h"
+#include "unix.h"
 #include "fs.h"
 #include "mm.h"
 #include "futex.h"
@@ -574,6 +575,17 @@ void linux_syscall(struct regs *r)
         if (!f) { ret = -EBADF; break; }
         if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); break; }
         if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); break; }
+        if (unix_is(f) && (a2 == 0x541B || a2 == 0x5421)) {   /* FIONREAD / FIONBIO */
+            if (!lok(a3, 4, a2 == 0x541B)) { ret = -EFAULT; break; }
+            if (a2 == 0x541B)
+                *(int *)a3 = (int)unix_nread(f);
+            else if (*(int *)a3)
+                f->flags |= O_NONBLOCK;
+            else
+                f->flags &= ~O_NONBLOCK;
+            ret = 0;
+            break;
+        }
         if (a2 == LINUX_TIOCGWINSZ) {
             /* Both structs start with two little-endian u16 (ws_row, ws_col); the Monis
              * ioctl writes those straight into the caller's (user) buffer, which is at
@@ -626,7 +638,36 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_fadvise64:
+    case 187:   /* readahead */
         ret = 0;
+        break;
+    case 118:   /* getresuid(ruid, euid, suid) */
+    case 120:   /* getresgid */
+        if (!lok(a1, 4, true) || !lok(a2, 4, true) || !lok(a3, 4, true)) { ret = -EFAULT; break; }
+        *(uint32_t *)a1 = *(uint32_t *)a2 = *(uint32_t *)a3 = 0;
+        ret = 0;
+        break;
+    case 74:    /* fsync */
+    case 75:    /* fdatasync */
+    case 141:   /* setpriority */
+        ret = 0;
+        break;
+    case 140:   /* getpriority: nice 0 */
+        ret = 20;
+        break;
+    case 229:   /* clock_getres: 1 ms */
+        if (a2) {
+            if (!lok(a2, sizeof(struct linux_timespec), true)) { ret = -EFAULT; break; }
+            struct linux_timespec ts = { 0, 1000000 };
+            memcpy((void *)a2, &ts, sizeof ts);
+        }
+        ret = 0;
+        break;
+    case 146:   /* sched_get_priority_max */
+        ret = ((int)a1 == 1 || (int)a1 == 2) ? 99 : 0;
+        break;
+    case 147:   /* sched_get_priority_min */
+        ret = ((int)a1 == 1 || (int)a1 == 2) ? 1 : 0;
         break;
     case LINUX_SYS_prctl:
         /* PR_SET_NAME / PR_GET_NAME for real (16-byte comm buffer); PR_SET_VMA
@@ -724,17 +765,30 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_getrandom: {
         if (!lok(a1, a2, true)) { ret = -EFAULT; break; }
         uint8_t *buf = (uint8_t *)a1;
-        uint64_t seed = timer_ticks() * 2654435761u + (uint64_t)(uintptr_t)buf;
+        /* One persistent xorshift state stirred with the TSC: two callers with the same
+         * tick and buffer address must not get the same bytes (Firefox's mojo port
+         * names collided with the old per-call LCG). */
+        static uint64_t rs = 0x9E3779B97F4A7C15ULL;
         for (uint64_t i = 0; i < a2; i++) {
-            seed = seed * 6364136223846793005ULL + 1;
-            buf[i] = (uint8_t)(seed >> 33);
+            rs ^= rdtsc() + timer_ticks();
+            rs ^= rs << 13;
+            rs ^= rs >> 7;
+            rs ^= rs << 17;
+            buf[i] = (uint8_t)((rs * 0x2545F4914F6CDD1DULL) >> 56);
         }
         ret = (int64_t)a2;
         break;
     }
     case LINUX_SYS_prlimit64:
-        if (a4 && lok(a4, 16, true))
-            memset((void *)a4, 0xFF, 16);   /* RLIM_INFINITY, RLIM_INFINITY */
+        if (a4 && lok(a4, 16, true)) {
+            uint64_t *o = (uint64_t *)a4;
+            o[0] = o[1] = ~0ULL;                    /* RLIM_INFINITY */
+            if ((int)a2 == 7)                       /* RLIMIT_NOFILE: a child that closes fds up to the
+                                                     * limit must not spin for 2^63 iterations */
+                o[0] = o[1] = MAX_FDS;
+            else if ((int)a2 == 3)                  /* RLIMIT_STACK */
+                o[0] = 8ULL << 20;
+        }
         ret = 0;
         break;
     case LINUX_SYS_getcwd: {

@@ -8,6 +8,7 @@
 #include "multiboot2.h"
 
 static bool shift_l, shift_r, ctrl, alt, altgr, caps, num = true, e0;
+static bool super_down, super_used;     /* Windows key held / used in a combo */
 static int keymap = KEYMAP_US;
 
 static const char us_normal[128] = {
@@ -189,13 +190,25 @@ static void handle_scancode(uint8_t sc)
         case 0x2A: case 0x36: return;              /* fake shifts around grey keys */
         case 0x1D: ctrl = !release; return;        /* right Ctrl */
         case 0x38: altgr = !release; return;       /* right Alt = AltGr */
-        case 0x5B: case 0x5C:                      /* Windows keys open the start menu */
-            if (!release && gui_active())
-                gui_toggle_menu();
+        case 0x5B: case 0x5C:                      /* Windows keys: tap = command bar, held = shortcuts */
+            if (!release) {
+                if (!super_down)
+                    super_used = false;
+                super_down = true;
+            } else {
+                if (super_down && !super_used && gui_active())
+                    gui_toggle_menu();
+                super_down = false;
+            }
             return;
         }
         if (release)
             return;
+        if (super_down && gui_active() && (code == 0x4B || code == 0x4D || code == 0x48 || code == 0x50)) {
+            gui_snap(code == 0x4B ? 1 : code == 0x4D ? 2 : code == 0x48 ? 3 : 4);
+            super_used = true;
+            return;
+        }
         if (nav_key(code))
             return;
         if (code == 0x1C) {                        /* keypad Enter */
@@ -213,7 +226,11 @@ static void handle_scancode(uint8_t sc)
     case 0x2A: shift_l = !release; return;
     case 0x36: shift_r = !release; return;
     case 0x1D: ctrl = !release; return;
-    case 0x38: alt = !release; return;
+    case 0x38:
+        alt = !release;
+        if (release && gui_active())
+            gui_alt_released();
+        return;
     case 0x3A:
         if (!release) {
             caps = !caps;
@@ -232,7 +249,12 @@ static void handle_scancode(uint8_t sc)
         return;
 
     if (gui_active()) {
-        if (alt && code == 0x0F) { gui_cycle_focus(); return; }     /* Alt+Tab  */
+        if (super_down) {                                           /* Super+D / Super+E */
+            if (code == 0x20) { gui_show_desktop(); super_used = true; return; }
+            if (code == 0x12) { gui_launch(APP_FILES); super_used = true; return; }
+            super_used = true;
+        }
+        if (alt && code == 0x0F) { gui_alttab((shift_l || shift_r) ? -1 : 1); return; }   /* Alt+Tab */
         if (alt && code == 0x3E) { gui_close_focused(); return; }   /* Alt+F4   */
         if (ctrl && code == 0x01) { gui_toggle_menu(); return; }    /* Ctrl+Esc */
         if (ctrl && code == 0x39) { gui_toggle_menu(); return; }    /* Ctrl+Space */

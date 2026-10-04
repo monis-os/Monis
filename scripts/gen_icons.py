@@ -22,13 +22,17 @@ ICONS = [
     "files", "settings", "browser", "folder", "file", "file_text", "app", "user", "network",
     "search", "close", "minimise", "maximise", "wifi0", "wifi1", "wifi2", "wifi3",
     "battery", "volume", "moon", "back", "forward", "reload", "home", "plus",
+    "download", "image", "music", "trash", "palette", "apps", "clock", "access", "display",
+    "list", "tiles", "up", "chip", "check", "sort",
 ]
 # Actual rendered pixel sizes for slots ICON_48/ICON_40/ICON_32/ICON_16 (the
 # enum slot names are historical; the Rail spec renders icons at 28/24/20 for
 # the rail & command bar, 16 stays for tight legacy app layouts).
 SIZES = [28, 24, 20, 16]
-CURSORS = [("arrow", 1, 1), ("resize_h", 12, 12), ("resize_v", 12, 12),
-           ("resize_nwse", 12, 12), ("resize_nesw", 12, 12), ("text", 12, 12)]
+CURSOR_SIZE = 32
+CURSORS = [("arrow", 4, 3), ("resize_h", 16, 16), ("resize_v", 16, 16),
+           ("resize_nwse", 16, 16), ("resize_nesw", 16, 16), ("text", 16, 16),
+           ("hand", 13, 3), ("move", 16, 16), ("wait", 16, 16)]
 
 WHITE = (255, 255, 255, 255)
 STROKE = 2.0   # design-space stroke width at the 24px grid
@@ -204,6 +208,69 @@ def draw_icon(name, size):
             p.arc(12, 19, r, 225, 315, width=width)
         p.circle(12, 19, 1.4, fill=WHITE if level > 0 else None, outline=None if level > 0 else WHITE,
                  width=1.4)
+    elif name == "download":
+        p.line([(12, 4), (12, 15)])
+        p.line([(7, 10.5), (12, 15.5), (17, 10.5)])
+        p.line([(5, 19.5), (19, 19.5)])
+    elif name == "image":
+        p.rrect(3.5, 5, 20.5, 19, 2.5, width=2.0)
+        p.circle(9, 10, 1.6)
+        p.line([(4.5, 17), (10, 12.5), (13.5, 15.5), (16.5, 13), (19.5, 16)], 1.8)
+    elif name == "music":
+        p.line([(9.5, 17), (9.5, 5.5), (18.5, 4)])
+        p.line([(18.5, 4), (18.5, 15.5)])
+        p.circle(7.2, 17.4, 2.5, fill=None, outline=WHITE, width=2.0)
+        p.circle(16.2, 15.8, 2.5, fill=None, outline=WHITE, width=2.0)
+    elif name == "trash":
+        p.line([(4.5, 7), (19.5, 7)])
+        p.line([(9.5, 7), (9.5, 4.5), (14.5, 4.5), (14.5, 7)])
+        p.poly_outline([(6.5, 7), (7.5, 20), (16.5, 20), (17.5, 7)], close=False)
+        p.line([(10.3, 10.5), (10.6, 16.5)], 1.6)
+        p.line([(13.7, 10.5), (13.4, 16.5)], 1.6)
+    elif name == "palette":
+        p.circle(12, 12, 9, fill=None, outline=WHITE, width=2.0)
+        for cx, cy in ((8, 9.5), (12, 7.2), (16, 9.5)):
+            p.circle(cx, cy, 1.25)
+        p.circle(15, 15.5, 2.2, fill=None, outline=WHITE, width=1.8)
+    elif name == "apps":
+        for cx in (4.5, 13.5):
+            for cy in (4.5, 13.5):
+                p.rrect(cx, cy, cx + 6, cy + 6, 1.6, width=2.0)
+    elif name == "clock":
+        p.circle(12, 12, 9, fill=None, outline=WHITE, width=2.0)
+        p.line([(12, 6.5), (12, 12), (16, 14.5)])
+    elif name == "access":
+        p.circle(12, 12, 9, fill=None, outline=WHITE, width=2.0)
+        p.circle(12, 7.6, 1.3)
+        p.line([(7, 10.4), (12, 11.4), (17, 10.4)], 1.8)
+        p.line([(12, 11.4), (12, 15)], 1.8)
+        p.line([(12, 15), (9.6, 19)], 1.8)
+        p.line([(12, 15), (14.4, 19)], 1.8)
+    elif name == "display":
+        p.rrect(2.5, 4, 21.5, 16.5, 2.5, width=2.0)
+        p.line([(8.5, 20), (15.5, 20)])
+        p.line([(12, 16.5), (12, 20)])
+    elif name == "list":
+        for y in (7, 12, 17):
+            p.line([(4, y), (6, y)], 2.4)
+            p.line([(9, y), (20, y)])
+    elif name == "tiles":
+        for cx in (4, 13.5):
+            for cy in (4, 13.5):
+                p.rrect(cx, cy, cx + 6.5, cy + 6.5, 1.4, width=2.0)
+    elif name == "up":
+        p.line([(5, 15), (12, 8), (19, 15)])
+    elif name == "chip":
+        p.rrect(6, 6, 18, 18, 2, width=2.0)
+        for v in (9.5, 14.5):
+            p.line([(v, 2.5), (v, 6)], 1.6)
+            p.line([(v, 18), (v, 21.5)], 1.6)
+            p.line([(2.5, v), (6, v)], 1.6)
+            p.line([(18, v), (21.5, v)], 1.6)
+    elif name == "check":
+        p.line([(5, 12.5), (10, 17.5), (19, 7)], 2.4)
+    elif name == "sort":
+        p.fill_poly([(12, 6), (16.5, 11.5), (7.5, 11.5)])
     elif name == "battery":
         p.rrect(3, 7, 19, 17, 2.5, width=2.0)
         p.d.rectangle(p.box(19.5, 10.5, 21.5, 13.5), fill=WHITE)
@@ -211,45 +278,72 @@ def draw_icon(name, size):
     return p.done()
 
 
-def double_arrow(p):
-    p.line([(5, 12), (19, 12)], 2.2)
-    p.fill_poly([(2, 12), (7, 7), (7, 17)])
-    p.fill_poly([(22, 12), (17, 7), (17, 17)])
+def rr_mask(d, k, x0, y0, x1, y1, r):
+    d.rounded_rectangle([x0 * k, y0 * k, x1 * k, y1 * k], r * k, fill=255)
 
 
-def draw_cursor(name):
-    size = 24
-    img = Image.new("RGBA", (size * SS, size * SS), (0, 0, 0, 0))
-    p = Pen(size)
-    p.k = size * SS / 24.0
-    p.img, p.d = img, ImageDraw.Draw(img)
-    black = (0, 0, 0, 255)
+def cursor_mask(name, k, frame=0):
+    """White silhouette of a cursor on a 32-unit design grid (k px per unit)."""
+    S = CURSOR_SIZE
+    m = Image.new("L", (S * k, S * k), 0)
+    d = ImageDraw.Draw(m)
+    P = lambda pts: [(x * k, y * k) for x, y in pts]
     if name == "arrow":
-        shape = [(1, 1), (1, 18), (5.5, 14), (8.6, 21), (11.2, 19.9), (8.2, 13.2), (14, 13.2)]
-        p.d.polygon(p.pts(shape), fill=black, outline=WHITE, width=int(p.s(1.4)))
+        d.polygon(P([(4, 3), (4, 24.5), (9.4, 19.4), (13.2, 28), (17.2, 26.2), (13.4, 17.8), (20.8, 17.8)]), fill=255)
     elif name == "text":
-        for pts in ([(12, 3), (12, 21)], [(8.5, 3), (15.5, 3)], [(8.5, 21), (15.5, 21)]):
-            p.d.line(p.pts(pts), fill=WHITE, width=int(p.s(3.6)))
-        for pts in ([(12, 3), (12, 21)], [(8.5, 3), (15.5, 3)], [(8.5, 21), (15.5, 21)]):
-            p.d.line(p.pts(pts), fill=black, width=int(p.s(1.6)))
-    else:
-        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        q = Pen(size)
-        q.k, q.img, q.d = p.k, layer, ImageDraw.Draw(layer)
-        double_arrow(q)
-        outline = layer.getchannel("A").filter(ImageFilter.MaxFilter(int(p.s(1.4)) * 2 + 1))
-        white = Image.new("RGBA", img.size, WHITE)
-        white.putalpha(outline)
-        white.alpha_composite(layer)
+        d.rectangle([14.8 * k, 5 * k, 17.2 * k, 27 * k], fill=255)
+        d.rectangle([11 * k, 4 * k, 21 * k, 6.4 * k], fill=255)
+        d.rectangle([11 * k, 25.6 * k, 21 * k, 28 * k], fill=255)
+    elif name == "hand":
+        rr_mask(d, k, 11.2, 3, 15.8, 17, 2.3)       # index finger
+        rr_mask(d, k, 15.8, 11, 19.6, 19, 1.9)      # middle
+        rr_mask(d, k, 19.6, 12.2, 23.4, 20, 1.9)    # ring
+        rr_mask(d, k, 23.4, 13.8, 27.2, 21, 1.9)    # little
+        rr_mask(d, k, 10.6, 14.5, 27.2, 27.5, 5)    # palm
+        d.polygon(P([(11.5, 17), (7.8, 13.2), (5.8, 15), (9.6, 23.5)]), fill=255)   # thumb
+    elif name == "move":
+        d.rectangle([14.6 * k, 6 * k, 17.4 * k, 26 * k], fill=255)
+        d.rectangle([6 * k, 14.6 * k, 26 * k, 17.4 * k], fill=255)
+        for pts in ([(16, 1.5), (11, 8), (21, 8)], [(16, 30.5), (11, 24), (21, 24)],
+                    [(1.5, 16), (8, 11), (8, 21)], [(30.5, 16), (24, 11), (24, 21)]):
+            d.polygon(P(pts), fill=255)
+    elif name == "wait":
+        r = 8.6
+        box = [(16 - r) * k, (16 - r) * k, (16 + r) * k, (16 + r) * k]
+        d.arc(box, frame * 45, frame * 45 + 270, fill=255, width=int(3.2 * k))
+        for a in (frame * 45, frame * 45 + 270):
+            cx, cy = 16 + r * math.cos(math.radians(a)), 16 + r * math.sin(math.radians(a))
+            d.ellipse([(cx - 1.6) * k, (cy - 1.6) * k, (cx + 1.6) * k, (cy + 1.6) * k], fill=255)
+    else:                                              # resize arrows (double-headed)
+        d.rectangle([6 * k, 14.7 * k, 26 * k, 17.3 * k], fill=255)
+        d.polygon(P([(1.5, 16), (9, 9.2), (9, 22.8)]), fill=255)
+        d.polygon(P([(30.5, 16), (23, 9.2), (23, 22.8)]), fill=255)
         angle = {"resize_h": 0, "resize_v": 90, "resize_nwse": -45, "resize_nesw": 45}[name]
-        img = white.rotate(angle, resample=Image.BICUBIC)
-    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    sa = img.getchannel("A").point(lambda v: v * 70 // 255).filter(ImageFilter.GaussianBlur(p.s(1.2)))
-    shadow.putalpha(sa)
-    out = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    out.alpha_composite(shadow, (int(p.s(1)), int(p.s(1.5))))
-    out.alpha_composite(img)
-    return out.resize((size, size), Image.LANCZOS)
+        m = m.rotate(angle, resample=Image.BICUBIC)
+    return m
+
+
+def draw_cursor(name, frame=0):
+    k = SS
+    S = CURSOR_SIZE
+    mask = cursor_mask(name, k, frame)
+    ol = mask.filter(ImageFilter.MaxFilter(2 * int(1.25 * k) + 1))      # soft dark outline (~1.25 units)
+    shadow = ol.point(lambda v: v * 95 // 255).filter(ImageFilter.GaussianBlur(1.6 * k))
+    out = Image.new("RGBA", mask.size, (0, 0, 0, 0))
+    sh = Image.new("RGBA", mask.size, (0, 0, 0, 255))
+    sh.putalpha(shadow)
+    out.alpha_composite(sh, (int(0.8 * k), int(1.4 * k)))
+    dark = Image.new("RGBA", mask.size, (0x12, 0x13, 0x16, 255))
+    dark.putalpha(ol)
+    out.alpha_composite(dark)
+    white = Image.new("RGBA", mask.size, (255, 255, 255, 255))
+    white.putalpha(mask)
+    out.alpha_composite(white)
+    if name == "hand":                                      # finger separators
+        dl = ImageDraw.Draw(out)
+        for x, y0, y1 in ((15.8, 12.5, 18), (19.6, 14, 19), (23.4, 15.5, 20)):
+            dl.line([(x * k, y0 * k), (x * k, y1 * k)], fill=(0x30, 0x32, 0x38, 255), width=max(1, int(0.7 * k)))
+    return out.resize((S, S), Image.LANCZOS)
 
 
 def argb(img):
@@ -268,7 +362,7 @@ def write_array(f, name, vals):
 
 def main():
     out_path, preview_path = sys.argv[1], sys.argv[2]
-    preview = Image.new("RGBA", (len(ICONS) * 52 + 8, 52 * len(SIZES) + 8), (24, 26, 32, 255))
+    preview = Image.new("RGBA", (len(ICONS) * 52 + 8, 52 * len(SIZES) + 220), (24, 26, 32, 255))
     preview_y = {28: 8, 24: 64, 20: 116, 16: 152}
     with open(out_path, "w", encoding="ascii", newline="\n") as f:
         f.write("/* Generated by scripts/gen_icons.py. Do not edit. */\n#include <monis/gfx.h>\n\n")
@@ -282,12 +376,23 @@ def main():
             f.write("    { " + ", ".join(f"{{ {s}, {s}, 0, 0, icon_{name}_{s} }}" for s in SIZES) + " },\n")
         f.write("};\n\n")
         for j, (name, hx, hy) in enumerate(CURSORS):
+            if name == "wait":
+                for fr in range(8):
+                    img = draw_cursor(name, fr)
+                    write_array(f, f"cursor_wait_{fr}", argb(img))
+                    preview.alpha_composite(img, (8 + fr * 34, 330))
+                continue
             img = draw_cursor(name)
             write_array(f, f"cursor_{name}", argb(img))
-            preview.alpha_composite(img, (8 + j * 32, 124 + 0))
+            preview.alpha_composite(img, (8 + j * 34, 290))
         f.write("const struct image cursors[CURSOR_COUNT] = {\n")
         for name, hx, hy in CURSORS:
-            f.write(f"    {{ 24, 24, {hx}, {hy}, cursor_{name} }},\n")
+            ref = "cursor_wait_0" if name == "wait" else f"cursor_{name}"
+            f.write(f"    {{ {CURSOR_SIZE}, {CURSOR_SIZE}, {hx}, {hy}, {ref} }},\n")
+        f.write("};\n")
+        f.write("const struct image cursor_wait_frames[8] = {\n")
+        for fr in range(8):
+            f.write(f"    {{ {CURSOR_SIZE}, {CURSOR_SIZE}, 16, 16, cursor_wait_{fr} }},\n")
         f.write("};\n")
     preview.save(preview_path)
     print(f"{out_path}: {len(ICONS)} icons x {len(SIZES)} sizes, {len(CURSORS)} cursors")

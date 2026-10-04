@@ -384,6 +384,7 @@ struct win_event {
 #define WEV_RESIZE     6
 #define WEV_CLOSE      7
 #define WEV_FOCUS      8
+#define WEV_CONTEXT    9   /* right button pressed: x, y in the client area */
 
 #define WK_UP        0x101
 #define WK_DOWN      0x102
@@ -395,6 +396,8 @@ struct win_event {
 #define WK_PGDN      0x108
 #define WK_DELETE    0x109
 #define WK_INSERT    0x10A
+#define WK_F2        0x10B
+#define WK_F5        0x10C
 
 #define MOD_SHIFT     0x1
 #define MOD_CTRL      0x2
@@ -405,6 +408,9 @@ struct win_event {
 #define WINCTL_SCREEN    3   /* -> (width << 16) | height               */
 #define WINCTL_WALLPAPER 4   /* id 0, arg = preset 0..5                 */
 #define WINCTL_SHOW_ICONS 5  /* id 0, arg = 0/1: show desktop icons     */
+#define WINCTL_CURSOR    7   /* arg = CURSOR_* shape while the pointer is over this window */
+#define WINCTL_SHOW_CLOCK 8  /* id 0, arg = 0/1: desktop clock widget  */
+#define WINCTL_SET_MIN   9   /* arg = (min_w << 16) | min_h (client size) */
 #define WINCTL_NOTIFY    6   /* arg = const struct win_notify *: a toast
                                * (docs/design/rail.md #5), tinted with the
                                * calling app's own accent.                */
