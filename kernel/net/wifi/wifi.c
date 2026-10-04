@@ -1111,6 +1111,29 @@ void wifi_init(void)
     }
     pci_enable_dma(p);
     kprintf("wifi: PCI command after enable: %#x\n", pci_read16(p, 0x04));
+    /* pci_enable_device: make sure the function is in D0 (PM capability). */
+    if (pci_read16(p, 0x06) & 0x10) {
+        uint8_t cap = pci_read8(p, 0x34) & 0xfc;
+        for (int n = 0; cap && n < 48; n++) {
+            if (pci_read8(p, cap) == 0x01) {
+                uint16_t pmcsr = pci_read16(p, cap + 4);
+                kprintf("wifi: PCI power state D%u\n", pmcsr & 3);
+                if (pmcsr & 3) {
+                    pci_write16(p, cap + 4, pmcsr & ~3);
+                    mdelay(10);
+                }
+                break;
+            }
+            cap = pci_read8(p, cap + 1) & 0xfc;
+        }
+    }
+    /* ath_pci_probe: clear the RETRY_TIMEOUT byte (config 0x41) so PCI
+     * retries do not interfere with C3 CPU state. */
+    {
+        uint32_t v = pci_read32(p, 0x40);
+        if (v & 0x0000ff00)
+            pci_write32(p, 0x40, v & 0xffff00ff);
+    }
     volatile uint8_t *regs = mmio_map(bar, 0x10000);
     kprintf("wifi: mmio_map(%#lx, 64K) -> %p\n", (unsigned long)bar, (void *)regs);
     if (!regs) {

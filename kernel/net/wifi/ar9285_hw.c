@@ -488,22 +488,15 @@ static inline uint32_t eepd(struct ar9285 *ah, unsigned off)
  * non-power-off, AR9280_20_OR_LATER branch which AR9285 takes).
  * ------------------------------------------------------------------- */
 
-/* ath9k_hw_setpower(ATH9K_PM_AWAKE) wake path, hw.c:2222 */
-static int force_wake(struct ar9285 *ah)
-{
-    ww32(ah, AR_RTC_FORCE_WAKE, AR_RTC_FORCE_WAKE_EN | AR_RTC_FORCE_WAKE_ON_INT);
-    if (!reg_wait(ah, AR_RTC_STATUS, AR_RTC_STATUS_M, AR_RTC_STATUS_ON,
-                  AH_WAIT_TIMEOUT_US)) {
-        seterr(ah, "RTC did not wake up");
-        return -1;
-    }
-    return 0;
-}
+static void init_pll(struct ar9285 *ah);
 
 /* ath9k_hw_set_reset_power_on, hw.c:1444-1480 (AR9285: not
- * AR_SREV_9300_20_OR_LATER, so the AR_RC_AHB pulse path is taken) */
+ * AR_SREV_9300_20_OR_LATER, so the AR_RC_AHB pulse path is taken). Must run
+ * before any wake attempt: a chip fresh out of BIOS sits in RTC SHUTDOWN and
+ * only a power-on reset brings it back (real K52JC: wake-first never woke). */
 static int reset_power_on(struct ar9285 *ah)
 {
+    ww32(ah, AR_RTC_FORCE_WAKE, AR_RTC_FORCE_WAKE_EN | AR_RTC_FORCE_WAKE_ON_INT);
     ww32(ah, AR_RC, AR_RC_AHB);
     ww32(ah, AR_RTC_RESET, 0);
     udelay(2);
@@ -515,6 +508,34 @@ static int reset_power_on(struct ar9285 *ah)
         return -1;
     }
     return 0;
+}
+
+#define AR_RTC_STATUS_SHUTDOWN   0x00000001
+#define AR_STA_ID1_PWR_SAV       0x00040000
+#define POWER_UP_TIME_US         10000
+
+/* ath9k_hw_set_power_awake, hw.c:2140-2185: a chip in RTC SHUTDOWN gets a
+ * power-on reset and PLL first, then FORCE_WAKE is re-asserted every 50 us
+ * until AR_RTC_STATUS reads ON. */
+static int force_wake(struct ar9285 *ah)
+{
+    uint32_t st = rr32(ah, AR_RTC_STATUS) & AR_RTC_STATUS_M;
+    if (st == AR_RTC_STATUS_SHUTDOWN) {
+        if (reset_power_on(ah) < 0)
+            return -1;
+        init_pll(ah);
+    }
+    set_bit32(ah, AR_RTC_FORCE_WAKE, AR_RTC_FORCE_WAKE_EN);
+    for (int i = POWER_UP_TIME_US / 50; i > 0; i--) {
+        if ((rr32(ah, AR_RTC_STATUS) & AR_RTC_STATUS_M) == AR_RTC_STATUS_ON) {
+            clr_bit32(ah, AR_STA_ID1, AR_STA_ID1_PWR_SAV);
+            return 0;
+        }
+        udelay(50);
+        set_bit32(ah, AR_RTC_FORCE_WAKE, AR_RTC_FORCE_WAKE_EN);
+    }
+    seterr(ah, "RTC did not wake up");
+    return -1;
 }
 
 /* ath9k_hw_set_reset, hw.c:1351-1442, AR9285 path (not 9100/9300/9330/
@@ -597,7 +618,9 @@ static int eeprom_load(struct ar9285 *ah)
     uint16_t el;
     int ver, rev;
 
-    if (eeprom_read_word(ah, AR5416_EEP4K_START_LOC, &magic) < 0) {
+    /* ath9k_hw_nvram_swap_data reads the magic at AR5416_EEPROM_MAGIC_OFFSET
+     * (word 0); word 64 is the 4K struct's length field (real K52JC: 0x0178). */
+    if (eeprom_read_word(ah, 0, &magic) < 0) {
         seterr(ah, "EEPROM magic read timed out");
         return -1;
     }
@@ -609,7 +632,9 @@ static int eeprom_load(struct ar9285 *ah)
         return -1;
     }
 
-    for (i = 0; i < 512; i++) {
+    /* A 4 Kbit EEPROM holds 256 words; the 4K struct (SIZE_EEPROM_4K, 376
+     * bytes) is words 64..251. Never read past the part. */
+    for (i = 0; i < 256 - AR5416_EEP4K_START_LOC; i++) {
         uint16_t w;
         if (eeprom_read_word(ah, AR5416_EEP4K_START_LOC + i, &w) < 0) {
             seterr(ah, "EEPROM read timed out");
@@ -621,7 +646,7 @@ static int eeprom_load(struct ar9285 *ah)
     el = eepw(ah, EEP_OFF_LENGTH);
     if (need_swap)
         el = swab16(el);
-    el = (uint16_t)MIN(el / 2, 512);
+    el = (uint16_t)MIN(el / 2, 256 - AR5416_EEP4K_START_LOC);
 
     sum = 0;
     for (i = 0; i < el; i++)
@@ -672,18 +697,30 @@ int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio)
             return -1;
         }
     }
-    kprintf("ar9285: attach: stage 1, waking chip\n");
-    if (force_wake(ah) < 0)
-        return -1;
-
-    kprintf("ar9285: attach: power-on reset\n");
+    /* __ath9k_hw_init order: set_reset_reg(POWER_ON) (power-on pulse, then a
+     * warm MAC reset), and only then setpower(AWAKE). */
+    kprintf("ar9285: attach: stage 1, power-on reset (AR_RTC_STATUS=0x%08x)\n",
+            rr32(ah, AR_RTC_STATUS));
     if (reset_power_on(ah) < 0)
         return -1;
     if (set_reset(ah, 0) < 0)
         return -1;
 
+    kprintf("ar9285: attach: waking chip\n");
+    if (force_wake(ah) < 0)
+        return -1;
+
+    /* ath9k_hw_read_revisions: an ID byte of 0xFF means the extended layout
+     * (macVersion = (val & 0xFFFC0000) >> 12, macRev = bits 11:8). Every
+     * AR9285 uses it: the real K52JC reads 0x000c12ff = AR9285 rev 2. */
     srev = rr32(ah, AR_SREV);
-    macver = (srev & AR_SREV_VERSION) >> AR_SREV_VERSION_S;
+    if ((srev & 0xff) == 0xff) {
+        macver = (srev & 0xfffc0000u) >> 12;
+        kprintf("ar9285: attach: AR_SREV 0x%x, macVersion 0x%x rev %u\n", srev, macver,
+                (srev >> 8) & 0xf);
+    } else {
+        macver = (srev & AR_SREV_VERSION) >> AR_SREV_VERSION_S;
+    }
     if (macver != AR_SREV_VERSION_9285) {
         kprintf("ar9285: attach: unexpected AR_SREV 0x%x (macVersion 0x%x)\n",
                 srev, macver);
