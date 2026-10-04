@@ -2219,3 +2219,11 @@ int ar9285_tx_busy(struct ar9285 *ah)
     return (rr32(ah, AR_Q_TXE) & (1u << 0)) != 0;
 }
 
+
+/* Receive error summary for the statistics: bit 0 = CRC or decrypt CRC error,
+ * bit 1 = PHY error (rx status word 8, mac.h AR_CRCErr / AR_PHYErr). */
+unsigned ar9285_rx_desc_errors(const struct ar_desc *d)
+{
+    uint32_t status8 = d->w[8];
+    return ((status8 & (AR_CRCErr | AR_DecryptCRCErr)) ? 1u : 0u) | ((status8 & AR_PHYErr) ? 2u : 0u);
+}

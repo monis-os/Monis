@@ -17,7 +17,7 @@
 #define NTX     40
 #define BUFSZ   2048
 #define MAX_BSS 32
-#define SCAN_DWELL 120              /* ms per channel */
+#define SCAN_DWELL 150              /* ms per channel, counted after the retune: > 1 beacon interval (102.4 ms) */
 
 #define FC_MGMT       0x0000
 #define FC_DATA       0x0008
@@ -228,6 +228,8 @@ static void tx_reap(void)
         int acked;
         if (!ar9285_tx_desc_done(&txd[tx_head], &acked))
             break;
+        if (acked)
+            hw.tx_ok++;
         if (state == S_UP)
             rate_feedback(acked);
         tx_head = (tx_head + 1) % NTX;
@@ -244,6 +246,7 @@ static int tx_frame(const void *frame, size_t len, int rate, bool noack)
     if (next == tx_head)
         return -EAGAIN;
     memcpy(txbuf[tx_tail], frame, len);
+    hw.tx_tries++;
     ar9285_tx_desc_fill(&txd[tx_tail], (uint32_t)txbuf_phys[tx_tail], (uint32_t)len, rate, noack);
     tx_tail = next;
     tx_kick();
@@ -423,22 +426,53 @@ static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t l
         last_beacon = b.seen;
 }
 
+/* One line of receive/transmit statistics, shown by `wifi status` (in the
+ * message line) and written to the kernel log around every scan, so one
+ * photographed screen tells whether the radio hears anything at all. */
+static void debug_line(char *buf, size_t n)
+{
+    int nf = ar9285_read_nf(&hw);
+    const char *cal = hw.last_cal == 0 ? "ok" : hw.last_cal == -1 ? "offset-cal-timeout" : "nf-load-timeout";
+    ksnprintf(buf, n, "rx %u crc %u phy %u tx %u/%u cal %s nf %d", hw.rx_frames, hw.rx_crc, hw.rx_phy,
+              hw.tx_ok, hw.tx_tries, cal, nf);
+}
+
+static uint32_t scan_rx0, scan_crc0, scan_phy0;   /* statistics at the start of the current channel */
+
+/* what the radio heard on the channel just finished */
+static void scan_log_channel(int ch)
+{
+    kprintf("wifi: scan ch %d: %u frames received, %u CRC errors, %u PHY errors, %d networks known\n", ch,
+            hw.rx_frames - scan_rx0, hw.rx_crc - scan_crc0, hw.rx_phy - scan_phy0, nbss);
+}
+
 static void scan_next(uint64_t now)
 {
+    if (scan_ch > 0)
+        scan_log_channel(scan_ch);
     if (++scan_ch > 13) {
         scan_ch = 0;
         char msg[48];
+        char dbg[96];
         ksnprintf(msg, sizeof msg, "scan finished, %d networks", nbss);
         set_state(S_IDLE, msg);
+        debug_line(dbg, sizeof dbg);
+        kprintf("wifi: scan totals: %s\n", dbg);
         if (scan_return)
             deadline = now;                    /* connect() picks it up below */
         return;
     }
+    scan_rx0 = hw.rx_frames;
+    scan_crc0 = hw.rx_crc;
+    scan_phy0 = hw.rx_phy;
     if (tune(scan_ch)) {
         ar9285_set_rx_filter(&hw, AR_FILTER_UCAST | AR_FILTER_BCAST | AR_FILTER_BEACON);
         send_probe();
     }
-    deadline = now + SCAN_DWELL;
+    /* the retune (reset and calibration) takes a good while: the dwell is
+     * counted from after it, so beacons are caught passively even if the
+     * probe request never gets out */
+    deadline = timer_ticks() + SCAN_DWELL;
 }
 
 static void start_scan(void)
@@ -863,6 +897,14 @@ static void rx_poll(uint64_t now)
         int len, rssi, rate, ok;
         if (!ar9285_rx_desc_done(d, &len, &rssi, &rate, &ok))
             break;
+        hw.rx_frames++;
+        {
+            unsigned errs = ar9285_rx_desc_errors(d);
+            if (errs & 1)
+                hw.rx_crc++;
+            if (errs & 2)
+                hw.rx_phy++;
+        }
         last_rx_tick = now;
         (void)rate;
         if (ok && len >= 24 + 4 && len <= BUFSZ) {
@@ -982,7 +1024,13 @@ int wifi_ctl(int op, void *arg, size_t count)
             if (state >= S_AUTH && !memcmp(bsses[i].bssid, cur.bssid, 6))
                 s->rssi = bsses[i].rssi;
         s->rate_kbps = state == S_UP ? rates[rate_idx].kbps : 0;
-        strlcpy(s->message, message, sizeof s->message);
+        if (state == S_UP) {
+            strlcpy(s->message, message, sizeof s->message);
+        } else {                               /* `wifi status` doubles as `wifi debug`: add the counters */
+            char dbg[96];
+            debug_line(dbg, sizeof dbg);
+            ksnprintf(s->message, sizeof s->message, "%s | %s", message, dbg);
+        }
         strlcpy(s->chip, "Atheros AR9285", sizeof s->chip);
         return 0;
     }

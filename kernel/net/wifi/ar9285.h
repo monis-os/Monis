@@ -25,6 +25,8 @@ struct ar9285 {
     char err[64];                          /* why the last call failed */
     int last_cal;                          /* last calibration result: 0 ok, -1 offset cal timed out, -2 NF load timed out */
     int aspm;                              /* PCIe ASPM (L0s/L1) enabled on the link at attach time */
+    uint32_t rx_frames, rx_crc, rx_phy;    /* statistics: descriptors completed, with CRC errors, with PHY errors */
+    uint32_t tx_tries, tx_ok;              /* statistics: frames queued, frames the chip reported sent/acked */
 };
 
 /* hardware noise floor in dBm (AR_PHY_CCA[28:20]); the last known value while a calibration is running */
@@ -50,6 +52,7 @@ void ar9285_rx_start(struct ar9285 *ah, uint32_t first_desc_phys);    /* RXDP, R
 /* 1 when the hardware finished this descriptor; *len, *rssi (dB above noise), *rate (hw code), *ok
  * (no CRC/PHY error) are filled in. The caller re-arms it with ar9285_rx_desc_init. */
 int ar9285_rx_desc_done(const struct ar_desc *d, int *len, int *rssi, int *rate, int *ok);
+unsigned ar9285_rx_desc_errors(const struct ar_desc *d);          /* bit 0 CRC error, bit 1 PHY error */
 
 /* transmit on the single data queue (queue 0) */
 void ar9285_tx_desc_fill(struct ar_desc *d, uint32_t buf_phys, uint32_t len, int rate_code, int no_ack);
