@@ -310,6 +310,15 @@ int udp_send(uint16_t sport, uint32_t dst, uint16_t dport, const void *data, siz
     return r < 0 ? r : (int)len;
 }
 
+static unsigned dhcp_n_discover, dhcp_n_offer, dhcp_n_ack;   /* for `wifi status` */
+
+void net_dhcp_counts(unsigned *discover, unsigned *offer, unsigned *ack)
+{
+    *discover = dhcp_n_discover;
+    *offer = dhcp_n_offer;
+    *ack = dhcp_n_ack;
+}
+
 static void dhcp_send(int type)
 {
     struct dhcp_msg m;
@@ -318,7 +327,14 @@ static void dhcp_send(int type)
     m.htype = 1;
     m.hlen = 6;
     m.xid = dhcp_xid;
-    m.flags = htons(0x8000);                   /* answer by broadcast: we have no address yet */
+    /* Ask for a broadcast answer, we have no address yet -- except on Wi-Fi: a
+     * group-addressed frame from the access point is encrypted with the GTK
+     * (and unusable if that is TKIP); the unicast reply, protected with the
+     * pairwise key, reaches us anyway because ip_input() accepts any UDP
+     * packet while we have no address, and dhcp_input() matches xid + chaddr. */
+    m.flags = htons(!strncmp(nd->name, "Wi-Fi", 5) ? 0 : 0x8000);
+    if (type == 1)
+        dhcp_n_discover++;
     memcpy(m.chaddr, nd->mac, 6);
     m.magic = htonl(0x63825363);
     uint8_t *o = m.opt;
@@ -391,6 +407,10 @@ static void dhcp_input(const uint8_t *p, size_t len)
             lease = (uint32_t)v[0] << 24 | (uint32_t)v[1] << 16 | (uint32_t)v[2] << 8 | v[3];
         i += 2u + l;
     }
+    if (type == 2)
+        dhcp_n_offer++;
+    else if (type == 5)
+        dhcp_n_ack++;
     if (type == 2 && dhcp_state == DHCP_SELECTING) {           /* offer */
         dhcp_offer = m.yiaddr;
         dhcp_server = server;
