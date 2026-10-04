@@ -20,6 +20,7 @@ static bool running;
 static uint64_t wr, hw, data_end;
 static uint64_t last_data_tick, last_hw_tick;
 static int volume = 80;
+static uint64_t stat_under, stat_start_tick;
 
 void audio_register(const struct audio_ops *o)
 {
@@ -54,8 +55,9 @@ void audio_poll(void)
         last_hw_tick = now;
     }
     if (wr < hw)
-        wr = hw + LEAD;                                 /* underrun: resume ahead of the DMA */
+        wr = hw + LEAD, stat_under++;                   /* underrun: resume ahead of the DMA */
     if (wr - hw <= LEAD && now - last_data_tick > IDLE_MS) {
+        kprintf("audio: stream idle-stop after %lu ms: queued %lu bytes, played %lu, %lu underruns\n", (unsigned long)(now - stat_start_tick), (unsigned long)data_end, (unsigned long)hw, (unsigned long)stat_under);
         ops->stop();
         running = false;
     }
@@ -99,6 +101,8 @@ int64_t audio_write(const void *buf, size_t n)
         if (!running) {
             last_hw_tick = last_data_tick;
             ops->start();
+            stat_under = 0;
+            stat_start_tick = last_data_tick;
             running = true;
             hw = 0;
         }
@@ -122,6 +126,10 @@ void audio_drain(void)
         return;
     while (running && hw < data_end + FLUSH_PAD && !current->killed)
         sleep_ms(2);
+    if (running && hw >= data_end + FLUSH_PAD) {        /* played out: never let the DMA loop stale audio */
+        ops->stop();
+        running = false;
+    }
 }
 
 void audio_stop(void)

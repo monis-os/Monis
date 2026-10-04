@@ -53,7 +53,7 @@
 
 #define STREAM_TAG 1
 #define STREAM_FMT 0x0011       /* 48 kHz base, x1 /1, 16 bit, 2 channels */
-#define NBUF       4
+#define NBUF       8
 #define BUFSZ      4096
 
 /* ---- codec verbs ---- */

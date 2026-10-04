@@ -81,17 +81,22 @@ int main(int argc, char **argv)
     long out_frames = (long)((long long)in_frames * 48000 / rate);
     const int16_t *in = (const int16_t *)pcm;     /* data chunk is 2-byte aligned in practice */
     static int16_t out[1024 * 2];
+    long i0 = 0;
+    int fr = 0;                                   /* fractional position in 1/48000 frames */
     for (long done = 0; done < out_frames;) {
         long n = out_frames - done < 1024 ? out_frames - done : 1024;
         for (long i = 0; i < n; i++) {
-            unsigned long long pos = (unsigned long long)(done + i) * rate;   /* in 1/48000 frames */
-            long i0 = (long)(pos / 48000);
-            int fr = (int)(pos % 48000);
-            long i1 = i0 + 1 < in_frames ? i0 + 1 : i0;
+            long j0 = i0 < in_frames ? i0 : in_frames - 1;
+            long i1 = j0 + 1 < in_frames ? j0 + 1 : j0;
             for (int c = 0; c < 2; c++) {
                 int cc = ch == 1 ? 0 : c;
-                int a = in[i0 * ch + cc], b = in[i1 * ch + cc];
+                int a = in[j0 * ch + cc], b = in[i1 * ch + cc];
                 out[2 * i + c] = (int16_t)(a + (int)((long long)(b - a) * fr / 48000));
+            }
+            fr += (int)rate;
+            while (fr >= 48000) {
+                fr -= 48000;
+                i0++;
             }
         }
         long r = audio(AUDIO_WRITE, (long)out, n * 4);

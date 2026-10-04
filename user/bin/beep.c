@@ -26,7 +26,9 @@ int main(int argc, char **argv)
     long total = (long)RATE * ms / 1000;
     long fade = RATE * 5 / 1000;
     static int16_t buf[2048 * 2];
-    double phase = 0, step = 2.0 * 3.14159265358979323846 * freq / RATE;
+    /* sine by the recurrence y[n+1] = 2cos(w) y[n] - y[n-1]: sin() per sample is too slow under emulation */
+    double w = 2.0 * 3.14159265358979323846 * freq / RATE;
+    double k2 = 2.0 * cos(w), y1 = -sin(w), y0 = 0;
     for (long done = 0; done < total;) {
         long n = total - done < 2048 ? total - done : 2048;
         for (long i = 0; i < n; i++) {
@@ -36,10 +38,10 @@ int main(int argc, char **argv)
                 env = (double)f / fade;
             else if (total - f < fade)
                 env = (double)(total - f) / fade;
-            int16_t s = (int16_t)(sin(phase) * 16000.0 * env);
-            phase += step;
-            if (phase > 6.283185307179586)
-                phase -= 6.283185307179586;
+            int16_t s = (int16_t)(y0 * 16000.0 * env);
+            double y2 = k2 * y0 - y1;
+            y1 = y0;
+            y0 = y2;
             buf[2 * i] = buf[2 * i + 1] = s;
         }
         long r = audio(AUDIO_WRITE, (long)buf, n * 4);
