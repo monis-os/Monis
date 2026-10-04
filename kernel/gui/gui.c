@@ -1508,7 +1508,7 @@ static void draw_alttab(struct surface *s)
         }
         int ty = r.y + th + 12;
         gfx_image_tint(s, r.x + 10, ty - 1, &icons[w->icon][ICON_16], sel ? ACCENT : TEXT_DIM, a);
-        text_draw_fit(s, r.x + 32, ty, r.w - 44, &font_ui, w->title, sel ? TEXT_HI : TEXT);
+        text_draw_title_utf8(s, r.x + 32, ty, r.w - 44, &font_ui, w->title, sel ? TEXT_HI : TEXT);
     }
 }
 
@@ -1751,7 +1751,7 @@ static void draw_window_at(struct surface *s, int wi, int ox, int oy, bool fcs, 
     s->clip = rect_intersect(saved_clip, (struct rect){ ox, oy, w->w, WIN_ACCENT_EDGE });
     gfx_rrect_ex(s, ox, oy, w->w, WIN_ACCENT_EDGE + r, r, accent, accent, fcs ? 255 : 140, CORNER_TL | CORNER_TR);
     s->clip = saved_clip;
-    text_draw_fit(s, ox + 16, oy + (TITLE_H - font_caps.line_h) / 2, w->w - 32 - 3 * (WIN_BTN + 4),
+    text_draw_title_utf8(s, ox + 16, oy + (TITLE_H - font_caps.line_h) / 2, w->w - 32 - 3 * (WIN_BTN + 4),
                   &font_caps, w->title, fcs ? TEXT_HI : TEXT_DIM);
     bool top_hot = hot.kind == T_WIN && hot.index == wi &&
                    (hot.part == P_TITLE || hot.part == P_CLOSE || hot.part == P_MAX || hot.part == P_MIN);

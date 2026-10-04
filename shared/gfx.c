@@ -665,6 +665,27 @@ int text_draw_utf8(struct surface *s, int x, int y, const struct font *f, const 
     return x;
 }
 
+/* Like text_draw_fit but `str` is UTF-8 (window titles from Wayland clients). */
+int text_draw_title_utf8(struct surface *s, int x, int y, int maxw, const struct font *f, const char *str, uint32_t c)
+{
+    if (text_width_utf8(f, str, -1) <= maxw)
+        return text_draw_utf8(s, x, y, f, str, -1, c) - x;
+    int dots = text_width(f, "...");
+    int len = (int)strlen(str), i = 0, w = 0;
+    while (i < len) {
+        uint32_t cp;
+        int l = utf8_next(str + i, len - i, &cp);
+        int gi = glyph_index(f, cp);
+        int adv = f->glyphs[gi].adv;
+        if (w + adv + dots > maxw)
+            break;
+        draw_glyph_idx(s, x + w, y, f, gi, c);
+        w += adv;
+        i += l;
+    }
+    return w + text_draw(s, x + w, y, f, "...", c);
+}
+
 /* ---- the 8x16 VGA font ---- */
 
 void gfx_char(struct surface *s, int x, int y, uint8_t ch, uint32_t fg, uint32_t bg)

@@ -819,11 +819,34 @@ static void toplevel_resource_destroy(struct wl_resource *r)
     if (t->s) { t->s->tl = NULL; t->s->role = ROLE_NONE; t->s->mapped = false; }
     toplevel_free(t);
 }
+/* Window title for the Monis chrome: "Page title <dash> Mozilla Firefox" becomes "Page title" (the rail
+ * already says which app it is); a short trailing " - app" / U+2014 / U+2013 suffix is dropped. The result
+ * is cut on a UTF-8 boundary. */
+static void clean_title(char *dst, size_t n, const char *src)
+{
+    static const char *const dashes[] = { " \xe2\x80\x94 ", " \xe2\x80\x93 ", " - " };
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", src);
+    for (int i = 0; i < 3; i++) {
+        size_t dl = strlen(dashes[i]);
+        char *last = NULL;
+        for (char *p = buf; (p = strstr(p, dashes[i])); p++) last = p;
+        if (last && last != buf && strlen(last + dl) <= 24) { *last = 0; break; }
+    }
+    size_t l = strlen(buf);
+    if (l >= n) {
+        l = n - 1;
+        while (l > 0 && ((unsigned char)buf[l] & 0xC0) == 0x80) l--;
+    }
+    memcpy(dst, buf, l);
+    dst[l] = 0;
+}
+
 static void tl_set_title(struct wl_client *c, struct wl_resource *r, const char *title)
 {
     (void)c;
     struct toplevel *t = wl_resource_get_user_data(r); if (!t) return;
-    strncpy(t->title, title, sizeof t->title - 1);
+    clean_title(t->title, sizeof t->title, title);
     toplevel_set_title(t);
 }
 static void tl_set_app_id(struct wl_client *c, struct wl_resource *r, const char *id)

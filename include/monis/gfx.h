@@ -115,6 +115,7 @@ void gfx_blend_surface(struct surface *dst, int x, int y, const struct surface *
 int text_width(const struct font *f, const char *s);
 int text_draw(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c);
 int text_draw_a(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c, int alpha);
+int text_draw_title_utf8(struct surface *s, int x, int y, int maxw, const struct font *f, const char *str, uint32_t c);
 int text_draw_fit(struct surface *s, int x, int y, int maxw, const struct font *f, const char *str, uint32_t c);
 void text_draw_center(struct surface *s, struct rect r, const struct font *f, const char *str, uint32_t c);
 void text_glyph(struct surface *s, int x, int y, const struct font *f, uint8_t ch, uint32_t c);
