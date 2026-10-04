@@ -2812,6 +2812,7 @@ void gui_tick(void)
 void gui_bootscreen(int permille)
 {
     static bool painted;
+    bool first = !painted;
     struct surface *b = fb_backbuffer();
     if (!b || active)
         return;
@@ -2840,7 +2841,7 @@ void gui_bootscreen(int permille)
     gfx_fill(b, bx, by, BOOT_BAR_W, 2, THEME_LINE);
     if (permille)
         gfx_fill(b, bx, by, BOOT_BAR_W * permille / 1000, 2, THEME_ACCENT);
-    fb_blit((struct rect){ 0, painted && permille ? by - 120 : 0, bw, painted && permille ? 240 : bh });
+    fb_blit((struct rect){ 0, first ? 0 : by - 120, bw, first ? bh : 240 });
 }
 
 void gui_init(void)
