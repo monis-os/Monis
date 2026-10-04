@@ -26,7 +26,7 @@ def _build_esp_bytes(efi_file: str, sectors: int) -> bytes:
             return f.read()
 
 
-def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = None, esp_mb: int = 48) -> None:
+def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = None, esp_mb: int = 48, payload_file: str = None) -> None:
     if data_mb <= 0:
         sys.exit("Error: --data-mb must be greater than 0")
 
@@ -65,6 +65,15 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = No
         esp_sectors = esp_mb * 2048
         esp_start_lba = new_end
 
+    # WP-216: the read-only payload image (Firefox, CJK font...) gets its own partition, type 0x7E,
+    # right after the ESP. The kernel reads it on demand through its EHCI driver and only accepts a
+    # partition of this type that starts with the MONPAYLD header; nothing ever writes to it.
+    pl_start_lba = pl_sectors = None
+    if payload_file is not None:
+        pl_mb = (os.path.getsize(payload_file) + mib - 1) // mib
+        pl_sectors = pl_mb * 2048
+        pl_start_lba = (esp_start_lba + esp_sectors) if esp_start_lba is not None else new_end
+
     def check_overlap(cand_lba, cand_end, label):
         for i in range(4):
             offset = 446 + i * 16
@@ -83,10 +92,12 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = No
     check_overlap(start_lba, new_end, "new MonisFS data partition")
     if esp_start_lba is not None:
         check_overlap(esp_start_lba, esp_start_lba + esp_sectors, "new ESP")
+    if pl_start_lba is not None:
+        check_overlap(pl_start_lba, pl_start_lba + pl_sectors, "new payload partition")
 
     # Find free MBR partition entries at offset 446 (4 entries of 16 bytes).
     free_entries = [i for i in range(4) if iso_data[446 + i * 16 : 446 + i * 16 + 16] == b"\x00" * 16]
-    needed = 2 if efi_file is not None else 1
+    needed = (2 if efi_file is not None else 1) + (1 if payload_file is not None else 0)
     if len(free_entries) < needed:
         sys.exit(f"Error: need {needed} free MBR partition entries, only {len(free_entries)} available")
 
@@ -121,6 +132,11 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = No
             esp_sectors,
         )
         iso_data[446 + esp_entry_idx * 16 : 446 + esp_entry_idx * 16 + 16] = esp_entry
+
+    if payload_file is not None:
+        pl_idx = free_entries[2 if efi_file is not None else 1]
+        pl_entry = struct.pack("<B3sB3sII", 0x00, b"\xfe\xff\xff", 0x7E, b"\xfe\xff\xff", pl_start_lba, pl_sectors)
+        iso_data[446 + pl_idx * 16 : 446 + pl_idx * 16 + 16] = pl_entry
 
     # MonisFS superblock layout (512 bytes):
     # offset  0: b'MONISFS1'
@@ -189,6 +205,16 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = No
                 remaining_bytes -= to_write
             if esp_bytes is not None:
                 f.write(esp_bytes)
+            if payload_file is not None:
+                written = 0
+                with open(payload_file, "rb") as pf:
+                    while True:
+                        chunk = pf.read(chunk_size)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        written += len(chunk)
+                f.write(b"\x00" * (pl_sectors * 512 - written))
             f.flush()
             os.fsync(f.fileno())
 
@@ -201,6 +227,8 @@ def mkusbimg(iso_path: str, out_path: str, data_mb: int = 64, efi_file: str = No
             except OSError:
                 pass
 
+    if payload_file is not None:
+        print(f"{out_path}: payload partition (type 0x7E) at LBA {pl_start_lba}, {pl_sectors // 2048} MiB")
     msg = f"{out_path}: data partition at LBA {start_lba}, {data_mb} MiB"
     if efi_file is not None:
         msg += f"; ESP at LBA {esp_start_lba}, {esp_mb} MiB"
@@ -232,8 +260,11 @@ def main() -> None:
         help="Size of the ESP in MiB when --efi is given (default: 48)",
     )
 
+    parser.add_argument("--payload", metavar="payload.img", default=None,
+                        help="Add the read-only payload image as a type 0x7E partition (WP-216)")
     args = parser.parse_args()
-    mkusbimg(args.iso, args.out, data_mb=args.data_mb, efi_file=args.efi, esp_mb=args.esp_mb)
+    mkusbimg(args.iso, args.out, data_mb=args.data_mb, efi_file=args.efi, esp_mb=args.esp_mb,
+             payload_file=args.payload)
 
 
 if __name__ == "__main__":

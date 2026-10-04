@@ -16,12 +16,15 @@ CFG="$2"
 KERNEL="$3"
 INITRD="$4"
 GRUBDIR="$5"
+PAYLOAD="${6:-}"
+EXTRA=()
+[ -n "$PAYLOAD" ] && EXTRA=("boot/payload.img=$PAYLOAD")
 
 exec grub-mkstandalone \
   -O x86_64-efi \
   -d "$GRUBDIR/x86_64-efi" \
-  --modules="part_gpt part_msdos fat multiboot2 efi_gop efi_uga all_video video video_fb gfxterm memdisk tar normal terminal configfile" \
+  --modules="part_gpt part_msdos fat multiboot2 efi_gop efi_uga all_video video video_fb gfxterm memdisk tar keystatus normal terminal configfile" \
   -o "$OUT" \
   "boot/grub/grub.cfg=$CFG" \
   "boot/monis.elf=$KERNEL" \
-  "boot/initrd.tar=$INITRD"
+  "boot/initrd.tar=$INITRD" "${EXTRA[@]}"

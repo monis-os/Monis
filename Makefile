@@ -526,7 +526,7 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(wildcard third_party/firefox-esr/libxul.so third_party/firefox-esr/omni.ja third_party/cjk-font/NotoSansCJK-Regular.ttc) $(shell find third_party/linux-sysroot -type f 2>/dev/null)
+$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(shell find third_party/linux-sysroot -type f 2>/dev/null)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/netsurf $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
@@ -548,34 +548,52 @@ $(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $
 > @if [ -d third_party/linux-sysroot ]; then cp -r third_party/linux-sysroot/. $(B)/rootfs/linux/; fi
 > @mkdir -p $(B)/rootfs/linux/usr/libexec && cp third_party/linux-bin/monis-wayland $(B)/rootfs/linux/usr/libexec/monis-wayland && cp third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(B)/rootfs/linux/bin/
 > @chmod 755 $(B)/rootfs/bin/* $(B)/rootfs/linux/bin/*
-> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0644 --exclude=./bin --exclude=./linux/bin --exclude=./linux/usr/libexec --exclude=./linux/usr/bin -cf $@ -C $(B)/rootfs .
-> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./bin
-> @tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./linux/bin ./linux/usr/libexec
-> @chmod 755 $(B)/rootfs/linux/usr/bin/firefox 2>/dev/null; tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 -rf $@ -C $(B)/rootfs ./linux/usr/bin
-> @cp $@ $(B)/initrd-test.tar
-> @if [ -d third_party/firefox-esr ]; then tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mode=0755 --transform='s,^\./,./linux/opt/firefox/,' -rf $@ -C third_party/firefox-esr . ; fi
-> @if [ -f third_party/cjk-font/NotoSansCJK-Regular.ttc ]; then tar --format=ustar --owner=0 --group=0 --numeric-owner --mode=0644 --transform='s,^\./,./linux/usr/share/fonts/opentype/noto/,' -rf $@ -C third_party/cjk-font ./NotoSansCJK-Regular.ttc ; fi
+> @bash scripts/tar_rootfs.sh $(B)/initrd-test.tar $(B)/rootfs
+> @python3 scripts/mkpayload.py prune --rootfs-linux $(B)/rootfs/linux --sysroot third_party/linux-sysroot --keep $(PAYLOAD_KEEP)
+> @bash scripts/tar_rootfs.sh $@ $(B)/rootfs
+> @echo "  ==> $@ ($$(du -h $@ | cut -f1))"
 
-$(ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
+# WP-216: the payload image (Firefox, CJK font, big sysroot libraries). Not unpacked at boot.
+PAYLOAD      := $(B)/payload.img
+PAYLOAD_KEEP := third_party/linux-bin/monis-wayland
+PAYLOAD_SRC  := $(shell find third_party/firefox-esr/ third_party/cjk-font/ third_party/linux-sysroot -type f 2>/dev/null)
+$(PAYLOAD): scripts/mkpayload.py $(PAYLOAD_KEEP) $(PAYLOAD_SRC)
+> @python3 scripts/mkpayload.py build --out $@ --sysroot third_party/linux-sysroot --keep $(PAYLOAD_KEEP) \
+>   --tree /linux/opt/firefox=third_party/firefox-esr \
+>   --file /linux/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc=third_party/cjk-font/NotoSansCJK-Regular.ttc
+
+$(ISO): $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) boot/grub.cfg
 > @echo "  ISO     $@"
 > @rm -rf $(B)/iso && mkdir -p $(B)/iso/boot/grub
 > @objcopy --strip-debug $(B)/monis.elf $(B)/iso/boot/monis.elf
 > @cp $(B)/initrd.tar $(B)/iso/boot/initrd.tar
+> @cp $(PAYLOAD) $(B)/iso/boot/payload.img
 > @cp boot/grub.cfg $(B)/iso/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso > $(B)/grub-mkrescue.log 2>&1 || (cat $(B)/grub-mkrescue.log; exit 1)
 > @echo "  ==> $@ ($$(du -h $@ | cut -f1))"
+
+# BIOS USB boot ISO (feeds $(USB_IMG)): no payload file and no payload module line. GRUB would read
+# it through slow int13 USB; the kernel finds it in its own 0x7E partition instead (mkusbimg.py).
+BIOS_ISO := $(B)/monis-bios.iso
+$(BIOS_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
+> @echo "  ISO     $@"
+> @rm -rf $(B)/iso-bios && mkdir -p $(B)/iso-bios/boot/grub
+> @objcopy --strip-debug $(B)/monis.elf $(B)/iso-bios/boot/monis.elf
+> @cp $(B)/initrd.tar $(B)/iso-bios/boot/initrd.tar
+> @sed -e '/payload/d' boot/grub.cfg > $(B)/iso-bios/boot/grub/grub.cfg
+> @grub-mkrescue -o $@ $(B)/iso-bios > $(B)/grub-mkrescue-bios.log 2>&1 || (cat $(B)/grub-mkrescue-bios.log; exit 1)
 
 $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @echo "  ISO     $@"
 > @rm -rf $(B)/iso-test && mkdir -p $(B)/iso-test/boot/grub
 > @objcopy --strip-debug $(B)/monis.elf $(B)/iso-test/boot/monis.elf
 > @cp $(B)/initrd-test.tar $(B)/iso-test/boot/initrd.tar
-> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
+> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
 
-$(USB_IMG): $(ISO) $(B)/BOOTX64.EFI scripts/mkusbimg.py
+$(USB_IMG): $(BIOS_ISO) $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkusbimg.py
 > @echo "  USBIMG  $@"
-> @python3 scripts/mkusbimg.py $(ISO) $@ --efi $(B)/BOOTX64.EFI
+> @python3 scripts/mkusbimg.py $(BIOS_ISO) $@ --efi $(B)/BOOTX64.EFI --payload $(PAYLOAD)
 
 # The emulated USB stick keeps its saved files until the image is rebuilt.
 $(RUN_IMG): $(USB_IMG)
@@ -611,16 +629,16 @@ EFI_IMG      := $(B)/monis-efi.img
 EFI_TEST_IMG := $(B)/monis-efi-test.img
 EFI_TEST_CFG := $(B)/boot-grub-efi-test.cfg
 
-$(B)/BOOTX64.EFI: $(B)/monis.elf $(B)/initrd.tar boot/grub-efi.cfg scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
+$(B)/BOOTX64.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) boot/grub-efi.cfg scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
 > @echo "  EFI     $@"
-> @bash scripts/mkstandalone_efi.sh $@ boot/grub-efi.cfg $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR)
+> @bash scripts/mkstandalone_efi.sh $@ boot/grub-efi.cfg $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR) $(PAYLOAD)
 
 $(EFI_TEST_CFG): boot/grub-efi.cfg
 > @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' $< > $@
 
-$(B)/BOOTX64-test.EFI: $(B)/monis.elf $(B)/initrd.tar $(EFI_TEST_CFG) scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
+$(B)/BOOTX64-test.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) $(EFI_TEST_CFG) scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
 > @echo "  EFI     $@"
-> @bash scripts/mkstandalone_efi.sh $@ $(EFI_TEST_CFG) $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR)
+> @bash scripts/mkstandalone_efi.sh $@ $(EFI_TEST_CFG) $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR) $(PAYLOAD)
 
 $(EFI_IMG): $(B)/BOOTX64.EFI scripts/mkespimg.py
 > @echo "  ESPIMG  $@"
