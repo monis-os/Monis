@@ -1076,6 +1076,45 @@ static void diag_fail(const char *fmt, ...)
     boot_warn("%s", diag);
 }
 
+/* PCIe Link Control register (capability 0x10, offset 0x10) or -1 if the
+ * function has no PCI Express capability. */
+static int pcie_link_control(const struct pci_dev *p)
+{
+    if (!(pci_read16(p, 0x06) & 0x10))
+        return -1;
+    uint8_t cap = pci_read8(p, 0x34) & 0xfc;
+    for (int n = 0; cap && n < 48; n++) {
+        if (pci_read8(p, cap) == 0x10)
+            return pci_read16(p, cap + 0x10);
+        cap = pci_read8(p, cap + 1) & 0xfc;
+    }
+    return -1;
+}
+
+/* ath_pci_aspm_init (ath9k pci.c:819-875): ASPM counts as enabled when the
+ * parent bridge's Link Control has L0s or L1 on. The parent is the PCI
+ * bridge whose secondary bus is the card's bus; if it cannot be found the
+ * card's own Link Control is used instead. */
+static int aspm_enabled_on_link(const struct pci_dev *p)
+{
+    int lc = -1;
+    for (int i = 0; i < pci_count(); i++) {
+        const struct pci_info *e = pci_info_at(i);
+        if (e->dev.class_code == 0x06 && e->dev.subclass == 0x04 &&
+            pci_read8(&e->dev, 0x19) == p->bus) {
+            lc = pcie_link_control(&e->dev);
+            kprintf("wifi: parent bridge %02x:%02x.%x PCIe Link Control %#x\n", e->dev.bus, e->dev.slot,
+                    e->dev.func, lc < 0 ? 0 : lc);
+            break;
+        }
+    }
+    if (lc < 0) {
+        lc = pcie_link_control(p);
+        kprintf("wifi: no parent bridge found, own PCIe Link Control %#x\n", lc < 0 ? 0 : lc);
+    }
+    return lc >= 0 && (lc & 0x3) != 0;
+}
+
 void wifi_init(void)
 {
     /* any 0x0280 function ("other network controller") is a wireless card */
@@ -1140,7 +1179,7 @@ void wifi_init(void)
         diag_fail("wifi: AR9285 mmio_map(%#lx) failed (cannot map the registers)", (unsigned long)bar);
         return;
     }
-    if (ar9285_attach(&hw, regs) < 0) {
+    if (ar9285_attach(&hw, regs, aspm_enabled_on_link(p)) < 0) {
         diag_fail("wifi: AR9285 init failed: %s", hw.err);
         return;
     }

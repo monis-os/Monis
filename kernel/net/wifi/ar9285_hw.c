@@ -187,6 +187,7 @@
 #define AR_PHY_MODE              0xA200
 #define AR_PHY_MODE_DYNAMIC      0x04
 
+#define AR_2040_MODE             0x8318
 #define AR_GTXTO                 0x0064
 #define AR_GTXTO_TIMEOUT_LIMIT_S 16
 #define AR_CST                   0x006C
@@ -347,6 +348,7 @@
 #define AR_FrameType             0x00f00000
 #define AR_FrameType_S           20
 #define AR_NoAck                 0x01000000
+#define AR_DurUpdateEna          0x00008000
 #define AR_XmitDataTries0        0x000f0000
 #define AR_XmitDataTries0_S      16
 #define AR_XmitRate0             0x000000ff
@@ -684,19 +686,43 @@ static int eeprom_load(struct ar9285 *ah)
     return 0;
 }
 
-/* ar9002_hw_configpcipowersave(ah, false) INI-array path, ar9002_hw.c:
- * 216-219 (taken because AR9285 satisfies AR_SREV_9280_20_OR_LATER): write
- * the shared ar9280PciePhy_clkreq_always_on_L1_9280 array, then settle. */
+/* ath9k_hw_configpcipowersave(ah, false) = ar9002_hw_configpcipowersave
+ * (ar9002_hw.c:202-320), AR9285 path. Linux only runs it when ath_pci_aspm_init
+ * (pci.c:819-875) finds L0s/L1 enabled in the PCIe Link Control register; the
+ * caller (wifi.c) makes that decision and passes it to ar9285_attach.
+ * AR9285 satisfies AR_SREV_9280_20_OR_LATER, so: write the SerDes array, then
+ * settle 1 ms; set the PCIe workaround register to AR9285_WA_DEFAULT without
+ * the D3 L1-disable bit, plus bits 6 and 7 (ASPM system hang WAR) and bit 23
+ * on an AR9285E 2.0; finally allow the PCIe core to be forced into L1. */
+#define AR_WA                    0x4004
+#define AR_WA_BIT6               (1u << 6)
+#define AR_WA_BIT7               (1u << 7)
+#define AR_WA_BIT23              (1u << 23)
+#define AR_WA_D3_L1_DISABLE      (1u << 14)
+#define AR9285_WA_DEFAULT        0x004a050b
+#define AR_PCIE_PM_CTRL          0x4014
+#define AR_PCIE_PM_CTRL_ENA      0x00080000
+
 static void configpcipowersave(struct ar9285 *ah)
 {
     unsigned i;
+    uint32_t val;
+
     for (i = 0; i < ar9280PciePhy_clkreq_always_on_L1_9280_ROWS; i++)
         ww32(ah, ar9280PciePhy_clkreq_always_on_L1_9280[i][0],
              ar9280PciePhy_clkreq_always_on_L1_9280[i][1]);
     udelay(1000);
+
+    val = AR9285_WA_DEFAULT & ~AR_WA_D3_L1_DISABLE;
+    val |= AR_WA_BIT6 | AR_WA_BIT7;
+    if (ah->xe20)
+        val |= AR_WA_BIT23;
+    ww32(ah, AR_WA, val);
+
+    set_bit32(ah, AR_PCIE_PM_CTRL, AR_PCIE_PM_CTRL_ENA);
 }
 
-int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio)
+int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio, int aspm_enabled)
 {
     uint32_t srev, macver;
 
@@ -766,7 +792,13 @@ int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio)
             ah->mac[0], ah->mac[1], ah->mac[2], ah->mac[3], ah->mac[4], ah->mac[5],
             ah->txgain_high ? "high" : "normal", ah->xe20);
 
-    configpcipowersave(ah);
+    ah->aspm = aspm_enabled;
+    if (aspm_enabled) {
+        configpcipowersave(ah);
+        kprintf("ar9285: attach: ASPM enabled on the link, PCIe power-save setup done\n");
+    } else {
+        kprintf("ar9285: attach: ASPM off on the link, PCIe power-save setup skipped\n");
+    }
 
     kprintf("ar9285: attach: done\n");
     return 0;
@@ -1517,9 +1549,8 @@ static void set_channel_regs(struct ar9285 *ah)
     uint32_t phymode = AR_PHY_FC_HT_EN | AR_PHY_FC_SHORT_GI_40 |
                         AR_PHY_FC_SINGLE_HT_LTF1 | AR_PHY_FC_WALSH | enable_dac_fifo;
     ww32(ah, AR_PHY_TURBO, phymode);
-    /* ath9k_hw_set11nmac2040(ah, chan) for a non-HT40 channel just writes
-     * AR_STA_ID1's 2040 bits to the HT20 default -- out of scope (no HT
-     * aggregation/40MHz support in this port), so left as the INI default. */
+    /* ath9k_hw_set11nmac2040 (hw.c:3058-3067): not HT40, so macmode = 0 */
+    ww32(ah, AR_2040_MODE, 0);
     ww32(ah, AR_GTXTO, 25u << AR_GTXTO_TIMEOUT_LIMIT_S);
     ww32(ah, AR_CST, 0xFu << AR_CST_TIMEOUT_LIMIT_S);
 }
@@ -1613,7 +1644,7 @@ static void set_rfmode(struct ar9285 *ah)
  * ath9k_hw_set_operating_mode's STA_ID1_KSRCH_MODE set / STA_AP+ADHOC
  * clear, ath_hw_setbssidmask (ath_hw.c:118-131), ath9k_hw_write_associd
  * (hw.c:3003-3005) with aid 0 (not yet associated). */
-static void reset_opmode(struct ar9285 *ah)
+static void reset_opmode(struct ar9285 *ah, uint32_t save_def_antenna)
 {
     uint32_t mac0 = (uint32_t)ah->mac[0] | ((uint32_t)ah->mac[1] << 8) |
                      ((uint32_t)ah->mac[2] << 16) | ((uint32_t)ah->mac[3] << 24);
@@ -1629,7 +1660,7 @@ static void reset_opmode(struct ar9285 *ah)
     ww32(ah, AR_BSSMSKL, 0xFFFFFFFFu);
     ww32(ah, AR_BSSMSKU, 0xFFFFu);
 
-    ww32(ah, AR_DEF_ANTENNA, 0);
+    ww32(ah, AR_DEF_ANTENNA, save_def_antenna);
     /* ath9k_hw_write_associd: BSSID not yet known at reset time; wifi.c
      * calls ar9285_set_bssid once association completes. */
     ww32(ah, AR_BSS_ID0, 0);
@@ -1985,7 +2016,7 @@ static int init_cal(struct ar9285 *ah)
  * this driver polls descriptor memory instead of using interrupts). */
 int ar9285_reset(struct ar9285 *ah, int freq_mhz)
 {
-    uint32_t save_led;
+    uint32_t save_led, save_def_antenna;
 
     kprintf("ar9285: reset: freq=%d\n", freq_mhz);
 
@@ -1994,6 +2025,10 @@ int ar9285_reset(struct ar9285 *ah, int freq_mhz)
         return -1;
 
     save_led = rr32(ah, AR_CFG_LED);
+    /* hw.c:1905-1907: keep the default antenna, 1 if it reads 0 */
+    save_def_antenna = rr32(ah, AR_DEF_ANTENNA);
+    if (save_def_antenna == 0)
+        save_def_antenna = 1;
 
     /* ath9k_hw_mark_phy_inactive */
     ww32(ah, AR_PHY_ACTIVE, AR_PHY_ACTIVE_DIS);
@@ -2017,7 +2052,7 @@ int ar9285_reset(struct ar9285 *ah, int freq_mhz)
     spur_mitigate(ah, freq_mhz);
     set_board_values(ah);
 
-    reset_opmode(ah);
+    reset_opmode(ah, save_def_antenna);
 
     kprintf("ar9285: reset: tuning to %d MHz\n", freq_mhz);
     rf_set_channel(ah, freq_mhz);
@@ -2095,10 +2130,12 @@ void ar9285_rx_desc_init(struct ar_desc *d, uint32_t desc_phys_next, uint32_t bu
  * in ar_desc.w[0..8] (status0..status8). */
 void ar9285_rx_start(struct ar9285 *ah, uint32_t first_desc_phys)
 {
+    /* ath_startrecv order: ath9k_hw_putrxbuf (RXDP), ath9k_hw_rxena
+     * (ar9002_hw_rx_enable, ar9002_mac.c:22-25), then
+     * ath9k_hw_startpcureceive (mac.c:675-682) clears the DIAG RX gates. */
     ww32(ah, AR_RXDP, first_desc_phys);
-    clr_bit32(ah, AR_DIAG_SW, AR_DIAG_RX_DIS | AR_DIAG_RX_ABORT);
-    /* ar9002_hw_rx_enable, ar9002_mac.c:22-25 */
     ww32(ah, AR_CR, AR_CR_RXE);
+    clr_bit32(ah, AR_DIAG_SW, AR_DIAG_RX_DIS | AR_DIAG_RX_ABORT);
 }
 
 int ar9285_rx_desc_done(const struct ar_desc *d, int *len, int *rssi, int *rate, int *ok)
@@ -2145,7 +2182,9 @@ void ar9285_tx_desc_fill(struct ar_desc *d, uint32_t buf_phys, uint32_t len, int
     if (no_ack)
         ctl1 |= AR_NoAck;
 
-    ctl2 = ((4u << AR_XmitDataTries0_S) & AR_XmitDataTries0);
+    /* dur_update = !ieee80211_is_pspoll() (xmit.c:1281): every frame we send,
+     * so the MAC computes the L-SIG duration (ar9002_set_txdesc ctl2). */
+    ctl2 = ((4u << AR_XmitDataTries0_S) & AR_XmitDataTries0) | AR_DurUpdateEna;
     ctl3 = ((uint32_t)rate_code << AR_XmitRate0_S) & AR_XmitRate0;
 
     d->ctl0 = ctl0;

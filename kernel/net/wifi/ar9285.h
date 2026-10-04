@@ -31,7 +31,8 @@ struct ar9285 {
 int ar9285_read_nf(struct ar9285 *ah);
 
 /* All return 0 on success or a negative errno, with a message in ah->err. */
-int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio);   /* wake, SREV, EEPROM, MAC address */
+/* wake, SREV, EEPROM, MAC address; aspm_enabled = L0s/L1 is enabled in the PCIe Link Control (pci.c ath_pci_aspm_init) */
+int ar9285_attach(struct ar9285 *ah, volatile uint8_t *mmio, int aspm_enabled);
 int ar9285_reset(struct ar9285 *ah, int freq_mhz);                /* full reset + calibration onto a 2.4 GHz channel */
 
 void ar9285_set_bssid(struct ar9285 *ah, const uint8_t bssid[6], uint16_t aid);
