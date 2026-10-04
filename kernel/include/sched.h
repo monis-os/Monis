@@ -86,6 +86,7 @@ struct task {
     struct tty *tty;                /* controlling terminal */
     void *wait_chan;
     uint64_t wake_tick;
+    uint64_t last_sys, last_a1, last_a2, last_a3;   /* last Linux syscall (debug: dumped by ps) */
     uint64_t gs_base;           /* GS base (user; RLBox/wasm "segue"), swapped on context switch */
     uint64_t fs_base;           /* FS segment base (user TLS), swapped on context switch */
     uint64_t clear_child_tid;   /* set_tid_address()/CLONE_CHILD_CLEARTID; 0 = none (WP-195) */

@@ -357,6 +357,16 @@ static int lx_copy_envp(uint64_t uenv, int *envc)
     return 0;
 }
 
+/* CLOCK_REALTIME in ms since the Unix epoch: the RTC sampled once, then advanced by the
+ * tick counter (every other clock is milliseconds since boot). */
+static uint64_t lx_rt_ms(void)
+{
+    static uint64_t base;
+    if (!base)
+        base = rtc_now() * 1000 - timer_ticks();
+    return base + timer_ticks();
+}
+
 static void log_unimplemented(uint64_t n)
 {
     static uint8_t seen[512];
@@ -373,6 +383,7 @@ void linux_syscall(struct regs *r)
     uint64_t n = r->rax, a1 = r->rdi, a2 = r->rsi, a3 = r->rdx, a4 = r->r10;
     uint64_t a5 = r->r8, a6 = r->r9;   /* 6-arg syscalls: mmap(fd, off), etc (WP-193) */
     int64_t ret;
+    current->last_sys = n; current->last_a1 = a1; current->last_a2 = a2; current->last_a3 = a3;
 
     switch (n) {
     case LINUX_SYS_read: {
@@ -763,7 +774,7 @@ void linux_syscall(struct regs *r)
     }
     case LINUX_SYS_clock_gettime: {
         if (!lok(a2, sizeof(struct linux_timespec), true)) { ret = -EFAULT; break; }
-        uint64_t ms = timer_ticks();
+        uint64_t ms = (a1 == 0 || a1 == 5) ? lx_rt_ms() : timer_ticks();
         struct linux_timespec ts = { (int64_t)(ms / 1000), (int64_t)(ms % 1000) * 1000000 };
         memcpy((void *)a2, &ts, sizeof ts);
         ret = 0;
@@ -867,7 +878,14 @@ void linux_syscall(struct regs *r)
                 uint64_t ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
                 /* WAIT: relative -> deadline; WAIT_BITSET: already an absolute
                  * CLOCK_MONOTONIC deadline (WP-195). */
-                deadline = (op == LINUX_FUTEX_WAIT) ? timer_ticks() + ms : ms;
+                if (op == LINUX_FUTEX_WAIT) {
+                    deadline = timer_ticks() + ms;
+                } else if (a2 & LINUX_FUTEX_CLOCK_REALTIME) {
+                    uint64_t rt = lx_rt_ms();
+                    deadline = timer_ticks() + (ms > rt ? ms - rt : 0);
+                } else {
+                    deadline = ms;
+                }
                 has_to = true;
             }
             uint32_t bitset = (op == LINUX_FUTEX_WAIT_BITSET && (uint32_t)a6) ? (uint32_t)a6
@@ -1170,7 +1188,13 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_clock_nanosleep: {
         if (!lok(a3, sizeof(struct linux_timespec), false)) { ret = -EFAULT; break; }
         struct linux_timespec ts = *(struct linux_timespec *)a3;
-        sleep_ms((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+        uint64_t cms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+        if (a2 & 1) {   /* TIMER_ABSTIME */
+            uint64_t now = (a1 == 0 || a1 == 5) ? lx_rt_ms() : timer_ticks();
+            cms = cms > now ? cms - now : 0;
+        }
+        if (cms)
+            sleep_ms(cms);
         ret = 0;
         break;
     }
@@ -1180,7 +1204,7 @@ void linux_syscall(struct regs *r)
         break;
     case LINUX_SYS_gettimeofday: {
         if (a1 && lok(a1, sizeof(struct linux_timeval), true)) {
-            uint64_t ms = timer_ticks();
+            uint64_t ms = lx_rt_ms();
             struct linux_timeval tv = { (int64_t)(ms / 1000), (int64_t)(ms % 1000) * 1000 };
             memcpy((void *)a1, &tv, sizeof tv);
         }
@@ -1188,7 +1212,7 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_time: {
-        int64_t sec = (int64_t)(timer_ticks() / 1000);
+        int64_t sec = (int64_t)(lx_rt_ms() / 1000);
         if (a1 && lok(a1, 8, true))
             *(int64_t *)a1 = sec;
         ret = sec;

@@ -402,6 +402,9 @@ SYSCALL(sys_proclist)
         p->mem = (t->mm ? vmm_user_pages(t->mm->pml4) : 0) * PAGE_SIZE;
         p->cpu_ms = t->cpu_ticks;
         strlcpy(p->name, t->name, sizeof p->name);
+        if (t->personality == PERS_LINUX && t->state == TASK_SLEEPING)
+            kprintf("lxdbg: %d %s sys=%lu a1=%lx a2=%lx a3=%lx\n", t->pid, t->name, (unsigned long)t->last_sys,
+                    (unsigned long)t->last_a1, (unsigned long)t->last_a2, (unsigned long)t->last_a3);
     }
     return n;
 }

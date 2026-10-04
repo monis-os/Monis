@@ -60,3 +60,4 @@ user_pref("network.connectivity-service.enabled", false);
 user_pref("security.sandbox.content.tempDirSuffix", "monis");
 user_pref("dom.ipc.keepProcessesAlive.web", 0);
 user_pref("layout.frame_rate", 30);
+user_pref("dom.ipc.forkserver.enable", false);

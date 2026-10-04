@@ -854,6 +854,8 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
     wrmsr(0xC0000101, 0);
     strlcpy(current->name, base_name(path), sizeof current->name);
     strlcpy(current->exe, path, sizeof current->exe);
+    if (img.personality == PERS_LINUX && argc > 1)
+        kprintf("lxexec: pid %d %s %s %s %s %s\n", current->pid, path, argv[1], argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "", argc > 4 ? argv[4] : "");
     set_user_entry(current->tf, &img);
     memcpy(current->fpu, fpu_default_state, sizeof current->fpu);
     fpu_restore(current->fpu);
@@ -868,6 +870,8 @@ void task_exit(int code)
     struct task *t = current;
     if (t->pid == 1)
         panic("init exited (status %d)", code);
+    if (t->personality == PERS_LINUX && t->pid == t->tgid)
+        kprintf("linux: pid %d (%s) exited with status 0x%x\n", t->pid, t->name, (unsigned)code);
     /* Wakes a CLONE_VFORK parent blocked in sleep_on(this task) (proc_clone),
      * in case this thread exits without ever exec'ing; a no-op otherwise. */
     wakeup(t);
