@@ -288,7 +288,7 @@ bool ui_toggle(struct ui *ui, int id, struct rect r, bool *value)
     if (fire)
         *value = !*value;
     int h = r.h, w = r.w;
-    gfx_rrect(s, r.x, r.y, w, h, h / 2, *value ? WACCENT : THEME_SURFACE_RAISED, 255);
+    gfx_rrect(s, r.x, r.y, w, h, h / 2, *value ? WACCENT : 0x3C4252, 255);   /* off track must read against the card */
     int kx = *value ? r.x + w - h + 3 : r.x + 3;
     gfx_circle_aa(s, kx + (h - 6) / 2, r.y + h / 2, (h - 6) / 2, 0xFFFFFF, 255);
     return fire;

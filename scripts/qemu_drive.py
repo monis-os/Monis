@@ -185,6 +185,19 @@ def main():
         elif op == 'keyhold':                # keyhold <qemu-key> <ms>: keys stay down for ms, no waiting
             k, _, ms = arg.rpartition(' ')
             monitor('sendkey %s %s' % (k, ms))
+        elif op == 'mon':                    # mon <monitor command>: run it, append the reply to <outdir>/mon.txt
+            sock.sendall((arg + '\n').encode())
+            time.sleep(0.5)
+            out = b''
+            try:
+                while True:
+                    d = sock.recv(65536)
+                    if not d:
+                        break
+                    out += d
+            except OSError:
+                pass
+            open(os.path.join(outdir, 'mon.txt'), 'ab').write(('--- ' + arg + '\n').encode() + out)
         elif op == 'down':
             monitor('mouse_button 1')
             time.sleep(0.08)

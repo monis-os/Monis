@@ -33,6 +33,7 @@ static int show_icons = 0;
 static int show_clock = 1;
 static int scroll;
 static int content_h = 600;
+static bool show_hw;                 /* About: the PCI device list is expanded */
 
 /* Wi-Fi page state */
 static struct wifi_bss wifi_bsses[32];
@@ -559,6 +560,56 @@ static void page_about(struct cc *c)
         int maxw = t.w - 40 - kw;
         text_draw_fit(c->s, t.x + t.w - 20 - (vw < maxw ? vw : maxw), y + (46 - font_ui.line_h) / 2, maxw, &font_ui,
                       rows[i].v, THEME_TEXT);
+    }
+
+    /* Hardware: the PCI devices found at boot (/proc/pci, WP-212) */
+    struct rect hc = card(c, 68, "Hardware", show_hw ? "Devices found on the PCI bus" : "See the devices Monis found at boot", 130);
+    if (ui_button(c->ui, 7001, ctrl(hc, 110, 34), show_hw ? "Hide" : "Show devices", false))
+        show_hw = !show_hw;
+    if (!show_hw)
+        return;
+    char buf[1536];
+    int n2 = 0;
+    int fd = open("/proc/pci", O_RDONLY);
+    if (fd >= 0) {
+        int got = read(fd, buf, sizeof buf - 1);
+        n2 = got > 0 ? got : 0;
+        close(fd);
+    }
+    buf[n2] = 0;
+    char *lines[24];
+    int rows_n = 0;
+    for (char *p = buf; *p && rows_n < 24;) {
+        lines[rows_n++] = p;
+        char *nl = strchr(p, '\n');
+        if (!nl)
+            break;
+        *nl = 0;
+        p = nl + 1;
+    }
+    if (rows_n == 0) {
+        struct rect e = card_box(c, 56);
+        text_draw(c->s, e.x + 20, e.y + (e.h - font_ui.line_h) / 2, &font_ui, "No device list available.", THEME_TEXT_DIM);
+        return;
+    }
+    struct rect hb = card_box(c, 8 + rows_n * 34);
+    for (int i = 0; i < rows_n; i++) {
+        char *tok[6] = { 0 };
+        int nt = 0;
+        for (char *p = strtok(lines[i], " "); p && nt < 6; p = strtok(NULL, " "))
+            tok[nt++] = p;
+        int y = hb.y + 4 + i * 34;
+        if (i)
+            gfx_fill(c->s, hb.x + 20, y, hb.w - 40, 1, THEME_LINE);
+        if (nt < 6)
+            continue;
+        int ty = y + (34 - font_ui.line_h) / 2;
+        text_draw(c->s, hb.x + 20, ty, &font_ui, tok[0], THEME_TEXT_DIM);
+        text_draw(c->s, hb.x + 100, ty, &font_ui, tok[1], THEME_TEXT);
+        text_draw_fit(c->s, hb.x + 190, ty, hb.w - 190 - 150, &font_ui, tok[4], THEME_TEXT);
+        int dw = text_width(&font_ui, tok[5]);
+        text_draw_fit(c->s, hb.x + hb.w - 20 - (dw < 130 ? dw : 130), ty, 130, &font_ui, tok[5],
+                      strcmp(tok[5], "-") ? THEME_ACCENT : THEME_TEXT_FAINT);
     }
 }
 

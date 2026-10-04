@@ -1395,6 +1395,12 @@ static struct rect alttab_card(int i)
     int pw = alttab_n * cw + (alttab_n - 1) * AT_GAP + 2 * AT_PAD, ph = th + 44 + 2 * AT_PAD;
     return (struct rect){ (W - pw) / 2 + AT_PAD + i * (cw + AT_GAP), (H - ph) / 2 + AT_PAD, cw, th + 44 };
 }
+/* the panel plus its shadow: animation frames repaint only this, never the whole screen */
+static struct rect alttab_outer(void)
+{
+    struct rect c0 = alttab_card(0), cl = alttab_card(MAX(alttab_n, 1) - 1);
+    return (struct rect){ c0.x - AT_PAD - 48, c0.y - AT_PAD - 48, cl.x + cl.w - c0.x + 2 * AT_PAD + 96, c0.h + 2 * AT_PAD + 110 };
+}
 
 void gui_alttab(int dir)
 {
@@ -1417,6 +1423,8 @@ void gui_alttab(int dir)
         alttab_sel = alttab_n > 1 ? (dir < 0 ? alttab_n - 1 : 1) : 0;
     } else {
         alttab_sel = (alttab_sel + (dir < 0 ? -1 : 1) + alttab_n) % alttab_n;
+        add_damage(alttab_outer());
+        return;
     }
     add_damage((struct rect){ 0, 0, W, H });
 }
@@ -1478,7 +1486,7 @@ static void draw_alttab(struct surface *s)
     int p = t >= AT_ANIM_MS ? 256 : (int)(t * 256 / AT_ANIM_MS);
     int e = 256 - (256 - p) * (256 - p) / 256;
     int a = e > 255 ? 255 : e;
-    gfx_blend(s, 0, 0, W, H, 0x000000, 90 * a / 255);
+    gfx_blend(s, 0, 0, W, H, 0x000000, 90);       /* constant dim: only the panel animates */
     int cw = alttab_card_w(), th = cw * 5 / 8;
     struct rect c0 = alttab_card(0), cl = alttab_card(alttab_n - 1);
     struct rect panel = { c0.x - AT_PAD, c0.y - AT_PAD, cl.x + cl.w - c0.x + 2 * AT_PAD, c0.h + 2 * AT_PAD };
@@ -2701,7 +2709,7 @@ void gui_tick(void)
     }
     if (alttab_open && now - alttab_t0 < AT_ANIM_MS + FRAME_MS) {
         animating = true;
-        add_damage((struct rect){ 0, 0, W, H });
+        add_damage(alttab_outer());
     }
     if (kmenu.open && now - kmenu.t0 < KMENU_ANIM_MS + FRAME_MS) {
         animating = true;
