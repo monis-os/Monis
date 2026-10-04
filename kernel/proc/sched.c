@@ -89,6 +89,8 @@ void schedule(void)
     fpu_restore(next->fpu);
     prev->fs_base = rdmsr(0xC0000100);   /* MSR_FS_BASE: user thread pointer */
     wrmsr(0xC0000100, next->fs_base);
+    prev->gs_base = rdmsr(0xC0000101);
+    wrmsr(0xC0000101, next->gs_base);
     context_switch(&prev->ksp, next->ksp);
 }
 

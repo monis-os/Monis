@@ -658,6 +658,7 @@ int proc_fork(void)
     c->tty = p->tty;
     c->personality = p->personality;     /* fork keeps the personality and fs_base */
     c->fs_base = p->fs_base;
+    c->gs_base = p->gs_base;
     c->fs = fs_fork(p->fs);
     c->files = files_fork(p->files);
     if (!c->fs || !c->files) {
@@ -784,6 +785,7 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
     c->tty = p->tty;
     c->personality = p->personality;
     c->fs_base = (flags & LINUX_CLONE_SETTLS) ? tls : p->fs_base;
+    c->gs_base = p->gs_base;
 
     fpu_save(c->fpu);                    /* the parent's live FPU state */
     *c->tf = *p->tf;
@@ -848,6 +850,8 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
     current->fs_base = 0;                /* exec resets fs_base; MSR takes effect now, not at
                                            * the next context switch, since we're still `current` */
     wrmsr(0xC0000100, 0);
+    current->gs_base = 0;
+    wrmsr(0xC0000101, 0);
     strlcpy(current->name, base_name(path), sizeof current->name);
     strlcpy(current->exe, path, sizeof current->exe);
     set_user_entry(current->tf, &img);

@@ -713,6 +713,13 @@ void linux_syscall(struct regs *r)
             current->fs_base = a2;
             wrmsr(0xC0000100, a2);
             ret = 0;
+        } else if (a1 == 0x1001) {                 /* ARCH_SET_GS */
+            current->gs_base = a2;
+            wrmsr(0xC0000101, a2);
+            ret = 0;
+        } else if (a1 == 0x1004) {                 /* ARCH_GET_GS */
+            current->gs_base = rdmsr(0xC0000101);
+            ret = lok(a2, 8, true) ? (*(uint64_t *)a2 = current->gs_base, 0) : -EFAULT;
         } else if (a1 == LINUX_ARCH_GET_FS) {
             ret = lok(a2, 8, true) ? (*(uint64_t *)a2 = current->fs_base, 0) : -EFAULT;
         } else {
