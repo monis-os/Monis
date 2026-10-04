@@ -135,3 +135,32 @@ accepted and ignored; clients keep the Monis cursor), clipboard is selection-onl
 primary selection), keyboard layout is "us" only, no key release / repeat timing (Monis delivers presses only),
 no GL (shm only), no icon theme beyond the icons compiled into libgtk. Linux execve ignores the caller's
 environment (fixed default env in proc.c), so per-process variables cannot be set yet.
+
+## M5: Firefox (WP-209)
+
+Firefox ESR 153.4.0 runs under the Linux personality with software WebRender, single content process,
+no sandbox. Installed at `/linux/opt/firefox` (staged at build time from the git-ignored
+`third_party/firefox-esr/`, an extracted `firefox-153.4.0esr.tar.xz` minus updater, crashreporter,
+pingsender, vaapitest, vulkantest, signatures, gmp-clearkey, libonnxruntime, libmozinference: -18 MB).
+Launcher `/linux/usr/bin/firefox` (a `#!/linux/bin/bash` script) sets the Wayland/no-sandbox/software
+environment and a throw-away profile in `/tmp/.mozilla-monis` (not `/home`, which is snapshotted to the
+64 MiB data partition); `user.js` is `/linux/usr/share/monis/firefox-user.js`.
+
+What it needed from the kernel / compositor:
+
+- execve passes the caller's envp (previously a fixed list); `#!` interpreter support in `load_image`.
+- Memory: the initrd module pages are returned to the PMM while unpacking (payload costs 1x RAM, not 2x).
+  The test ISO (`initrd-test.tar`) omits the Firefox payload so `make test` still runs in 512 MiB;
+  `QEMU_COMMON` is 3 GiB.
+- `FIONREAD`/`FIONBIO` on AF_UNIX sockets (Firefox's Wayland proxy), `RLIMIT_NOFILE` = 256 (a forked child
+  looped over 2^63 descriptors), `ARCH_SET_GS`/`ARCH_GET_GS` with a per-thread `gs_base` (RLBox wasm),
+  getrandom with persistent TSC-stirred state (mojo port-name collisions), real CLOCK_REALTIME (RTC epoch;
+  it used to be uptime), absolute futex / clock_nanosleep deadlines, stubs for readahead, getresuid,
+  getpriority/setpriority, sched_get_priority_*, clock_getres, fsync/fdatasync.
+- monis-wayland: `org_kde_kwin_server_decoration_manager` (GTK3 stops drawing a title bar) and real
+  `wl_subsurface` compositing (position, z-order, nesting, XRGB) onto the toplevel's buffer.
+- Debug aids: `ps` also dumps the last syscall of every sleeping Linux thread to the serial log
+  (`lxdbg:`), execs of Linux programs are logged (`lxexec:`), Linux process exits are logged.
+
+Known gaps: bookmarks/history disabled (places.sqlite lock), CJK/emoji fonts, no audio, title bar font
+shows UTF-8 punctuation as mojibake, the first start takes minutes under TCG (no KVM).
