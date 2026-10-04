@@ -34,7 +34,7 @@ struct blkdev *blk_get(int i)
     return i >= 0 && i < ndevs ? &devs[i] : NULL;
 }
 
-bool blk_find_partition(uint8_t type, struct partition *out)
+bool blk_find_partition_nth(uint8_t type, int nth, struct partition *out)
 {
     uint8_t *mbr = kmalloc(512);
     if (!mbr)
@@ -48,6 +48,8 @@ bool blk_find_partition(uint8_t type, struct partition *out)
             uint64_t count = (uint64_t)e[12] | ((uint64_t)e[13] << 8) | ((uint64_t)e[14] << 16) | ((uint64_t)e[15] << 24);
             if (e[4] != type || !start || !count || start + count > devs[d].sectors)
                 continue;
+            if (nth-- > 0)
+                continue;
             out->dev = &devs[d];
             out->start = start;
             out->sectors = count;
@@ -59,6 +61,11 @@ bool blk_find_partition(uint8_t type, struct partition *out)
     }
     kfree(mbr);
     return false;
+}
+
+bool blk_find_partition(uint8_t type, struct partition *out)
+{
+    return blk_find_partition_nth(type, 0, out);
 }
 
 int part_read(const struct partition *p, uint64_t lba, uint32_t count, void *buf)

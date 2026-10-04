@@ -5,6 +5,8 @@
 void udelay(uint64_t us);
 void mdelay(uint64_t ms);
 uint64_t tsc_now_us(void);
+void boot_stamp(const char *label);     /* record a boot milestone (WP-216) */
+void boot_stamp_report(void);           /* print stamps not shown yet, in ms since the first */
 
 /* Uncached kernel mapping of device registers (MMIO). */
 void *mmio_map(uint64_t phys, uint64_t size);

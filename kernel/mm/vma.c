@@ -308,7 +308,7 @@ bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec)
             uint64_t n = v->ino->size - file_off;
             if (n > PAGE_SIZE)
                 n = PAGE_SIZE;
-            memcpy(P2V(pa), v->ino->data + file_off, n);
+            inode_read_at(v->ino, file_off, P2V(pa), n);
         }
         /* tail (and everything past EOF) stays zero, courtesy of pmm_alloc_zero */
     }

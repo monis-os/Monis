@@ -4,6 +4,7 @@
 #include "hw.h"
 #include "mm.h"
 #include "lib.h"
+#include "arch.h"
 #include <monis/abi.h>
 
 #define CHUNK_SECTORS 32                        /* 16 KiB per SCSI command */
@@ -22,6 +23,20 @@ struct msd {
 
 static struct msd msds[MAX_MSD];
 static int nmsd;
+
+/* One SCSI transfer owns the single set of bounce pages and qTDs: no preemption meanwhile. */
+static inline uint64_t irq_off(void)
+{
+    uint64_t f = read_rflags();
+    cli();
+    return f;
+}
+
+static inline void irq_back(uint64_t f)
+{
+    if (f & 0x200)
+        sti();
+}
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -128,14 +143,17 @@ static int msd_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
     while (count) {
         uint32_t n = MIN(count, CHUNK_SECTORS);
         int r = -EIO;
+        uint64_t fl = irq_off();
         for (int attempt = 0; attempt < 3 && r; attempt++) {
             r = rw(m, false, lba, n);
             if (r)
                 request_sense(m);
         }
+        if (!r)
+            copy_from_pages(m, out, (size_t)n * 512);
+        irq_back(fl);
         if (r)
             return r;
-        copy_from_pages(m, out, (size_t)n * 512);
         out += (size_t)n * 512;
         lba += n;
         count -= n;
@@ -149,13 +167,15 @@ static int msd_write(void *ctx, uint64_t lba, uint32_t count, const void *buf)
     const uint8_t *in = buf;
     while (count) {
         uint32_t n = MIN(count, CHUNK_SECTORS);
-        copy_to_pages(m, in, (size_t)n * 512);
         int r = -EIO;
+        uint64_t fl = irq_off();
+        copy_to_pages(m, in, (size_t)n * 512);
         for (int attempt = 0; attempt < 3 && r; attempt++) {
             r = rw(m, true, lba, n);
             if (r)
                 request_sense(m);
         }
+        irq_back(fl);
         if (r)
             return r;
         in += (size_t)n * 512;
