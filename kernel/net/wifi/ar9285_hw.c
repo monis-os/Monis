@@ -924,19 +924,307 @@ static void set_board_values(struct ar9285 *ah)
     }
 }
 
-/* ath9k_hw_4k_set_txpower minimal shortcut (DIGEST_B section 1): skip the
- * full per-rate EEPROM-interpolated target-power table and PD-gain curve
- * programming, and instead push one representative power value (half-dB
- * units) into every rate-power register. Requires set_board_values to have
- * already run (PD-gain/OB/DB curve programming, ath9k_hw_4k_set_gain) so
- * the PA has a sane gain-vs-power mapping -- see report for what's skipped. */
-static void set_fixed_txpower(struct ar9285 *ah)
+/* ---------------------------------------------------------------------
+ * 4K power calibration table: ath9k_hw_set_4k_power_cal_table
+ * (eeprom_4k.c:283-384) with ath9k_hw_get_gain_boundaries_pdadcs
+ * (eeprom.c:452-668) and its helpers, resolved for AR9285 (eeprom_4k true,
+ * AR_SREV_9280_20_OR_LATER true, single chain, 2.4 GHz, HT20/legacy, so the
+ * channel centre used everywhere is the channel frequency itself).
+ *
+ * struct ar5416_eeprom_4k (packed) byte offsets from the struct start:
+ *   base header 0..31, custData 32..51, modal 52..119 (68 bytes),
+ *   calFreqPier2G[3] 120..122, calPierData2G[0][3] 123..182 where each pier
+ *   is pwrPdg[2][5] (10 bytes) followed by vpdPdg[2][5] (10 bytes).
+ * ------------------------------------------------------------------- */
+#define EEP_OFF_XPDGAIN         M(20)
+#define EEP_OFF_PDGAINOVERLAP   M(24)
+#define EEP_OFF_CALFREQPIER2G   120
+#define EEP_OFF_CALPIERDATA2G   123
+#define AR5416_EEP4K_NUM_2G_CAL_PIERS 3
+#define AR5416_EEP4K_NUM_PD_GAINS     2
+#define AR5416_PD_GAINS_IN_MASK       4
+#define AR5416_PD_GAIN_ICEPTS         5
+#define AR5416_NUM_PDADC_VALUES       128
+#define AR5416_BCHAN_UNUSED           0xFF
+#define AR5416_MAX_PWR_RANGE_IN_HALF_DB 64
+#define MAX_RATE_POWER                63
+
+#define AR_PHY_TPCRG1_NUM_PD_GAIN   0x0000c000
+#define AR_PHY_TPCRG1_NUM_PD_GAIN_S 14
+#define AR_PHY_TPCRG1_PD_GAIN_1     0x00030000
+#define AR_PHY_TPCRG1_PD_GAIN_1_S   16
+#define AR_PHY_TPCRG1_PD_GAIN_2     0x000C0000
+#define AR_PHY_TPCRG1_PD_GAIN_2_S   18
+#define AR_PHY_TPCRG1_PD_GAIN_3     0x00300000
+#define AR_PHY_TPCRG1_PD_GAIN_3_S   20
+#define AR_PHY_TPCRG5               0xA26C
+#define AR_PHY_TPCRG5_PD_GAIN_OVERLAP       0x0000000F
+#define AR_PHY_TPCRG5_PD_GAIN_OVERLAP_S     0
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_1    0x000003F0
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_1_S  4
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_2    0x0000FC00
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_2_S  10
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_3    0x003F0000
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_3_S  16
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_4    0x0FC00000
+#define AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_4_S  22
+#define AR_PHY_PDADC_TBL_BASE       (AR_PHY_BASE + (672 << 2))   /* 0xA280 */
+
+#define SMF(v, s, m)  (((uint32_t)(v) << (s)) & (m))   /* SM() masked to its field */
+
+/* ath9k_hw_interpolate, eeprom.c:48-62 */
+static int16_t interpolate(uint16_t target, uint16_t src_left, uint16_t src_right,
+                           int16_t target_left, int16_t target_right)
 {
-    /* 14 dBm in half-dB units, a conservative default for an unmeasured
-     * fixed-power AR9285 install (real cards are typically EEPROM-limited
-     * well below their absolute max on 2.4GHz channel 1/6/11). */
+    if (src_right == src_left)
+        return target_left;
+    return (int16_t)(((target - src_left) * target_right +
+                      (src_right - target) * target_left) / (src_right - src_left));
+}
+
+/* ath9k_hw_get_lower_upper_index, eeprom.c:64-93 */
+static int get_lower_upper_index(uint8_t target, const uint8_t *list, uint16_t size,
+                                 uint16_t *idx_l, uint16_t *idx_r)
+{
+    uint16_t i;
+
+    if (target <= list[0]) {
+        *idx_l = *idx_r = 0;
+        return 1;
+    }
+    if (target >= list[size - 1]) {
+        *idx_l = *idx_r = (uint16_t)(size - 1);
+        return 1;
+    }
+    for (i = 0; i < size - 1; i++) {
+        if (list[i] == target) {
+            *idx_l = *idx_r = i;
+            return 1;
+        }
+        if (target < list[i + 1]) {
+            *idx_l = i;
+            *idx_r = (uint16_t)(i + 1);
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* ath9k_hw_fill_vpd_table, eeprom.c:277-303 */
+static void fill_vpd_table(uint8_t pwr_min, uint8_t pwr_max, const uint8_t *pwr_list,
+                           const uint8_t *vpd_list, uint16_t num_icepts, uint8_t *ret)
+{
+    uint16_t i, k;
+    uint8_t curr_pwr = pwr_min;
+    uint16_t idx_l = 0, idx_r = 0;
+
+    for (i = 0; i <= (pwr_max - pwr_min) / 2; i++) {
+        get_lower_upper_index(curr_pwr, pwr_list, num_icepts, &idx_l, &idx_r);
+        if (idx_r < 1)
+            idx_r = 1;
+        if (idx_l == num_icepts - 1)
+            idx_l = (uint16_t)(num_icepts - 2);
+        if (pwr_list[idx_l] == pwr_list[idx_r])
+            k = vpd_list[idx_l];
+        else
+            k = (uint16_t)(((curr_pwr - pwr_list[idx_l]) * vpd_list[idx_r] +
+                            (pwr_list[idx_r] - curr_pwr) * vpd_list[idx_l]) /
+                           (pwr_list[idx_r] - pwr_list[idx_l]));
+        ret[i] = (uint8_t)k;
+        curr_pwr = (uint8_t)(curr_pwr + 2);
+    }
+}
+
+/* One 4K cal pier, group g: pwrPdg[g][5] and vpdPdg[g][5]
+ * (struct cal_data_per_freq_4k) */
+static void pier_arrays(struct ar9285 *ah, unsigned pier, unsigned g, uint8_t pwr[5], uint8_t vpd[5])
+{
+    for (unsigned j = 0; j < AR5416_PD_GAIN_ICEPTS; j++) {
+        pwr[j] = eepb(ah, EEP_OFF_CALPIERDATA2G + pier * 20 + g * 5 + j);
+        vpd[j] = eepb(ah, EEP_OFF_CALPIERDATA2G + pier * 20 + 10 + g * 5 + j);
+    }
+}
+
+/* ath9k_hw_get_gain_boundaries_pdadcs, eeprom.c:452-668 (eeprom_4k path).
+ * Returns -1 (outputs unusable) if the EEPROM data is out of range. */
+static int get_gain_boundaries_pdadcs(struct ar9285 *ah, int freq_mhz, uint16_t overlap,
+                                      uint16_t *bounds, uint8_t *pdadc, unsigned num_xpd)
+{
+    static uint8_t vpd_l[AR5416_EEP4K_NUM_PD_GAINS][AR5416_MAX_PWR_RANGE_IN_HALF_DB];
+    static uint8_t vpd_r[AR5416_EEP4K_NUM_PD_GAINS][AR5416_MAX_PWR_RANGE_IN_HALF_DB];
+    static uint8_t vpd_i[AR5416_EEP4K_NUM_PD_GAINS][AR5416_MAX_PWR_RANGE_IN_HALF_DB];
+    uint8_t pier_ch[AR5416_EEP4K_NUM_2G_CAL_PIERS];
+    uint8_t min_pwr[AR5416_PD_GAINS_IN_MASK], max_pwr[AR5416_PD_GAINS_IN_MASK];
+    uint8_t pl[5], vl[5], pr[5], vr[5];
+    uint16_t idx_l = 0, idx_r = 0, num_piers;
+    unsigned i, j, k;
+    int match, ss;
+    int16_t vpd_step, tmp;
+    unsigned size_curr, max_index, tgt_index;
+    uint8_t freq_bin = (uint8_t)(freq_mhz - 2300);   /* FREQ2FBIN(f, 2GHz) */
+
+    for (i = 0; i < AR5416_EEP4K_NUM_2G_CAL_PIERS; i++)
+        pier_ch[i] = eepb(ah, EEP_OFF_CALFREQPIER2G + i);
+    for (num_piers = 0; num_piers < AR5416_EEP4K_NUM_2G_CAL_PIERS; num_piers++)
+        if (pier_ch[num_piers] == AR5416_BCHAN_UNUSED)
+            break;
+    if (num_piers == 0)
+        return -1;
+
+    match = get_lower_upper_index(freq_bin, pier_ch, num_piers, &idx_l, &idx_r);
+
+    for (i = 0; i < num_xpd; i++) {
+        pier_arrays(ah, idx_l, i, pl, vl);
+        if (match) {
+            min_pwr[i] = pl[0];
+            max_pwr[i] = pl[AR5416_PD_GAIN_ICEPTS - 1];
+            if (max_pwr[i] < min_pwr[i] ||
+                (max_pwr[i] - min_pwr[i]) / 2 >= AR5416_MAX_PWR_RANGE_IN_HALF_DB)
+                return -1;
+            fill_vpd_table(min_pwr[i], max_pwr[i], pl, vl, AR5416_PD_GAIN_ICEPTS, vpd_i[i]);
+        } else {
+            pier_arrays(ah, idx_r, i, pr, vr);
+            min_pwr[i] = pl[0] > pr[0] ? pl[0] : pr[0];
+            max_pwr[i] = pl[AR5416_PD_GAIN_ICEPTS - 1] < pr[AR5416_PD_GAIN_ICEPTS - 1] ?
+                         pl[AR5416_PD_GAIN_ICEPTS - 1] : pr[AR5416_PD_GAIN_ICEPTS - 1];
+            if (max_pwr[i] < min_pwr[i] ||
+                (max_pwr[i] - min_pwr[i]) / 2 >= AR5416_MAX_PWR_RANGE_IN_HALF_DB)
+                return -1;
+            fill_vpd_table(min_pwr[i], max_pwr[i], pl, vl, AR5416_PD_GAIN_ICEPTS, vpd_l[i]);
+            fill_vpd_table(min_pwr[i], max_pwr[i], pr, vr, AR5416_PD_GAIN_ICEPTS, vpd_r[i]);
+            for (j = 0; j <= (unsigned)(max_pwr[i] - min_pwr[i]) / 2; j++)
+                vpd_i[i][j] = (uint8_t)interpolate(freq_bin, pier_ch[idx_l], pier_ch[idx_r],
+                                                   vpd_l[i][j], vpd_r[i][j]);
+        }
+    }
+
+    k = 0;
+    for (i = 0; i < num_xpd; i++) {
+        if (i == num_xpd - 1)
+            bounds[i] = (uint16_t)(max_pwr[i] / 2);
+        else
+            bounds[i] = (uint16_t)((max_pwr[i] + min_pwr[i + 1]) / 4);
+        if (bounds[i] > MAX_RATE_POWER)
+            bounds[i] = MAX_RATE_POWER;
+
+        if (i == 0)
+            ss = 0 - (min_pwr[i] / 2);       /* AR_SREV_9280_20_OR_LATER */
+        else
+            ss = (bounds[i - 1] - (min_pwr[i] / 2)) - (int)overlap + 1;   /* minDelta = 0 */
+
+        vpd_step = (int16_t)(vpd_i[i][1] - vpd_i[i][0]);
+        vpd_step = (int16_t)(vpd_step < 1 ? 1 : vpd_step);
+
+        while (ss < 0 && k < AR5416_NUM_PDADC_VALUES - 1) {
+            tmp = (int16_t)(vpd_i[i][0] + ss * vpd_step);
+            pdadc[k++] = (uint8_t)(tmp < 0 ? 0 : tmp);
+            ss++;
+        }
+
+        size_curr = (uint8_t)((max_pwr[i] - min_pwr[i]) / 2 + 1);
+        tgt_index = (uint8_t)(bounds[i] + overlap - (min_pwr[i] / 2));
+        max_index = tgt_index < size_curr ? tgt_index : size_curr;
+
+        while (ss < (int)max_index && k < AR5416_NUM_PDADC_VALUES - 1)
+            pdadc[k++] = vpd_i[i][ss++];
+
+        if (size_curr < 2)
+            return -1;
+        vpd_step = (int16_t)(vpd_i[i][size_curr - 1] - vpd_i[i][size_curr - 2]);
+        vpd_step = (int16_t)(vpd_step < 1 ? 1 : vpd_step);
+
+        if (tgt_index >= max_index) {
+            while (ss <= (int)tgt_index && k < AR5416_NUM_PDADC_VALUES - 1) {
+                tmp = (int16_t)(vpd_i[i][size_curr - 1] + (ss - (int)max_index + 1) * vpd_step);
+                pdadc[k++] = (uint8_t)(tmp > 255 ? 255 : tmp);
+                ss++;
+            }
+        }
+    }
+
+    for (; i < AR5416_PD_GAINS_IN_MASK; i++)
+        bounds[i] = 58;                      /* eeprom_4k: pdgain_boundary_default */
+
+    if (k == 0)
+        return -1;
+    while (k < AR5416_NUM_PDADC_VALUES) {
+        pdadc[k] = pdadc[k - 1];
+        k++;
+    }
+    return 0;
+}
+
+/* ath9k_hw_set_4k_power_cal_table, eeprom_4k.c:283-384 (chain 0 only). */
+static void set_4k_power_cal_table(struct ar9285 *ah, int freq_mhz)
+{
+    static uint8_t pdadc[AR5416_NUM_PDADC_VALUES];
+    uint16_t bounds[AR5416_PD_GAINS_IN_MASK];
+    uint16_t overlap, xpd_mask, xpd_vals[AR5416_EEP4K_NUM_PD_GAINS] = { 0, 0 };
+    unsigned num_xpd = 0, i, j;
+
+    if (!(eepb(ah, EEP_OFF_TXMASK) & 1))
+        return;                              /* chain 0 not enabled for tx */
+
+    xpd_mask = eepb(ah, EEP_OFF_XPDGAIN);
+    if ((eepw(ah, EEP_OFF_VERSION) & AR5416_EEP_VER_MINOR_MASK) >= AR5416_EEP_MINOR_VER_2)
+        overlap = eepb(ah, EEP_OFF_PDGAINOVERLAP);
+    else
+        overlap = (uint16_t)((rr32(ah, AR_PHY_TPCRG5) & AR_PHY_TPCRG5_PD_GAIN_OVERLAP) >>
+                             AR_PHY_TPCRG5_PD_GAIN_OVERLAP_S);
+
+    for (i = 1; i <= AR5416_PD_GAINS_IN_MASK; i++) {
+        if ((xpd_mask >> (AR5416_PD_GAINS_IN_MASK - i)) & 1) {
+            if (num_xpd >= AR5416_EEP4K_NUM_PD_GAINS)
+                break;
+            xpd_vals[num_xpd++] = (uint16_t)(AR5416_PD_GAINS_IN_MASK - i);
+        }
+    }
+    if (num_xpd == 0) {
+        kprintf("ar9285: EEPROM xpdGain mask 0x%x selects no PD gain, power table left at INI defaults\n",
+                xpd_mask);
+        return;
+    }
+
+    if (get_gain_boundaries_pdadcs(ah, freq_mhz, overlap, bounds, pdadc, num_xpd) < 0) {
+        kprintf("ar9285: EEPROM power calibration data unusable, power table left at INI defaults\n");
+        return;
+    }
+
+    rmw32(ah, AR_PHY_TPCRG1, SMF((num_xpd - 1) & 0x3, AR_PHY_TPCRG1_NUM_PD_GAIN_S, AR_PHY_TPCRG1_NUM_PD_GAIN),
+          AR_PHY_TPCRG1_NUM_PD_GAIN);
+    rmw32(ah, AR_PHY_TPCRG1, SMF(xpd_vals[0], AR_PHY_TPCRG1_PD_GAIN_1_S, AR_PHY_TPCRG1_PD_GAIN_1),
+          AR_PHY_TPCRG1_PD_GAIN_1);
+    rmw32(ah, AR_PHY_TPCRG1, SMF(xpd_vals[1], AR_PHY_TPCRG1_PD_GAIN_2_S, AR_PHY_TPCRG1_PD_GAIN_2),
+          AR_PHY_TPCRG1_PD_GAIN_2);
+    rmw32(ah, AR_PHY_TPCRG1, 0, AR_PHY_TPCRG1_PD_GAIN_3);
+
+    ww32(ah, AR_PHY_TPCRG5,
+         SMF(overlap, AR_PHY_TPCRG5_PD_GAIN_OVERLAP_S, AR_PHY_TPCRG5_PD_GAIN_OVERLAP) |
+         SMF(bounds[0], AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_1_S, AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_1) |
+         SMF(bounds[1], AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_2_S, AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_2) |
+         SMF(bounds[2], AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_3_S, AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_3) |
+         SMF(bounds[3], AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_4_S, AR_PHY_TPCRG5_PD_GAIN_BOUNDARY_4));
+
+    for (j = 0; j < 32; j++) {
+        uint32_t v = (uint32_t)pdadc[4 * j] | ((uint32_t)pdadc[4 * j + 1] << 8) |
+                     ((uint32_t)pdadc[4 * j + 2] << 16) | ((uint32_t)pdadc[4 * j + 3] << 24);
+        ww32(ah, AR_PHY_PDADC_TBL_BASE + 4 * j, v);
+    }
+}
+
+/* ath9k_hw_4k_set_txpower (eeprom_4k.c:577-697), reduced: the cal table is
+ * ported in full (set_4k_power_cal_table above), but the per-rate target
+ * power table (ath9k_hw_set_4k_power_per_rate_table: CTL/regulatory limits
+ * and the EEPROM target-power tables) is NOT ported. One representative
+ * target of 14 dBm (half-dB units) is written to every rate register. TPC
+ * stays disabled and AR_PHY_POWER_TX_RATE_MAX gets MAX_RATE_POWER (63) as in
+ * the Linux disable-TPC branch. */
+static void set_fixed_txpower(struct ar9285 *ah, int freq_mhz)
+{
     uint32_t p = 28;
     uint32_t v4 = ATH9K_POW_SM(p, 24) | ATH9K_POW_SM(p, 16) | ATH9K_POW_SM(p, 8) | ATH9K_POW_SM(p, 0);
+
+    set_4k_power_cal_table(ah, freq_mhz);
 
     ww32(ah, AR_PHY_POWER_TX_RATE1, v4);
     ww32(ah, AR_PHY_POWER_TX_RATE2, v4);
@@ -944,7 +1232,7 @@ static void set_fixed_txpower(struct ar9285 *ah)
     ww32(ah, AR_PHY_POWER_TX_RATE4, v4);
     ww32(ah, AR_PHY_POWER_TX_RATE5, v4);
     ww32(ah, AR_PHY_POWER_TX_RATE6, v4);
-    ww32(ah, AR_PHY_POWER_TX_RATE_MAX, p); /* TPC disabled: just the max-power field */
+    ww32(ah, AR_PHY_POWER_TX_RATE_MAX, MAX_RATE_POWER);
 }
 
 /* ar5008_hw_init_chain_masks, ar5008_phy.c:590-629. AR9285 is single
@@ -1003,7 +1291,7 @@ static void override_ini(struct ar9285 *ah)
 /* ar5008_hw_process_ini, ar5008_phy.c:704-826. 2.4GHz, non-HT40:
  * freqIndex=2, modesIndex=4 (digest section 2). No iniAddac/iniBB_RfGain/
  * iniModesFastClock for AR9285 (never populated, all no-ops in Linux). */
-static void process_ini(struct ar9285 *ah)
+static void process_ini(struct ar9285 *ah, int freq_mhz)
 {
     unsigned i;
     const uint32_t modes_col = 4;
@@ -1053,7 +1341,7 @@ static void process_ini(struct ar9285 *ah)
     /* ath9k_olc_init: open-loop calibration temperature init, guarded by
      * OLC_FOR_AR9280_20_LATER + AR9287-specific sub-path; AR9285 has no
      * OLC support registered in this port (see set_fixed_txpower) -- no-op. */
-    set_fixed_txpower(ah);
+    set_fixed_txpower(ah, freq_mhz);
 }
 
 /* ar5008_hw_set_rfmode, ar5008_phy.c:829-848. 2.4GHz, and AR9285 satisfies
@@ -1399,7 +1687,7 @@ int ar9285_reset(struct ar9285 *ah, int freq_mhz)
     enable_async_fifo(ah);
 
     kprintf("ar9285: reset: loading INI tables\n");
-    process_ini(ah);
+    process_ini(ah, freq_mhz);
 
     set_rfmode(ah);
 
