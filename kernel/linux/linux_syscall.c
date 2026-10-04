@@ -270,6 +270,8 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
                 struct inode *fi = f->ino;
                 if (!S_ISREG(fi->mode))
                     return -ENODEV;
+                if (fi->lz && inode_materialize(fi) < 0)
+                    return -ENOMEM;
                 if (!fi->shm) {
                     struct shm *ns = shm_new(0);
                     if (!ns)

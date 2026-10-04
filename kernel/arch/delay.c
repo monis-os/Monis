@@ -2,6 +2,7 @@
 #include "hw.h"
 #include "arch.h"
 #include "mm.h"
+#include "lib.h"
 
 #define MMIO_BASE 0xFFFFE00000000000ULL
 
@@ -42,6 +43,31 @@ void *mmio_map(uint64_t phys, uint64_t size)
             return NULL;
     mmio_next += len + PAGE_SIZE;               /* leave an unmapped guard page */
     return (void *)(va + off);
+}
+
+/* WP-216: boot timeline. rdtsc is recorded at each milestone (cheap, works with interrupts
+ * off and before the TSC is calibrated); boot_stamp_report() prints ms since the first stamp. */
+#define MAX_STAMPS 24
+static struct { const char *label; uint64_t tsc; } stamps[MAX_STAMPS];
+static int nstamps, nreported;
+
+void boot_stamp(const char *label)
+{
+    if (nstamps < MAX_STAMPS) {
+        stamps[nstamps].label = label;
+        stamps[nstamps].tsc = rdtsc();
+        nstamps++;
+    }
+}
+
+void boot_stamp_report(void)
+{
+    if (!cpu.tsc_mhz || !nstamps)
+        return;
+    for (; nreported < nstamps; nreported++)
+        kprintf("BOOTTIME: %6lu ms  %s\n",
+                (unsigned long)((stamps[nreported].tsc - stamps[0].tsc) / ((uint64_t)cpu.tsc_mhz * 1000)),
+                stamps[nreported].label);
 }
 
 uint64_t dma_alloc_page(void)

@@ -56,17 +56,17 @@ uint64_t pagecache_shrink(void)
     return n;
 }
 
-/* Returns the physical frame caching page `idx` of `ino` (zero-padded past EOF),
- * or 0 when out of memory. The cache keeps its own reference; callers page_ref
- * the frame for each PTE they map. */
-uint64_t pagecache_get(struct inode *ino, uint64_t idx)
+static uint64_t pc_find(struct inode *ino, uint64_t idx)
 {
-    uint32_t b = hash(ino, idx);
-    for (struct pc_entry *e = buckets[b]; e; e = e->next)
-        if (e->ino == ino && e->idx == idx) {
-            pc_hits++;
+    for (struct pc_entry *e = buckets[hash(ino, idx)]; e; e = e->next)
+        if (e->ino == ino && e->idx == idx)
             return e->frame;
-        }
+    return 0;
+}
+
+/* Inserts a new cache page for (ino, idx) filled with len bytes of src (zero-padded). */
+static uint64_t pc_insert(struct inode *ino, uint64_t idx, const void *src, size_t len)
+{
     struct pc_entry *e = kzalloc(sizeof *e);
     uint64_t pa = e ? pmm_alloc_zero() : 0;
     if (e && !pa) {
@@ -79,13 +79,9 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
         kfree(e);
         return 0;
     }
-    uint64_t off = idx * PAGE_SIZE;
-    if (ino->data && off < ino->size) {
-        uint64_t n = ino->size - off;
-        if (n > PAGE_SIZE)
-            n = PAGE_SIZE;
-        memcpy(P2V(pa), ino->data + off, n);
-    }
+    if (len)
+        memcpy(P2V(pa), src, len > PAGE_SIZE ? PAGE_SIZE : len);
+    uint32_t b = hash(ino, idx);
     e->ino = ino;
     e->idx = idx;
     e->frame = pa;
@@ -95,6 +91,50 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
     pc_total++;
     pc_misses++;
     return pa;
+}
+
+#define LZ_READAHEAD 16     /* pages fetched per miss on a lazy (USB/payload) file: 64 KiB */
+
+/* Returns the physical frame caching page `idx` of `ino` (zero-padded past EOF),
+ * or 0 when out of memory. The cache keeps its own reference; callers page_ref
+ * the frame for each PTE they map. A miss on a lazy payload file reads a whole
+ * readahead window from the medium in one go. */
+uint64_t pagecache_get(struct inode *ino, uint64_t idx)
+{
+    uint64_t fr = pc_find(ino, idx);
+    if (fr) {
+        pc_hits++;
+        return fr;
+    }
+    uint64_t off = idx * PAGE_SIZE;
+    if (ino->lz) {
+        if (off >= ino->size)
+            return pc_insert(ino, idx, NULL, 0);
+        uint64_t n = 1;
+        while (n < LZ_READAHEAD && (idx + n) * PAGE_SIZE < ino->size && !pc_find(ino, idx + n))
+            n++;
+        uint64_t bytes = MIN(n * PAGE_SIZE, ino->size - off);
+        uint8_t *tmp = kmalloc((size_t)bytes);
+        if (!tmp)
+            return 0;
+        if (ino->lz->read(ino->lz, ino->lz_off + off, tmp, (size_t)bytes) < 0) {
+            kfree(tmp);
+            return 0;
+        }
+        uint64_t first = 0;
+        for (uint64_t k = 0; k < n; k++) {
+            uint64_t o = k * PAGE_SIZE;
+            uint64_t f = pc_insert(ino, idx + k, tmp + o, (size_t)MIN((uint64_t)PAGE_SIZE, bytes - o));
+            if (k == 0)
+                first = f;
+        }
+        kfree(tmp);
+        return first;
+    }
+    size_t len = 0;
+    if (ino->data && off < ino->size)
+        len = (size_t)MIN((uint64_t)PAGE_SIZE, ino->size - off);
+    return pc_insert(ino, idx, ino->data ? ino->data + off : NULL, len);
 }
 
 void pagecache_invalidate(struct inode *ino)

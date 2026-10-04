@@ -23,5 +23,6 @@ int blk_register(const char *name, uint64_t sectors, void *ctx,
 int blk_count(void);
 struct blkdev *blk_get(int i);
 bool blk_find_partition(uint8_t type, struct partition *out);
+bool blk_find_partition_nth(uint8_t type, int nth, struct partition *out);   /* WP-216 */
 int part_read(const struct partition *p, uint64_t lba, uint32_t count, void *buf);
 int part_write(const struct partition *p, uint64_t lba, uint32_t count, const void *buf);

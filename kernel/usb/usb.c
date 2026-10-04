@@ -41,11 +41,26 @@ static void hub_attach(struct usb_dev *hub)
     int power_ms = hd[5] * 2;
     for (int p = 1; p <= nports; p++)
         ehci_control(hub, 0x23, 3, 8, (uint16_t)p, NULL, 0);           /* SET_FEATURE(PORT_POWER) */
+    /* A hub that was just reset (we reset its root port) re-detects its downstream devices only
+     * now: a USB stick behind an Intel rate-matching hub can take most of a second to show up. */
     mdelay((uint64_t)MAX(power_ms, 20) + 20);
+    for (int w = 0; w < 50; w++) {
+        bool any = false;
+        for (int p = 1; p <= nports && !any; p++) {
+            uint32_t st;
+            any = port_status(hub, p, &st) && (st & 1);
+        }
+        if (any && w >= 25)
+            break;
+        mdelay(20);
+    }
 
     for (int p = 1; p <= nports; p++) {
         uint32_t st;
-        if (!port_status(hub, p, &st) || !(st & 1))
+        if (!port_status(hub, p, &st))
+            continue;
+        kprintf("USB: hub port %d status %08x\n", p, st);
+        if (!(st & 1))
             continue;
         ehci_control(hub, 0x23, 3, 4, (uint16_t)p, NULL, 0);           /* SET_FEATURE(PORT_RESET) */
         bool done = false;

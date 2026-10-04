@@ -13,6 +13,7 @@
 #include "lib.h"
 #include "arch.h"
 #include "persist.h"
+#include "fs.h"
 #include "net.h"
 #include <monis/theme.h>
 #include <monis/wallpaper.h>
@@ -783,10 +784,19 @@ static void restore(int wi)
     add_damage(win_outer(w));
 }
 
+static void push_toast(const char *title, const char *body, uint32_t accent);
+
 static int launch_app(int app, const char *arg)
 {
     if (!active || app < 0 || app >= APP_COUNT)
         return -1;
+    if (app == APP_FIREFOX) {          /* WP-216: the Firefox files live in the payload image */
+        int perr = 0;
+        if (!vfs_lookup("/linux/opt/firefox/firefox-bin", &perr)) {
+            push_toast("Firefox", "Firefox files not found on this boot medium", ACCENT_BROWSER);
+            return -1;
+        }
+    }
     if (apps[app].gui) {
         char *argv[3] = { (char *)apps[app].path, (char *)arg, NULL };
         return proc_spawn(apps[app].path, argv, arg ? 2 : 1, tty_console(), 1) < 0 ? -1 : 0;
@@ -2793,6 +2803,45 @@ void gui_tick(void)
         compose(damage);
     }
     need_render = false;
+}
+
+/* WP-216: the Rail boot screen, shown from the moment the framebuffer is up until the lock
+ * screen: graphite background, "MONIS" in caps (Inter, letter-spaced) and a thin amber
+ * progress line. permille 0..1000; the first call paints everything, later calls only the line. */
+#define BOOT_BAR_W 240
+void gui_bootscreen(int permille)
+{
+    static bool painted;
+    bool first = !painted;
+    struct surface *b = fb_backbuffer();
+    if (!b || active)
+        return;
+    int bw = b->w, bh = b->h;
+    int bx = bw / 2 - BOOT_BAR_W / 2, by = bh / 2 + 44;
+    if (!painted) {
+        painted = true;
+        gfx_fill(b, 0, 0, bw, bh, THEME_BG_BASE);
+        const char *word = "MONIS";
+        const int track = 10;
+        int tw = 0;
+        char ch[2] = { 0, 0 };
+        for (int i = 0; word[i]; i++) {
+            ch[0] = word[i];
+            tw += text_width(&font_section, ch) + (word[i + 1] ? track : 0);
+        }
+        int x = bw / 2 - tw / 2, y = bh / 2 - font_section.line_h / 2 - 8;
+        for (int i = 0; word[i]; i++) {
+            ch[0] = word[i];
+            text_draw(b, x, y, &font_section, ch, THEME_TEXT_HI);
+            x += text_width(&font_section, ch) + track;
+        }
+        console_suspend();
+    }
+    permille = permille < 0 ? 0 : permille > 1000 ? 1000 : permille;
+    gfx_fill(b, bx, by, BOOT_BAR_W, 2, THEME_LINE);
+    if (permille)
+        gfx_fill(b, bx, by, BOOT_BAR_W * permille / 1000, 2, THEME_ACCENT);
+    fb_blit((struct rect){ 0, first ? 0 : by - 120, bw, first ? bh : 240 });
 }
 
 void gui_init(void)

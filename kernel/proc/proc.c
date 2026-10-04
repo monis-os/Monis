@@ -399,6 +399,8 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
     if (!S_ISREG(ino->mode))
         return -EACCES;
 
+    if (ino->lz && inode_materialize(ino) < 0)
+        return -ENOMEM;
     const uint8_t *data = ino->data;
     uint64_t size = ino->size;
     /* "#!interpreter [arg]": run the interpreter with the script path as its argument
@@ -516,6 +518,7 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
         struct inode *iino = load_overlay_lookup(interp_path, &err);
         if (!iino) goto fail;
         if (!S_ISREG(iino->mode)) { err = -EACCES; goto fail; }
+        if (iino->lz && inode_materialize(iino) < 0) { err = -ENOMEM; goto fail; }
         const uint8_t *idata = iino->data;
         uint64_t isize = iino->size;
         const Elf64_Ehdr *ieh = (const Elf64_Ehdr *)idata;

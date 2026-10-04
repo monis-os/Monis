@@ -64,6 +64,15 @@ struct inode {
     int open_count;
     bool unlinked;
     uint32_t pc_pages;                 /* page-cache pages held for this inode (WP-213) */
+    const struct lazy_src *lz;         /* read-only payload file: data lives at lz_off in the source (WP-216) */
+    uint64_t lz_off;
+};
+
+/* WP-216: file contents that stay on a slow medium (a boot module in memory, or a payload
+ * partition on the boot stick) until first touched. read() returns 0 or -errno and fills
+ * exactly n bytes at byte offset `off` of the source. */
+struct lazy_src {
+    int (*read)(const struct lazy_src *s, uint64_t off, void *buf, size_t n);
 };
 
 struct pipe;
@@ -108,6 +117,13 @@ void file_close(struct file *f);
 int vfs_truncate(struct inode *i, uint64_t size);
 void vfs_iref(struct inode *i);    /* extra reference on an inode (e.g. a file-backed mmap) */
 void vfs_iput(struct inode *i);    /* drop it; frees the inode if unlinked and now unreferenced */
+
+ssize_t inode_read_at(struct inode *i, uint64_t off, void *buf, size_t n);  /* regular-file bytes, lazy or resident */
+int inode_materialize(struct inode *i);    /* pull a lazy file fully into RAM (exec, write, shared mmap) */
+
+/* payload.c (WP-216): the read-only Firefox/CJK payload image */
+bool payload_mount(void);
+bool payload_present(void);
 
 /* pipe.c */
 int pipe_create(struct file **rd, struct file **wr);

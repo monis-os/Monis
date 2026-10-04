@@ -439,6 +439,7 @@ struct file *vfs_open(const char *path, int flags, int *err)
         if (i->shm)
             shm_resize(i->shm, 0);
         pagecache_invalidate(i);
+        i->lz = NULL;
         i->size = 0;
         i->mtime = rtc_now();
         generation++;
@@ -492,9 +493,60 @@ ssize_t vfs_read(struct file *f, void *buf, size_t n)
         return 0;
     if (n > i->size - f->off)
         n = i->size - f->off;
+    if (i->lz) {
+        ssize_t r = inode_read_at(i, f->off, buf, n);
+        if (r > 0)
+            f->off += (uint64_t)r;
+        return r;
+    }
     memcpy(buf, i->data + f->off, n);
     f->off += n;
     return (ssize_t)n;
+}
+
+/* Bytes of a regular file's contents, wherever they live. Lazy files go through the page cache. */
+ssize_t inode_read_at(struct inode *i, uint64_t off, void *buf, size_t n)
+{
+    if (off >= i->size)
+        return 0;
+    if (n > i->size - off)
+        n = i->size - off;
+    if (!i->lz) {
+        memcpy(buf, i->data + off, n);
+        return (ssize_t)n;
+    }
+    uint8_t *out = buf;
+    size_t done = 0;
+    while (done < n) {
+        uint64_t pos = off + done;
+        uint64_t fr = pagecache_get(i, pos / PAGE_SIZE);
+        if (!fr)
+            return done ? (ssize_t)done : -EIO;
+        size_t po = (size_t)(pos % PAGE_SIZE);
+        size_t c = MIN((size_t)PAGE_SIZE - po, n - done);
+        memcpy(out + done, (uint8_t *)P2V(fr) + po, c);
+        done += c;
+    }
+    return (ssize_t)n;
+}
+
+int inode_materialize(struct inode *i)
+{
+    if (!i->lz)
+        return 0;
+    uint8_t *d = kmalloc(i->size ? i->size : 1);
+    if (!d)
+        return -ENOMEM;
+    int r = i->lz->read(i->lz, i->lz_off, d, i->size);
+    if (r < 0) {
+        kfree(d);
+        return r;
+    }
+    pagecache_invalidate(i);
+    i->data = d;
+    i->cap = i->size;
+    i->lz = NULL;
+    return 0;
 }
 
 ssize_t vfs_write(struct file *f, const void *buf, size_t n)
@@ -521,6 +573,8 @@ ssize_t vfs_write(struct file *f, const void *buf, size_t n)
             f->off += (uint64_t)r;
         return r;
     }
+    if (i->lz && inode_materialize(i) < 0)
+        return -ENOSPC;
     if (f->flags & O_APPEND)
         f->off = i->size;
     uint64_t end = f->off + n;
@@ -674,6 +728,8 @@ int vfs_truncate(struct inode *i, uint64_t size)
         return shm_resize(i->shm, size);
     if (size > MAX_FILE_SIZE)
         return -EFBIG;
+    if (i->lz && inode_materialize(i) < 0)
+        return -ENOSPC;
     if (size > i->cap) {
         uint8_t *d = krealloc(i->data, size);
         if (!d)

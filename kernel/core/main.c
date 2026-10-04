@@ -16,6 +16,7 @@
 #include "persist.h"
 #include "net.h"
 #include "hda.h"
+#include "hw.h"
 
 struct bootinfo bootinfo;
 
@@ -167,17 +168,9 @@ static void make_proc_files(void)
     vfs_mkdir_p("/home");
 }
 
-static void wait_ms(uint64_t ms)
-{
-    uint64_t t0 = timer_ticks();
-    sti();
-    while (timer_ticks() - t0 < ms)
-        hlt();
-    cli();
-}
-
 void kmain(uint32_t magic, uint64_t mbi_phys)
 {
+    boot_stamp("kernel entry");
     serial_init();
     if (magic == MB2_BOOTLOADER_MAGIC)
         parse_multiboot(mbi_phys);
@@ -208,6 +201,8 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     boot_ok("Paging: higher-half kernel, %lu MiB direct map",
             (unsigned long)(vmm_hhdm_size() >> 20));
     fb_init();
+    if (fb_backbuffer() && !cmdline_has("text"))
+        gui_bootscreen(40);
 
     pic_init();
     pit_init(1000);
@@ -229,6 +224,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
 
     vfs_init();
     dev_init();
+    boot_stamp("initrd unpack start");
     if (bootinfo.mod_count) {
         uint32_t nf, nd;
         uint64_t before = pmm_free_pages();
@@ -241,6 +237,8 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     } else {
         boot_fail("No initrd was loaded: the system has no programs");
     }
+    boot_stamp("initrd unpack done");
+    gui_bootscreen(400);
     make_proc_files();
 
     sched_init();
@@ -253,9 +251,16 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     pci_scan();
     ehci_init_all();
     persist_init();
+    gui_bootscreen(650);
+    if (payload_mount())
+        boot_stamp("payload mounted");
+    else
+        boot_warn("Payload: not found on the boot medium (Firefox files unavailable)");
     net_init();
     hda_init();
     pci_report();
+    boot_stamp("drivers up (USB, net, audio)");
+    gui_bootscreen(850);
 
     char *init_argv[] = { "/bin/init", NULL };
     int pid = proc_spawn("/bin/init", init_argv, 1, tty_console(), 0);
@@ -266,8 +271,11 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     if (fb_backbuffer() && !cmdline_has("text")) {
         mouse_init();
         boot_ok("Starting the desktop...");
-        wait_ms(1200);
         gui_init();
+        boot_stamp("lock screen up");
+        boot_stamp_report();
+        kprintf("BOOTMEM: %lu MiB free of %lu MiB at the lock screen\n",
+                (unsigned long)(pmm_free_pages() >> 8), (unsigned long)(pmm_total_pages() >> 8));
         {
             char *argv[3] = { "/bin/settings", "--apply", NULL };   /* saved wallpaper + keyboard */
             proc_spawn("/bin/settings", argv, 2, tty_console(), 1);

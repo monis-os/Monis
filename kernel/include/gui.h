@@ -11,6 +11,7 @@ enum { MENU_KEY_UP = 1, MENU_KEY_DOWN, MENU_KEY_ENTER, MENU_KEY_ESC, MENU_KEY_LE
 
 /* gui.c: the desktop (compositor, window manager, taskbar, start menu) */
 void gui_init(void);
+void gui_bootscreen(int permille);     /* WP-216: Rail boot screen + progress line */
 bool gui_active(void);
 void gui_tick(void);
 void gui_mouse(int dx, int dy, uint8_t buttons);
