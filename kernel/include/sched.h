@@ -149,6 +149,7 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
 int proc_fork(void);
 int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t child_tidptr, uint64_t tls);
 #define LX_ENV_MAX 256
+void lx_lock_release(int owner);   /* linux_syscall.c: drop a process's fcntl record locks */
 int proc_exec(const char *path, char *const kargv[], int argc, char *const envp[], int envc);
 NORETURN void task_exit(int code);
 int proc_waitpid(int pid, int *ustatus, int options);

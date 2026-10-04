@@ -61,3 +61,7 @@ user_pref("security.sandbox.content.tempDirSuffix", "monis");
 user_pref("dom.ipc.keepProcessesAlive.web", 0);
 user_pref("layout.frame_rate", 30);
 user_pref("dom.ipc.forkserver.enable", false);
+user_pref("termsofuse.bypassNotification", true);
+user_pref("termsofuse.acceptedVersion", 99);
+user_pref("browser.preonboarding.enabled", false);
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);

@@ -263,9 +263,26 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
         } else {
             if (!f->ino)
                 return -EBADF;
-            if (shared && (vprot & VMA_PROT_WRITE))
-                return -ENODEV;    /* writable MAP_SHARED of a regular file needs a page cache */
-            ino = f->ino;
+            if (shared && (vprot & VMA_PROT_WRITE)) {
+                /* Writable MAP_SHARED of a regular ramfs file (SQLite WAL -shm): move the contents into
+                 * a shared memory object, as /dev/shm files already are, so every mapping and every
+                 * read()/write() sees the same pages. */
+                struct inode *fi = f->ino;
+                if (!S_ISREG(fi->mode))
+                    return -ENODEV;
+                if (!fi->shm) {
+                    struct shm *ns = shm_new(0);
+                    if (!ns)
+                        return -ENOMEM;
+                    if (shm_resize(ns, fi->size) < 0) { shm_unref(ns); return -ENOMEM; }
+                    if (fi->size)
+                        shm_write(ns, 0, fi->data, fi->size);
+                    fi->shm = ns;      /* fi->data stays allocated: a private mapping may still read it */
+                }
+                shm = fi->shm;
+                shm_ref(shm);
+            } else
+                ino = f->ino;
         }
     }
 
@@ -365,6 +382,105 @@ static uint64_t lx_rt_ms(void)
     if (!base)
         base = rtc_now() * 1000 - timer_ticks();
     return base + timer_ticks();
+}
+
+/* ---- advisory record locks: fcntl F_GETLK/F_SETLK/F_SETLKW (+ OFD variants, treated per process) ----
+ * SQLite (Firefox places.sqlite) needs these to take its database locks. Locks live in one
+ * global table keyed by (inode, owner tgid) and are dropped when the owner exits. */
+#define LK_MAX 512
+struct lk { struct inode *ino; int owner; int type; uint64_t s, e; };   /* type: 0 rd, 1 wr, -1 free */
+static struct lk lks[LK_MAX];
+static bool lks_init;
+
+static void lk_init(void)
+{
+    if (lks_init) return;
+    lks_init = true;
+    for (int i = 0; i < LK_MAX; i++) lks[i].type = -1;
+}
+
+static struct lk *lk_conflict(struct inode *ino, int owner, int type, uint64_t s, uint64_t e)
+{
+    for (int i = 0; i < LK_MAX; i++) {
+        struct lk *l = &lks[i];
+        if (l->type < 0 || l->ino != ino || l->owner == owner) continue;
+        if (s < l->e && l->s < e && (type == 1 || l->type == 1)) return l;
+    }
+    return NULL;
+}
+
+static struct lk *lk_slot(void)
+{
+    for (int i = 0; i < LK_MAX; i++) if (lks[i].type < 0) return &lks[i];
+    return NULL;
+}
+
+static int lk_set(struct inode *ino, int owner, int type, uint64_t s, uint64_t e)
+{
+    for (int i = 0; i < LK_MAX; i++) {
+        struct lk *l = &lks[i];
+        if (l->type < 0 || l->ino != ino || l->owner != owner || !(s < l->e && l->s < e)) continue;
+        if (l->s >= s && l->e <= e) { l->type = -1; continue; }
+        if (l->s < s && l->e > e) {
+            struct lk *n = lk_slot();
+            if (!n) return -ENOMEM;
+            *n = *l;
+            n->s = e;
+            l->e = s;
+        } else if (l->s < s) l->e = s;
+        else l->s = e;
+    }
+    if (type == 2) return 0;
+    struct lk *n = lk_slot();
+    if (!n) return -ENOMEM;
+    n->ino = ino; n->owner = owner; n->type = type; n->s = s; n->e = e;
+    return 0;
+}
+
+void lx_lock_release(int owner)
+{
+    if (!lks_init) return;
+    for (int i = 0; i < LK_MAX; i++) if (lks[i].type >= 0 && lks[i].owner == owner) lks[i].type = -1;
+}
+
+struct lx_flock { int16_t l_type, l_whence; int32_t pad; int64_t l_start, l_len; int32_t l_pid; int32_t pad2; };
+
+static int64_t lx_fcntl_lock(struct file *f, uint64_t cmd, uint64_t arg)
+{
+    lk_init();
+    if (!lok(arg, sizeof(struct lx_flock), true)) return -EFAULT;
+    struct lx_flock *fl = (struct lx_flock *)arg;
+    if (!f->ino) return -EBADF;
+    int64_t base;
+    uint64_t fsz = f->ino->shm ? f->ino->shm->size : f->ino->size;
+    switch (fl->l_whence) {
+    case 0: base = 0; break;
+    case 1: base = (int64_t)f->off; break;
+    case 2: base = (int64_t)fsz; break;
+    default: return -EINVAL;
+    }
+    int64_t st = base + fl->l_start, ln = fl->l_len;
+    if (ln < 0) { st += ln; ln = -ln; }
+    if (st < 0) return -EINVAL;
+    uint64_t s = (uint64_t)st, e = ln ? s + (uint64_t)ln : ~0ULL;
+    int type = fl->l_type;           /* F_RDLCK 0, F_WRLCK 1, F_UNLCK 2 */
+    if (type < 0 || type > 2) return -EINVAL;
+    int owner = current->tgid;
+    if (cmd == 5 || cmd == 36) {     /* F_GETLK */
+        struct lk *c = type == 2 ? NULL : lk_conflict(f->ino, owner, type, s, e);
+        if (!c) { fl->l_type = 2; return 0; }
+        fl->l_type = (int16_t)c->type; fl->l_whence = 0; fl->l_start = (int64_t)c->s;
+        fl->l_len = c->e == ~0ULL ? 0 : (int64_t)(c->e - c->s); fl->l_pid = c->owner;
+        return 0;
+    }
+    if (type != 2 && (((f->flags & O_ACCMODE) == O_RDONLY && type == 1) || ((f->flags & O_ACCMODE) == O_WRONLY && type == 0)))
+        return -EBADF;
+    for (;;) {
+        if (type == 2 || !lk_conflict(f->ino, owner, type, s, e)) return lk_set(f->ino, owner, type, s, e);
+        if (cmd == 6 || cmd == 37) return -EAGAIN;
+        if (current->killed) return -EINTR;
+        sleep_ms(5);
+    }
 }
 
 static void log_unimplemented(uint64_t n)
@@ -961,6 +1077,10 @@ void linux_syscall(struct regs *r)
             ret = nfd;
             break;
         }
+        case 5: case 6: case 7:          /* F_GETLK, F_SETLK, F_SETLKW */
+        case 36: case 37: case 38:       /* F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW */
+            ret = lx_fcntl_lock(f, a2, a3);
+            break;
         default:
             ret = lx_fcntl_ext(f, a2, a3);
         }

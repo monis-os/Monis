@@ -871,6 +871,8 @@ void task_exit(int code)
     if (t->pid == 1)
         panic("init exited (status %d)", code);
     if (t->personality == PERS_LINUX && t->pid == t->tgid)
+        lx_lock_release(t->tgid);
+    if (t->personality == PERS_LINUX && t->pid == t->tgid)
         kprintf("linux: pid %d (%s) exited with status 0x%x\n", t->pid, t->name, (unsigned)code);
     /* Wakes a CLONE_VFORK parent blocked in sleep_on(this task) (proc_clone),
      * in case this thread exits without ever exec'ing; a no-op otherwise. */
