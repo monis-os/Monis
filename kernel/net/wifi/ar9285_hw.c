@@ -231,11 +231,17 @@
 /* DMA (hw.c ath9k_hw_set_dma) */
 #define AR_TXCFG                 0x0030
 #define AR_TXCFG_DMASZ_MASK      0x00000007
-#define AR_TXCFG_DMASZ_128B      0x00000003
-#define AR_RXCFG                 0x0004
+#define AR_TXCFG_DMASZ_128B      0x00000005
+#define AR_FTRIG                 0x000003F0
+#define AR_FTRIG_S               4
+#define AR_FTRIG_256B            0x00000040   /* AR9285: tx_trig_level (hw.c:482) */
+#define AR_RXCFG                 0x0034
 #define AR_RXCFG_DMASZ_MASK      0x00000007
-#define AR_RXCFG_DMASZ_128B      0x00000003
-#define AR_RXFIFO_CFG            0x008C
+#define AR_RXCFG_DMASZ_128B      0x00000005
+#define AR_RXFIFO_CFG            0x8114
+#define AR_D0_QCUMASK            0x1000
+#define AR_DQCUMASK(i)           (AR_D0_QCUMASK + ((i) << 2))
+#define AR_NUM_DCU               10
 
 /* PA/offset calibration (ar9002_phy.h / reg.h, AR9285-specific analog regs) */
 #define AR_PHY_AGC_CONTROL       0x9860
@@ -570,15 +576,21 @@ static int set_reset(struct ar9285 *ah, int cold)
     return 0;
 }
 
-/* ath9k_hw_init_pll, hw.c:761-928. AR9285 takes none of the 9485/9565/
- * 9330/9340/9550/9531/9561/9271 special branches: compute the AR5008-family
- * PLL value (ar5008_hw_compute_pll_control, ar5008_phy.c:933-951), write it,
- * settle, then force the derived RTC sleep clock. */
+#define AR_RTC_9160_PLL_DIV      0x000003ff
+#define AR_RTC_9160_PLL_REFDIV   0x00003C00
+#define AR_RTC_9160_PLL_REFDIV_S 10
+
+/* ath9k_hw_init_pll, hw.c:761-930. AR9285 takes none of the 9485/9565/
+ * 9330/9340/9550/9531/9561/9271 special branches: compute the AR9280+ PLL
+ * value (ar9002_hw_compute_pll_control, ar9002_phy.c:304-329, installed over
+ * the AR5008 one by ar9002_hw hw_attach_ops for AR_SREV_9280_20_OR_LATER),
+ * write it, settle, then force the derived RTC sleep clock. */
 static void init_pll(struct ar9285 *ah)
 {
-    /* ar5008_hw_compute_pll_control: 2.4GHz, not half/quarter rate */
-    uint32_t pll = AR_RTC_PLL_REFDIV_5 | AR_RTC_PLL_DIV2;
-    pll |= (0xb << 0) & AR_RTC_PLL_DIV; /* SM(0xb, AR_RTC_PLL_DIV) */
+    /* ar9002_hw_compute_pll_control: 2.4GHz, not half/quarter rate:
+     * ref_div = 5, pll_div = 0x2c -> 0x142c */
+    uint32_t pll = ((5u << AR_RTC_9160_PLL_REFDIV_S) & AR_RTC_9160_PLL_REFDIV) |
+                   (0x2cu & AR_RTC_9160_PLL_DIV);
 
     ww32(ah, AR_RTC_PLL_CONTROL, pll);
     udelay(RTC_PLL_SETTLE_DELAY_US);
@@ -1111,6 +1123,12 @@ static void set_clockrate(struct ar9285 *ah)
  * (INIT_AIFS/CWMIN/CWMAX, mac.h:62-69). */
 static void init_queues(struct ar9285 *ah)
 {
+    int i;
+
+    /* ath9k_hw_init_queues, hw.c:1730-1743: DCU i serves QCU i only */
+    for (i = 0; i < AR_NUM_DCU; i++)
+        ww32(ah, AR_DQCUMASK(i), 1u << i);
+
     ww32(ah, AR_DLCL_IFS(0),
          ((uint32_t)INIT_CWMIN << AR_D_LCL_IFS_CWMIN_S) |
          ((uint32_t)INIT_CWMAX << AR_D_LCL_IFS_CWMAX_S) |
@@ -1151,27 +1169,27 @@ static void init_global_settings(struct ar9285 *ah)
     rmw32(ah, AR_TIME_OUT, (cts << AR_TIME_OUT_CTS_S), 0x3FFFu << AR_TIME_OUT_CTS_S);
 }
 
-/* ath9k_hw_set_dma, hw.c:1048-... (static inline in Linux). AR9285 is not
- * AR_SREV_9300_20_OR_LATER, so: AHB prefetch-read enable, 128B TX/RX DMA
- * chunks, restore TX trigger level (we don't track underrun-adjusted
- * levels, so just (re)apply the INIT_ level via AR_FTRIG's reset value --
- * skip the RMW since the INI already programmed AR_TXCFG's other fields),
- * RX FIFO threshold 0x200, and the AR9285-specific reduced PCU TX buffer
- * usable size. */
-#define AR_AHB_MODE               0x4090
-#define AR_AHB_PREFETCH_RD_EN     0x00000001
-#define AR_9285_PCU_TXBUF_CTRL          0x1804
+/* ath9k_hw_set_dma, hw.c:1193-1265 (static inline in Linux). AR9285 is not
+ * AR_SREV_9300_20_OR_LATER, so: AHB prefetch-read enable (reg.h AR_AHB_MODE
+ * 0x4024, PREFETCH_RD_EN 0x4), 128B TX/RX DMA chunks (value 5), restore the
+ * TX trigger level (ah->tx_trig_level = AR_FTRIG_256B >> AR_FTRIG_S for
+ * AR9285, hw.c:482), RX FIFO threshold 0x200 at 0x8114, and the AR9285
+ * reduced usable PCU TX buffer size at AR_PCU_TXBUF_CTRL 0x8340. */
+#define AR_AHB_MODE               0x4024
+#define AR_AHB_PREFETCH_RD_EN     0x00000004
+#define AR_PCU_TXBUF_CTRL         0x8340
 #define AR_9285_PCU_TXBUF_CTRL_USABLE_SIZE 0x380
 
 static void set_dma(struct ar9285 *ah)
 {
     set_bit32(ah, AR_AHB_MODE, AR_AHB_PREFETCH_RD_EN);
     rmw32(ah, AR_TXCFG, AR_TXCFG_DMASZ_128B, AR_TXCFG_DMASZ_MASK);
+    rmw32(ah, AR_TXCFG, (AR_FTRIG_256B >> AR_FTRIG_S) << AR_FTRIG_S, AR_FTRIG);
     rmw32(ah, AR_RXCFG, AR_RXCFG_DMASZ_128B, AR_RXCFG_DMASZ_MASK);
     ww32(ah, AR_RXFIFO_CFG, 0x200);
     /* AR_SREV_9285(ah): halve the usable PCU TX buffer to avoid
-     * data/delimiter underruns (hw.c:1097-1103). */
-    ww32(ah, AR_9285_PCU_TXBUF_CTRL, AR_9285_PCU_TXBUF_CTRL_USABLE_SIZE);
+     * data/delimiter underruns (hw.c:1245-1250). */
+    ww32(ah, AR_PCU_TXBUF_CTRL, AR_9285_PCU_TXBUF_CTRL_USABLE_SIZE);
 }
 
 /* ar5008_hw_init_bb, ar5008_phy.c:578-588, and ath9k_hw_synth_delay,
@@ -1509,8 +1527,10 @@ void ar9285_tx_desc_fill(struct ar_desc *d, uint32_t buf_phys, uint32_t len, int
     d->link = 0;
     d->data = buf_phys;
 
-    ctl0 = (len & AR_FrameLen) | ((63u << AR_XmitPower0_S) & AR_XmitPower0) | AR_TxIntrReq;
-    ctl1 = (len & AR_FrameLen) /* buf_len[0], same as frame len: single-buffer frame */
+    /* ctl0 FrameLen = pkt_len = fi->framelen = skb->len + FCS_LEN (xmit.c:2938,
+     * 1471); ctl1 buffer length = buf_len[0] = skb->len (xmit.c:1470). */
+    ctl0 = ((len + 4) & AR_FrameLen) | ((63u << AR_XmitPower0_S) & AR_XmitPower0) | AR_TxIntrReq;
+    ctl1 = (len & AR_BufLen) /* buf_len[0]: the buffer, without the FCS the MAC appends */
            | ((0u << AR_FrameType_S) & AR_FrameType); /* ATH9K_PKT_TYPE_NORMAL */
     if (no_ack)
         ctl1 |= AR_NoAck;
