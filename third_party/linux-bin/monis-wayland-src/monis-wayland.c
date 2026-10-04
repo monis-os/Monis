@@ -172,6 +172,11 @@ struct surface {
     int bw, bh;
     int gx, gy, gw, gh;             /* xdg window geometry (excludes client-side shadows) */
     bool mapped;
+    bool xrgb;                      /* buffer is XRGB8888: the alpha byte is undefined, treat as opaque */
+    struct surface *sub_parent;     /* wl_subsurface parent (ROLE_SUB) */
+    int sx, sy;                     /* position in the parent surface coordinates */
+    struct surface *kids[16];       /* subsurfaces, bottom to top */
+    int nkids;
 };
 
 struct toplevel {
@@ -319,6 +324,37 @@ static void ptr_to(struct surface *s, int x, int y)
 }
 
 /* ---- window / present ---- */
+static bool tree_has_kids(struct surface *s)
+{
+    for (int i = 0; i < s->nkids; i++)
+        if (s->kids[i]->mapped && s->kids[i]->base) return true;
+    return false;
+}
+
+/* Blends `ks` (origin ox,oy in the root surface coords) into `out` (root size ow x oh) over the
+ * rectangle x0,y0,x1,y1, then its own subsurfaces on top. */
+static void blend_tree(uint32_t *out, int ow, int oh, struct surface *ks, int ox, int oy, int x0, int y0, int x1, int y1)
+{
+    if (ks->base && ks->mapped) {
+        int ax0 = imax(imax(x0, ox), 0), ay0 = imax(imax(y0, oy), 0);
+        int ax1 = imin(imin(x1, ox + ks->bw), ow), ay1 = imin(imin(y1, oy + ks->bh), oh);
+        for (int j = ay0; j < ay1; j++)
+            for (int i = ax0; i < ax1; i++) {
+                uint32_t sp = ks->base[(j - oy) * ks->bw + (i - ox)], a = ks->xrgb ? 255 : sp >> 24;
+                uint32_t *dp = &out[j * ow + i];
+                if (a == 255) *dp = sp | 0xFF000000u;
+                else if (a) {
+                    uint32_t d = *dp, ia = 255 - a, o = 0;
+                    for (int sh = 0; sh < 24; sh += 8)
+                        o |= (uint32_t)imin(255, (int)((sp >> sh) & 255) + (int)((((d >> sh) & 255) * ia) / 255)) << sh;
+                    *dp = o | 0xFF000000u;
+                }
+            }
+    }
+    for (int i = 0; i < ks->nkids; i++)
+        blend_tree(out, ow, oh, ks->kids[i], ox + ks->kids[i]->sx, oy + ks->kids[i]->sy, x0, y0, x1, y1);
+}
+
 static void present_rect(struct toplevel *t, int x, int y, int w, int h)
 {
     struct surface *s = t->s;
@@ -329,7 +365,7 @@ static void present_rect(struct toplevel *t, int x, int y, int w, int h)
     x = imax(imax(x, 0), gx); y = imax(imax(y, 0), gy);
     if (x1 <= x || y1 <= y) return;
     uint32_t *px = s->base;
-    if (!wl_list_empty(&t->popups)) {
+    if (!wl_list_empty(&t->popups) || tree_has_kids(s)) {
         if (!t->out || t->ow != s->bw || t->oh != s->bh) {
             free(t->out);
             t->out = malloc((size_t)s->bw * s->bh * 4);
@@ -338,6 +374,8 @@ static void present_rect(struct toplevel *t, int x, int y, int w, int h)
             memcpy(t->out, s->base, (size_t)s->bw * s->bh * 4);
         }
         for (int j = y; j < y1; j++) memcpy(&t->out[j * s->bw + x], &s->base[j * s->bw + x], (size_t)(x1 - x) * 4);
+        for (int i = 0; i < s->nkids; i++)
+            blend_tree(t->out, s->bw, s->bh, s->kids[i], s->kids[i]->sx, s->kids[i]->sy, x, y, x1, y1);
         struct popup *p;
         wl_list_for_each(p, &t->popups, link) {
             struct surface *ps = p->s;
@@ -464,6 +502,7 @@ static bool surface_take_buffer(struct surface *s, int *rx, int *ry, int *rw, in
     struct wl_shm_buffer *sb = wl_shm_buffer_get(s->pend_buf);
     if (!sb) return false;
     int w = wl_shm_buffer_get_width(sb), h = wl_shm_buffer_get_height(sb), stride = wl_shm_buffer_get_stride(sb);
+    s->xrgb = wl_shm_buffer_get_format(sb) == WL_SHM_FORMAT_XRGB8888;
     bool full = false;
     if (!s->base || s->bw != w || s->bh != h) {
         free(s->base);
@@ -493,6 +532,16 @@ static void popup_changed(struct popup *p, int x, int y, int w, int h)
     present_rect(p->parent, p->x - p->s->gx + x, p->y - p->s->gy + y, w, h);
 }
 
+/* A subsurface changed: repaint the affected rect of the root toplevel. */
+static void sub_changed(struct surface *s, int x, int y, int w, int h)
+{
+    int ox = 0, oy = 0;
+    struct surface *r = s;
+    while (r->sub_parent) { ox += r->sx; oy += r->sy; r = r->sub_parent; }
+    if (r->tl && r->tl->win)
+        present_rect(r->tl, ox + x, oy + y, w, h);
+}
+
 static void surf_commit(struct wl_client *c, struct wl_resource *r)
 {
     (void)c;
@@ -510,6 +559,10 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
         s->pend_attached = false;
         if (!s->pend_buf) {
             /* null attach: unmap */
+            if (s->role == ROLE_SUB && s->mapped) {
+                s->mapped = false;
+                sub_changed(s, 0, 0, s->bw, s->bh);
+            }
             if (s->role == ROLE_POPUP && s->pu && s->mapped) {
                 struct popup *p = s->pu;
                 s->mapped = false;
@@ -537,6 +590,11 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
                         x = 0; y = 0; w = s->bw; h = s->bh;
                     }
                     present_rect(t, x, y, w, h);
+                } else if (s->role == ROLE_SUB && s->sub_parent) {
+                    bool first = !s->mapped;
+                    s->mapped = true;
+                    if (first) { x = 0; y = 0; w = s->bw; h = s->bh; }
+                    sub_changed(s, x, y, w, h);
                 } else if (s->role == ROLE_POPUP && s->pu) {
                     struct popup *p = s->pu;
                     if (!s->mapped && p->parent) {
@@ -576,6 +634,23 @@ static void surface_resource_destroy(struct wl_resource *r)
     if (S.kbd_surf == s) S.kbd_surf = NULL;
     struct frame_cb *f, *fn;
     wl_list_for_each_safe(f, fn, &s->pend_frames, link) { wl_list_remove(&f->link); wl_list_init(&f->link); }
+    if (s->sub_parent) {
+        struct surface *par = s->sub_parent;
+        bool was = s->mapped;
+        int k = 0;
+        for (int i = 0; i < par->nkids; i++) if (par->kids[i] != s) par->kids[k++] = par->kids[i];
+        par->nkids = k;
+        s->sub_parent = NULL;
+        s->mapped = false;
+        if (was) {
+            struct surface *rt = par;
+            int ox = s->sx, oy = s->sy;
+            while (rt->sub_parent) { ox += rt->sx; oy += rt->sy; rt = rt->sub_parent; }
+            if (rt->tl && rt->tl->win) present_rect(rt->tl, ox, oy, s->bw, s->bh);
+        }
+    }
+    for (int i = 0; i < s->nkids; i++) s->kids[i]->sub_parent = NULL;
+    s->nkids = 0;
     if (s->tl) { s->tl->s = NULL; toplevel_free(s->tl); }
     if (s->pu) {
         struct popup *p = s->pu;
@@ -624,21 +699,50 @@ static void comp_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
 }
 
 /* ---- wl_subcompositor (minimal: roles are accepted, content is not composited) ---- */
-static void sub_pos(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y) { (void)c; (void)r; (void)x; (void)y; }
-static void sub_sib(struct wl_client *c, struct wl_resource *r, struct wl_resource *o) { (void)c; (void)r; (void)o; }
+static void sub_pos(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y)
+{
+    (void)c;
+    struct surface *ss = wl_resource_get_user_data(r);
+    if (!ss) return;
+    ss->sx = x; ss->sy = y;
+    if (ss->mapped) sub_changed(ss, 0, 0, ss->bw, ss->bh);
+}
+static void sub_place(struct surface *ss, struct wl_resource *o, bool above)
+{
+    struct surface *par = ss ? ss->sub_parent : NULL;
+    if (!par) return;
+    struct surface *sib = o ? wl_resource_get_user_data(o) : NULL;
+    int from = -1, to = -1;
+    for (int i = 0; i < par->nkids; i++) { if (par->kids[i] == ss) from = i; if (par->kids[i] == sib) to = i; }
+    if (from < 0) return;
+    for (int i = from; i < par->nkids - 1; i++) par->kids[i] = par->kids[i + 1];
+    par->nkids--;
+    if (sib == par || to < 0) to = above ? par->nkids : 0;
+    else { if (to > from) to--; to = above ? to + 1 : to; }
+    for (int i = par->nkids; i > to; i--) par->kids[i] = par->kids[i - 1];
+    par->kids[to] = ss;
+    par->nkids++;
+    if (ss->mapped) sub_changed(ss, 0, 0, ss->bw, ss->bh);
+}
+static void sub_above(struct wl_client *c, struct wl_resource *r, struct wl_resource *o) { (void)c; sub_place(wl_resource_get_user_data(r), o, true); }
+static void sub_below(struct wl_client *c, struct wl_resource *r, struct wl_resource *o) { (void)c; sub_place(wl_resource_get_user_data(r), o, false); }
 static void sub_mode(struct wl_client *c, struct wl_resource *r) { (void)c; (void)r; }
 static const struct wl_subsurface_interface subsurface_impl = {
-    .destroy = surf_destroy_req, .set_position = sub_pos, .place_above = sub_sib, .place_below = sub_sib,
+    .destroy = surf_destroy_req, .set_position = sub_pos, .place_above = sub_above, .place_below = sub_below,
     .set_sync = sub_mode, .set_desync = sub_mode,
 };
 static void subc_get(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surf, struct wl_resource *parent)
 {
-    (void)parent;
     struct surface *s = wl_resource_get_user_data(surf);
+    struct surface *par = wl_resource_get_user_data(parent);
     s->role = ROLE_SUB;
     struct wl_resource *rr = wl_resource_create(c, &wl_subsurface_interface, wl_resource_get_version(r), id);
     if (!rr) { wl_client_post_no_memory(c); return; }
-    wl_resource_set_implementation(rr, &subsurface_impl, NULL, NULL);
+    wl_resource_set_implementation(rr, &subsurface_impl, s, NULL);
+    if (par && par->nkids < 16) {
+        s->sub_parent = par;
+        par->kids[par->nkids++] = s;
+    }
 }
 static const struct wl_subcompositor_interface subcompositor_impl = { .destroy = surf_destroy_req, .get_subsurface = subc_get };
 static void subc_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
