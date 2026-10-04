@@ -780,8 +780,15 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_prlimit64:
-        if (a4 && lok(a4, 16, true))
-            memset((void *)a4, 0xFF, 16);   /* RLIM_INFINITY, RLIM_INFINITY */
+        if (a4 && lok(a4, 16, true)) {
+            uint64_t *o = (uint64_t *)a4;
+            o[0] = o[1] = ~0ULL;                    /* RLIM_INFINITY */
+            if ((int)a2 == 7)                       /* RLIMIT_NOFILE: a child that closes fds up to the
+                                                     * limit must not spin for 2^63 iterations */
+                o[0] = o[1] = MAX_FDS;
+            else if ((int)a2 == 3)                  /* RLIMIT_STACK */
+                o[0] = 8ULL << 20;
+        }
         ret = 0;
         break;
     case LINUX_SYS_getcwd: {
