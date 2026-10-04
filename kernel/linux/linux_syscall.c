@@ -647,6 +647,11 @@ void linux_syscall(struct regs *r)
         *(uint32_t *)a1 = *(uint32_t *)a2 = *(uint32_t *)a3 = 0;
         ret = 0;
         break;
+    case 74:    /* fsync */
+    case 75:    /* fdatasync */
+    case 141:   /* setpriority */
+        ret = 0;
+        break;
     case 140:   /* getpriority: nice 0 */
         ret = 20;
         break;
