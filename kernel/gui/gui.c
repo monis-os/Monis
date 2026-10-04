@@ -133,7 +133,7 @@ struct app_def {
 
 static const struct app_def apps[APP_ALL] = {
     [APP_TERMINAL] = { "Terminal",       "/bin/sh",         NULL, NULL, ICON_TERMINAL, false, true,  ACCENT_TERMINAL },
-    [APP_BROWSER]  = { "Web Browser",    "/bin/browser",    NULL, NULL, ICON_BROWSER,  true,  true,  ACCENT_BROWSER },
+    [APP_BROWSER]  = { "Web Browser (lite)", "/bin/browser",    NULL, NULL, ICON_BROWSER,  true,  true,  ACCENT_BROWSER },
     [APP_FILES]    = { "Files",          "/bin/files",      NULL, NULL, ICON_FILES,    true,  true,  ACCENT_FILES },
     [APP_NOTES]    = { "Notes",          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true,  true,  ACCENT_NOTES_PINK },
     [APP_CALC]     = { "Calculator",     "/bin/calculator", NULL, NULL, ICON_CALC,     true,  true,  ACCENT_CALC },
@@ -141,6 +141,7 @@ static const struct app_def apps[APP_ALL] = {
     [APP_SETTINGS] = { "Settings",       "/bin/settings",   NULL, NULL, ICON_SETTINGS, true,  true,  ACCENT_SETTINGS },
     [APP_SNAKE]    = { "Snake",          "/bin/snake",      NULL, NULL, ICON_SNAKE,    false, false, ACCENT_SNAKE },
     [APP_INFO]     = { "System Info",    "/bin/sh",         "-c", "fetch; sh", ICON_INFO, false, false, ACCENT_INFO },
+    [APP_FIREFOX]  = { "Firefox",        "/linux/usr/bin/firefox", NULL, NULL, ICON_BROWSER, true, true, ACCENT_BROWSER },
     [APP_LINUX]    = { "Linux app",      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
 

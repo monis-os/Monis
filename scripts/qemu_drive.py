@@ -172,6 +172,9 @@ def main():
         elif op == 'mouse':
             dx, dy = map(int, arg.split())
             mouse(dx, dy)
+        elif op == 'scroll':                 # scroll <n>: wheel clicks (positive = down)
+            monitor(f'mouse_move 0 0 {int(arg)}')
+            time.sleep(0.3)
         elif op == 'home':
             home()
         elif op == 'click':
