@@ -24,6 +24,7 @@ ICONS = [
     "battery", "volume", "moon", "back", "forward", "reload", "home", "plus",
     "download", "image", "music", "trash", "palette", "apps", "clock", "access", "display",
     "list", "tiles", "up", "chip", "check", "sort",
+    "mines", "cards", "tiles2048",
 ]
 # Actual rendered pixel sizes for slots ICON_48/ICON_40/ICON_32/ICON_16 (the
 # enum slot names are historical; the Rail spec renders icons at 28/24/20 for
@@ -129,6 +130,23 @@ def draw_icon(name, size):
     elif name == "snake":
         p.line([(4, 18), (4, 8), (10, 8), (10, 16), (17, 16)])
         p.circle(19.4, 16, 2.4, fill=None, outline=WHITE, width=2.0)
+    elif name == "mines":                                  # mine: ring with spikes
+        p.circle(12, 12, 5.2, fill=None, outline=WHITE, width=2.0)
+        for a in range(0, 360, 45):
+            r0, r1 = 7.4, 10.3
+            ca, sa = math.cos(math.radians(a)), math.sin(math.radians(a))
+            p.line([(12 + r0 * ca, 12 + r0 * sa), (12 + r1 * ca, 12 + r1 * sa)])
+        p.circle(10.4, 10.4, 1.0)
+    elif name == "cards":                                  # two playing cards
+        p.poly_outline([(3.5, 19), (3.5, 6.5), (6, 4.2), (12.5, 4.2)], close=False)
+        p.rrect(8.5, 7.5, 20.5, 21, 2.6, width=2.0)
+        p.poly_outline([(14.5, 11.8), (17, 14.6), (14.5, 17.4), (12, 14.6)], width=1.6)
+    elif name == "tiles2048":                              # 2x2 tiles, one filled
+        p.rrect(3, 3, 21, 21, 3.5, width=2.0)
+        p.line([(12, 3.5), (12, 20.5)], width=1.6)
+        p.line([(3.5, 12), (20.5, 12)], width=1.6)
+        p.fill_poly([(5.6, 5.6), (9.6, 5.6), (9.6, 9.6), (5.6, 9.6)])
+        p.fill_poly([(14.4, 14.4), (18.4, 14.4), (18.4, 18.4), (14.4, 18.4)])
     elif name == "info":
         p.circle(12, 12, 9, fill=None, outline=WHITE, width=2.0)
         p.circle(12, 7.6, 1.05)

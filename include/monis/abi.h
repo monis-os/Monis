@@ -401,6 +401,7 @@ struct win_event {
 #define WEV_CLOSE      7
 #define WEV_FOCUS      8
 #define WEV_CONTEXT    9   /* right button pressed: x, y in the client area */
+#define WEV_MIDDLE     10  /* middle button pressed: x, y in the client area */
 
 #define WK_UP        0x101
 #define WK_DOWN      0x102

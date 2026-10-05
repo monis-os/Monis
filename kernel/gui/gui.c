@@ -143,6 +143,9 @@ static const struct app_def apps[APP_ALL] = {
     [APP_SNAKE]    = { "Snake",          "/bin/snake",      NULL, NULL, ICON_SNAKE,    false, false, ACCENT_SNAKE },
     [APP_INFO]     = { "System Info",    "/bin/sh",         "-c", "fetch; sh", ICON_INFO, false, false, ACCENT_INFO },
     [APP_FIREFOX]  = { "Firefox",        "/linux/usr/bin/firefox", NULL, NULL, ICON_BROWSER, true, true, ACCENT_BROWSER },
+    [APP_MINES]    = { "Mines",          "/bin/mines",      NULL, NULL, ICON_MINES,    true,  false, ACCENT_GAMES_MINES },
+    [APP_SOLITAIRE] = { "Solitaire",     "/bin/solitaire",  NULL, NULL, ICON_CARDS,    true,  false, ACCENT_GAMES_CARDS },
+    [APP_2048]     = { "2048",           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
     [APP_LINUX]    = { "Linux app",      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
 
@@ -1002,7 +1005,10 @@ static void cmdbar_refresh(void)
                 r->kind = RES_APP;
                 r->app = i;
                 strlcpy(r->text, apps[i].name, sizeof r->text);
-                r->sub[0] = 0;
+                if (i == APP_MINES || i == APP_SOLITAIRE || i == APP_2048)
+                    strlcpy(r->sub, "Games", sizeof r->sub);   /* the "Games" group in the command bar */
+                else
+                    r->sub[0] = 0;
             }
         if (q[0])
             for (size_t k = 0; k < ARRAY_SIZE(settings_keywords) && nresults < (int)ARRAY_SIZE(results); k++)
@@ -2616,6 +2622,7 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         return;
     bool down = buttons & 1, was_down = mbuttons & 1;
     bool rdown = buttons & 2, was_rdown = mbuttons & 2;
+    bool mdown = buttons & 4, was_mdown = mbuttons & 4;
     if (locked) {
         mbuttons = buttons;
         if (down && !was_down) {
@@ -2680,6 +2687,13 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         release();
     if (rdown && !was_rdown)
         rclick();
+    if (mdown && !was_mdown && !cmdbar_open && !alttab_open) {
+        struct target t = hit_test(mx, my);
+        if (t.kind == T_WIN && t.part == P_CLIENT && wins[t.index].kind == WIN_APP) {
+            focus(t.index);
+            push_simple(&wins[t.index], WEV_MIDDLE, mx - wins[t.index].x, my - wins[t.index].y - TITLE_H);
+        }
+    }
 }
 
 /* ---- the frame clock ---- */
