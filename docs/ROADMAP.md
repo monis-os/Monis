@@ -32,6 +32,13 @@ compatibility layer (docs/design/linux-compat.md), main laptop = Monster Tulpar 
    kernel module port much later.
 9. Sound: Intel HDA driver (both laptops), Monis sound server, ALSA/PulseAudio compatibility.
 10. Kernel keyboard: deliver Unicode (Turkish ğ ş ı İ) instead of CP437 bytes.
+11. Setup screen / installer (owner request 2026-10-05, later, not now): a Rail-styled setup app on the boot
+    stick that installs Monis onto the internal HDD/SSD for everyday use and publishing. Needs a SATA (AHCI)
+    and later NVMe driver first. Must be very careful with existing systems (the K52JC HDD has Linux Mint):
+    dual-boot by default, a clear partition preview, and an explicit confirmation before anything is
+    written or erased. Until the owner asks for it, Monis never writes to internal disks. The first-boot
+    "Monis Welcome" ideas (wallpaper, keyboard layout, Wi-Fi, user name) can be part of the same flow.
+12. Windows compatibility layer (WCL): Wine on the Linux layer, stages W0-W5, see docs/design/wcl.md.
 
 ## Ideas (to evaluate)
 - "Monis Store"-style app catalog that installs Debian packages into the Linux sysroot.
