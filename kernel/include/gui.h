@@ -4,7 +4,7 @@
 
 struct tty;
 
-enum { APP_TERMINAL, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, APP_SNAKE, APP_INFO, APP_FIREFOX, APP_COUNT,
+enum { APP_TERMINAL, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, APP_SNAKE, APP_INFO, APP_FIREFOX, APP_MINES, APP_SOLITAIRE, APP_2048, APP_COUNT,
        APP_LINUX = APP_COUNT,   /* windows owned by Linux programs via the bridge: not launchable, rail-only */
        APP_DYN = APP_COUNT + 1 };   /* WP-227: APP_DYN.. are rail entries for unknown Wayland app ids */
 #define APP_DYN_MAX 8
