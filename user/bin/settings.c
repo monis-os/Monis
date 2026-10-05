@@ -586,6 +586,19 @@ static void zones_build(void)
                                         k = sizeof z->country - 1;
                                     memcpy(z->country, l2 + 3, k);
                                     z->country[k] = 0;
+                                    /* UTF-8 -> ASCII: the UI font has no accents (C3 xx = U+00C0..U+00FF) */
+                                    {
+                                        static const char lat[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+                                        size_t o2 = 0;
+                                        for (size_t q = 0; q < k && o2 < sizeof z->country - 1; q++) {
+                                            unsigned char ch = (unsigned char)z->country[q];
+                                            if (ch == 0xC3 && q + 1 < k)
+                                                z->country[o2++] = lat[(unsigned char)z->country[++q] - 0x80];
+                                            else if (ch < 0x80)
+                                                z->country[o2++] = (char)ch;
+                                        }
+                                        z->country[o2] = 0;
+                                    }
                                     break;
                                 }
                                 if (!e2)

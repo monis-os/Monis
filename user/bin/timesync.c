@@ -132,11 +132,24 @@ static bool json_zone(const struct http_response *r, char *out)
     p += 10;
     while (*p == ' ' || *p == ':')
         p++;
+    if (*p == '{') {                    /* ipwho.is: "timezone":{"id":"Europe/Berlin",...} */
+        p = strstr(p, "\"id\"");
+        if (!p)
+            return false;
+        p += 4;
+    }
+    while (*p == ' ' || *p == ':')
+        p++;
     if (*p++ != '"')
         return false;
     size_t n = 0;
-    while (*p && *p != '"' && n < TZ_NAME_MAX - 1)
+    while (*p && *p != '"' && n < TZ_NAME_MAX - 1) {
+        if (*p == '\\') {
+            p++;
+            continue;
+        }
         out[n++] = *p++;
+    }
     out[n] = 0;
     return tz_name_ok(out);
 }
@@ -147,22 +160,33 @@ static bool detect_zone(const struct netinfo *ni)
 {
     char name[TZ_NAME_MAX];
     int how = 0;
+    const char *via = "DHCP option 101";
     bool got = false;
     if (ni->tzname[0] && tz_name_ok(ni->tzname)) {
         snprintf(name, sizeof name, "%s", ni->tzname);
         how = TZ_BY_DHCP;
         got = true;
     }
-    for (int k = 0; !got && k < 2; k++) {
+    static const struct { const char *host, *url; int how; bool json; } svc[] = {
+        { "ipapi.co", "https://ipapi.co/timezone", TZ_BY_IPAPI, false },
+        { "worldtimeapi.org", "https://worldtimeapi.org/api/ip", TZ_BY_WORLDTIME, true },
+        /* extra fallbacks: the first two need TLS 1.2 or are often down, Monis speaks TLS 1.3 only */
+        { "ipwho.is", "https://ipwho.is/?fields=timezone", TZ_BY_IPWHO, true },
+        { "ip-api.com", "http://ip-api.com/line/?fields=timezone", TZ_BY_IPAPICOM, false },
+    };
+    for (unsigned k = 0; !got && k < sizeof svc / sizeof svc[0]; k++) {
         struct http_response r;
         memset(&r, 0, sizeof r);
-        const char *url = k == 0 ? "https://ipapi.co/timezone" : "https://worldtimeapi.org/api/ip";
-        int rc = http_get(url, &r, 4096);
-        if (rc == 0 && (k == 0 ? plain_zone(&r, name) : json_zone(&r, name))) {
-            how = k == 0 ? TZ_BY_IPAPI : TZ_BY_WORLDTIME;
+        int rc = http_get(svc[k].url, &r, 4096);
+        if (rc == 0 && (svc[k].json ? json_zone(&r, name) : plain_zone(&r, name))) {
+            how = svc[k].how;
+            via = svc[k].host;
             got = true;
         } else {
-            note("tzdetect: %s failed", k == 0 ? "ipapi.co" : "worldtimeapi.org");
+            char m[100];
+            snprintf(m, sizeof m, "tzdetect: %s failed (%s, error %d, status %d)", svc[k].host,
+                     rc ? http_strerror(rc) : "bad answer", rc, r.status);
+            tz_call(TZ_NOTE, (long)m, 0);
         }
         http_free(&r);
     }
@@ -171,7 +195,9 @@ static bool detect_zone(const struct netinfo *ni)
     char cur[TZ_NAME_MAX];
     tz_get_name(cur, sizeof cur);
     if (!strcmp(cur, name)) {
-        note("tzdetect: zone %s unchanged", name);
+        char m[100];
+        snprintf(m, sizeof m, "tzdetect: zone %s unchanged (via %s)", name, via);
+        tz_call(TZ_NOTE, (long)m, 0);
         return true;
     }
     if (tz_apply(name, how) < 0) {

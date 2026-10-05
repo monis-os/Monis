@@ -70,6 +70,8 @@
 #define TZ_BY_DHCP      2
 #define TZ_BY_IPAPI     3
 #define TZ_BY_WORLDTIME 4
+#define TZ_BY_IPWHO     5
+#define TZ_BY_IPAPICOM  6
 #define NR_SYSCALLS   52
 
 /* errno values (Linux numbering) */

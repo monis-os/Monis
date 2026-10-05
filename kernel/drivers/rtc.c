@@ -196,8 +196,8 @@ int rtc_tz_set(const char *name, int how)
     tz_tried = true;
     int rc = tz_load(name);
     if (rc == 0) {
-        static const char *const by[] = { "chosen by the user", "saved setting", "DHCP option 101", "ipapi.co", "worldtimeapi.org" };
-        kprintf("time: zone %s (%s)\n", name, by[how >= 0 && how <= 4 ? how : 0]);
+        static const char *const by[] = { "chosen by the user", "saved setting", "DHCP option 101", "ipapi.co", "worldtimeapi.org", "ipwho.is", "ip-api.com" };
+        kprintf("time: zone %s (%s)\n", name, by[how >= 0 && how <= 6 ? how : 0]);
     }
     return rc;
 }
