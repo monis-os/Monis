@@ -30,6 +30,7 @@ struct msd {
     uint32_t max_sectors;                       /* current limit per command, halves after errors */
 };
 
+bool usb_legacy_path;
 static struct msd msds[MAX_MSD];
 static int nmsd;
 
@@ -262,7 +263,7 @@ static int msd_read_pages(void *ctx, uint64_t lba, const uint64_t *frames, size_
     msd_lock();
     while (npages && !r) {
         uint32_t pg = (uint32_t)MIN(npages, (size_t)(m->max_sectors / 8));
-        bool direct = true;
+        bool direct = !usb_legacy_path;
         for (uint32_t k = 0; k < pg; k++)
             if (frames[k] >= 0x100000000ULL || (frames[k] & (PAGE_SIZE - 1)))
                 direct = false;
@@ -327,7 +328,7 @@ int msd_attach(struct usb_dev *d, uint8_t iface, uint8_t ep_in, uint16_t mps_in,
     m->iface = iface;
     m->ep_in_addr = ep_in;
     m->ep_out_addr = ep_out;
-    m->max_sectors = MAX_SECTORS;
+    m->max_sectors = usb_legacy_path ? 32 : MAX_SECTORS;
     m->in = ehci_ep_open(d->hc, d->addr, ep_in & 0xF, mps_in, false);
     m->out = ehci_ep_open(d->hc, d->addr, ep_out & 0xF, mps_out, false);
     m->cmd_page = dma_alloc_page();

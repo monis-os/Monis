@@ -79,6 +79,13 @@ int main(void)
          * private bridge syscalls) running so Linux GUI apps can open windows. */
         pid_t wl = -1;
         int wl_starts = 0;
+        /* WP-226: warm the page cache with Firefox's first files (waits, then reads politely) */
+        if (fork() == 0) {
+            setpgid(0, 0);
+            char *wargs[] = { "/bin/warmd", NULL };
+            execv(wargs[0], wargs);
+            _exit(127);
+        }
         for (;;) {
             if (wl < 0 && wl_starts < 5) {
                 wl_starts++;

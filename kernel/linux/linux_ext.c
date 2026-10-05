@@ -14,6 +14,7 @@
 #include "linux_ext.h"
 #include "monis/abi.h"
 #include "gui.h"
+#include "usb.h"
 
 bool lx_ok(uint64_t p, uint64_t n, bool write)
 {
@@ -205,6 +206,7 @@ static int64_t bridge_syscall(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3)
         memcpy(&d, (const void *)a1, sizeof d);
         d.title[sizeof d.title - 1] = 0;
         kprintf("WINDOW: '%s' created at %lu ms\n", d.title, (unsigned long)timer_ticks());   /* WP-226 */
+        usb_stat_log("at window creation");
         return gui_app_create(&d);
     }
     case 1: { /* win_present(id, const struct win_blit *) */
