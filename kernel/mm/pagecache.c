@@ -7,6 +7,7 @@
 #include "mm.h"
 #include "fs.h"
 #include "lib.h"
+#include "usb.h"
 
 #define PC_BUCKETS 8192
 
@@ -93,12 +94,38 @@ static uint64_t pc_insert(struct inode *ino, uint64_t idx, const void *src, size
     return pa;
 }
 
-#define LZ_READAHEAD 16     /* pages fetched per miss on a lazy (USB/payload) file: 64 KiB */
+/* WP-226: readahead on lazy (USB payload) files. The first miss reads 128 KiB; every miss that
+ * continues exactly where the previous window ended grows it 128 KiB -> 512 KiB -> 1 MiB; a miss
+ * anywhere else starts over. Pages are DMA-ed straight from the stick into freshly allocated
+ * page-cache frames. Under memory pressure the window shrinks. */
+#define RA_MIN   32u        /* pages */
+#define RA_MID   128u
+#define RA_MAX   256u
+#define RA_LOW_MEM_PAGES 8192u      /* below 32 MiB free: small windows only */
+
+/* Adds an already filled frame to the cache (the cache owns the reference; the frame is freed on failure). */
+static uint64_t pc_add_frame(struct inode *ino, uint64_t idx, uint64_t pa)
+{
+    struct pc_entry *e = kzalloc(sizeof *e);
+    if (!e) {
+        pmm_free(pa);
+        return 0;
+    }
+    uint32_t b = hash(ino, idx);
+    e->ino = ino;
+    e->idx = idx;
+    e->frame = pa;
+    e->next = buckets[b];
+    buckets[b] = e;
+    ino->pc_pages++;
+    pc_total++;
+    pc_misses++;
+    return pa;
+}
 
 /* Returns the physical frame caching page `idx` of `ino` (zero-padded past EOF),
- * or 0 when out of memory. The cache keeps its own reference; callers page_ref
- * the frame for each PTE they map. A miss on a lazy payload file reads a whole
- * readahead window from the medium in one go. */
+ * or 0 when out of memory or the medium failed. The cache keeps its own reference; callers
+ * page_ref the frame for each PTE they map. */
 uint64_t pagecache_get(struct inode *ino, uint64_t idx)
 {
     uint64_t fr = pc_find(ino, idx);
@@ -110,25 +137,62 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
     if (ino->lz) {
         if (off >= ino->size)
             return pc_insert(ino, idx, NULL, 0);
+        uint32_t win = RA_MIN;
+        if (ino->ra_next && idx == ino->ra_next)
+            win = ino->ra_win >= RA_MID ? RA_MAX : ino->ra_win >= RA_MIN ? RA_MID : RA_MIN;
+        if (!ino->lz->read_pages || usb_legacy_path)
+            win = MIN(win, 16u);                          /* memory-backed source: no gain from big windows */
+        if (pmm_free_pages() < RA_LOW_MEM_PAGES)
+            win = MIN(win, 16u);
+        uint64_t avail = ino->size - off;
         uint64_t n = 1;
-        while (n < LZ_READAHEAD && (idx + n) * PAGE_SIZE < ino->size && !pc_find(ino, idx + n))
+        while (n < win && n * PAGE_SIZE < avail && !pc_find(ino, idx + n))
             n++;
-        uint64_t bytes = MIN(n * PAGE_SIZE, ino->size - off);
-        uint8_t *tmp = kmalloc((size_t)bytes);
-        if (!tmp)
+        uint64_t *frames = kmalloc((size_t)n * sizeof(uint64_t));
+        if (!frames)
             return 0;
-        if (ino->lz->read(ino->lz, ino->lz_off + off, tmp, (size_t)bytes) < 0) {
-            kfree(tmp);
+        uint64_t got = 0;
+        while (got < n) {
+            uint64_t pa = pmm_alloc();
+            if (!pa && pagecache_shrink())
+                pa = pmm_alloc();
+            if (!pa)
+                break;
+            frames[got++] = pa;
+        }
+        if (!got) {
+            kfree(frames);
+            return 0;
+        }
+        n = got;
+        uint64_t nfull = MIN(n, avail / PAGE_SIZE);      /* whole pages that lie inside the file */
+        int rc = 0;
+        if (nfull && ino->lz->read_pages && !((ino->lz_off + off) & 511)) {
+            rc = ino->lz->read_pages(ino->lz, ino->lz_off + off, frames, (size_t)nfull);
+        } else {
+            for (uint64_t k = 0; k < nfull && !rc; k++)
+                rc = ino->lz->read(ino->lz, ino->lz_off + off + k * PAGE_SIZE, P2V(frames[k]), PAGE_SIZE);
+        }
+        if (!rc && n > nfull) {                           /* the last, partial page: zero padded */
+            uint64_t tail = avail - nfull * PAGE_SIZE;
+            memset(P2V(frames[nfull]), 0, PAGE_SIZE);
+            rc = ino->lz->read(ino->lz, ino->lz_off + off + nfull * PAGE_SIZE, P2V(frames[nfull]), (size_t)tail);
+        }
+        if (rc < 0) {
+            for (uint64_t k = 0; k < n; k++)
+                pmm_free(frames[k]);
+            kfree(frames);
             return 0;
         }
         uint64_t first = 0;
         for (uint64_t k = 0; k < n; k++) {
-            uint64_t o = k * PAGE_SIZE;
-            uint64_t f = pc_insert(ino, idx + k, tmp + o, (size_t)MIN((uint64_t)PAGE_SIZE, bytes - o));
+            uint64_t f = pc_add_frame(ino, idx + k, frames[k]);
             if (k == 0)
                 first = f;
         }
-        kfree(tmp);
+        kfree(frames);
+        ino->ra_next = idx + n;
+        ino->ra_win = (uint32_t)win;
         return first;
     }
     size_t len = 0;

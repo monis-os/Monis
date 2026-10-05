@@ -1,13 +1,21 @@
-/* USB mass storage: bulk-only transport with SCSI commands (USB sticks). */
+/* USB mass storage: bulk-only transport with SCSI commands (USB sticks).
+ *
+ * WP-226: reads move up to 120 KiB per READ(10) (the size Linux uses on EHCI), straight into the
+ * caller's pages (page cache) when they are DMA-able, otherwise through a bounce buffer. The
+ * shared state (bounce pages, command page, qTDs) is guarded by a lock instead of switching
+ * interrupts off for the whole transfer, so the timer, audio and input keep running. */
 #include "usb.h"
 #include "blk.h"
 #include "hw.h"
 #include "mm.h"
 #include "lib.h"
 #include "arch.h"
+#include "sched.h"
 #include <monis/abi.h>
 
-#define CHUNK_SECTORS 32                        /* 16 KiB per SCSI command */
+#define MAX_SECTORS   240                       /* 120 KiB per command: 30 pages */
+#define MIN_SECTORS   8                         /* the floor of the back-off: one page */
+#define BOUNCE_PAGES  (MAX_SECTORS / 8)
 #define MAX_MSD 4
 
 struct msd {
@@ -15,27 +23,65 @@ struct msd {
     struct usb_ep *in, *out;
     uint8_t iface, ep_in_addr, ep_out_addr;
     uint32_t tag;
-    uint64_t pages[4];                          /* data bounce buffer */
+    uint64_t pages[BOUNCE_PAGES];               /* data bounce buffer */
     uint64_t cmd_page;                          /* CBW at 0, CSW at 512, replies at 1024 */
     uint64_t blocks;
     uint32_t block_size;
+    uint32_t max_sectors;                       /* current limit per command, halves after errors */
 };
 
+bool usb_legacy_path;
 static struct msd msds[MAX_MSD];
 static int nmsd;
 
-/* One SCSI transfer owns the single set of bounce pages and qTDs: no preemption meanwhile. */
-static inline uint64_t irq_off(void)
+/* WP-226: transfer statistics, shown in /proc/usbstat and the boot log. */
+static struct {
+    uint64_t rbytes, rcmds, wbytes, wcmds, rus, wus, errs, retries, direct_cmds, backoffs;
+} st;
+
+int usb_stat_text(char *buf, size_t cap)
 {
-    uint64_t f = read_rflags();
-    cli();
-    return f;
+    uint64_t rkbs = st.rus ? st.rbytes * 1000000 / st.rus / 1024 : 0;       /* KiB per second */
+    uint64_t cpm = st.rbytes ? st.rcmds * 1048576 / st.rbytes : 0;
+    return ksnprintf(buf, cap,
+                     "read_bytes:  %lu\nread_cmds:   %lu\nread_us:     %lu\nread_MBps:   %lu.%02lu\n"
+                     "read_cmds_per_MiB: %lu\ndirect_dma_cmds: %lu\nwrite_bytes: %lu\nwrite_cmds:  %lu\n"
+                     "write_us:    %lu\nerrors:      %lu\nretries:     %lu\nbackoffs:    %lu\n",
+                     (unsigned long)st.rbytes, (unsigned long)st.rcmds, (unsigned long)st.rus,
+                     (unsigned long)(rkbs / 1024), (unsigned long)((rkbs % 1024) * 100 / 1024),
+                     (unsigned long)cpm, (unsigned long)st.direct_cmds, (unsigned long)st.wbytes,
+                     (unsigned long)st.wcmds, (unsigned long)st.wus, (unsigned long)st.errs,
+                     (unsigned long)st.retries, (unsigned long)st.backoffs);
 }
 
-static inline void irq_back(uint64_t f)
+void usb_stat_log(const char *when)
 {
-    if (f & 0x200)
-        sti();
+    char b[640];
+    usb_stat_text(b, sizeof b);
+    for (char *c = b; *c; c++)
+        if (*c == '\n')
+            *c = ' ';
+    kprintf("USBSTAT (%s): %s\n", when, b);
+}
+
+/* One SCSI transfer owns the single set of bounce pages, command page and qTDs. The kernel is
+ * not preempted while it runs, so the lock only matters if a transfer ever sleeps; it is cheap
+ * and keeps reads and persistence writes from interleaving by construction. Interrupts stay on. */
+static volatile int msd_busy;
+
+static void msd_lock(void)
+{
+    while (__sync_lock_test_and_set(&msd_busy, 1)) {
+        if (current)
+            sleep_ms(1);
+        else
+            cpu_relax();
+    }
+}
+
+static void msd_unlock(void)
+{
+    __sync_lock_release(&msd_busy);
 }
 
 static void put32(uint8_t *p, uint32_t v)
@@ -82,8 +128,11 @@ static void reset_recovery(struct msd *m)
     clear_halt(m, m->out, m->ep_out_addr);
 }
 
-/* One bulk-only transaction. Small replies (<= 1 KiB) land in the command page. */
-static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint32_t len, bool small)
+/* One bulk-only transaction. The data phase uses `pages` from byte `poff` of the first page;
+ * small replies (<= 1 KiB) land in the command page. A data phase that moves fewer bytes than
+ * asked for counts as a failure of a data command (its content would be missing). */
+static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint32_t len,
+               const uint64_t *pages, size_t poff)
 {
     uint8_t *cmd = P2V(m->cmd_page);
     memset(cmd, 0, 31);
@@ -98,13 +147,14 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
         reset_recovery(m);
         return -EIO;
     }
+    int got = 0;
     if (len) {
         struct usb_ep *ep = in ? m->in : m->out;
-        int r = small ? ehci_bulk(ep, in, &m->cmd_page, 1024, len)
-                      : ehci_bulk(ep, in, m->pages, 0, len);
-        if (r == USB_STALL) {
+        got = ehci_bulk(ep, in, pages, poff, len);
+        if (got == USB_STALL) {
             clear_halt(m, ep, in ? m->ep_in_addr : m->ep_out_addr);
-        } else if (r < 0) {
+            got = 0;
+        } else if (got < 0) {
             reset_recovery(m);
             return -EIO;
         }
@@ -119,70 +169,143 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
         reset_recovery(m);
         return -EIO;
     }
-    return csw[12] == 0 ? 0 : -EIO;
+    if (csw[12] != 0)
+        return -EIO;
+    if (len && poff != 1024 && (uint32_t)got != len)    /* bulk data short without an error status */
+        return -EIO;
+    return 0;
+}
+
+static int bot_small(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint32_t len)
+{
+    return bot(m, cdb, cdb_len, in, len, &m->cmd_page, 1024);
 }
 
 static void request_sense(struct msd *m)
 {
     uint8_t cdb[6] = { 0x03, 0, 0, 0, 18, 0 };
-    bot(m, cdb, 6, true, 18, true);
+    bot_small(m, cdb, 6, true, 18);
 }
 
-static int rw(struct msd *m, bool write, uint64_t lba, uint32_t count)
+/* One READ(10)/WRITE(10) of `count` sectors with data in `pages` (page aligned, >= count/8 pages). */
+static int rw(struct msd *m, bool write, uint64_t lba, uint32_t count, const uint64_t *pages)
 {
     uint8_t cdb[10] = { write ? 0x2A : 0x28, 0,
                         (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
                         0, (uint8_t)(count >> 8), (uint8_t)count, 0 };
-    return bot(m, cdb, 10, !write, count * 512, false);
+    uint64_t t0 = tsc_now_us();
+    int r = bot(m, cdb, 10, !write, count * 512, pages, 0);
+    uint64_t dt = tsc_now_us() - t0;
+    if (write) {
+        st.wcmds++;
+        st.wus += dt;
+        if (!r)
+            st.wbytes += (uint64_t)count * 512;
+    } else {
+        st.rcmds++;
+        st.rus += dt;
+        if (!r)
+            st.rbytes += (uint64_t)count * 512;
+    }
+    if (r)
+        st.errs++;
+    return r;
+}
+
+/* rw() with up to three attempts; a command that keeps failing shrinks the command size for
+ * everything that follows (some bridges choke on big transfers), down to one page. */
+static int rw_retry(struct msd *m, bool write, uint64_t lba, uint32_t *count, const uint64_t *pages)
+{
+    for (;;) {
+        int r = -EIO;
+        for (int attempt = 0; attempt < 3 && r; attempt++) {
+            r = rw(m, write, lba, *count, pages);
+            if (r) {
+                st.retries++;
+                request_sense(m);
+            }
+        }
+        if (!r || *count <= MIN_SECTORS || *count % 8)
+            return r;
+        uint32_t half = MAX(MIN_SECTORS, (*count / 2) & ~7u);
+        st.backoffs++;
+        m->max_sectors = half;
+        *count = half;
+    }
 }
 
 static int msd_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
 {
     struct msd *m = ctx;
     uint8_t *out = buf;
-    while (count) {
-        uint32_t n = MIN(count, CHUNK_SECTORS);
-        int r = -EIO;
-        uint64_t fl = irq_off();
-        for (int attempt = 0; attempt < 3 && r; attempt++) {
-            r = rw(m, false, lba, n);
-            if (r)
-                request_sense(m);
-        }
-        if (!r)
-            copy_from_pages(m, out, (size_t)n * 512);
-        irq_back(fl);
+    int r = 0;
+    msd_lock();
+    while (count && !r) {
+        uint32_t n = MIN(count, m->max_sectors);
+        r = rw_retry(m, false, lba, &n, m->pages);       /* n may have shrunk */
         if (r)
-            return r;
+            break;
+        copy_from_pages(m, out, (size_t)n * 512);
         out += (size_t)n * 512;
         lba += n;
         count -= n;
     }
-    return 0;
+    msd_unlock();
+    return r;
+}
+
+/* Whole pages straight into `frames` (physical page addresses, e.g. page-cache pages) when the
+ * controller can address them, else through the bounce buffer. */
+static int msd_read_pages(void *ctx, uint64_t lba, const uint64_t *frames, size_t npages)
+{
+    struct msd *m = ctx;
+    int r = 0;
+    msd_lock();
+    while (npages && !r) {
+        uint32_t pg = (uint32_t)MIN(npages, (size_t)(m->max_sectors / 8));
+        bool direct = !usb_legacy_path;
+        for (uint32_t k = 0; k < pg; k++)
+            if (frames[k] >= 0x100000000ULL || (frames[k] & (PAGE_SIZE - 1)))
+                direct = false;
+        uint32_t n = pg * 8;
+        if (direct) {
+            r = rw_retry(m, false, lba, &n, frames);
+            if (!r)
+                st.direct_cmds++;
+        } else {
+            r = rw_retry(m, false, lba, &n, m->pages);
+            if (!r)
+                for (uint32_t k = 0; k < n / 8; k++)
+                    memcpy(P2V(frames[k]), P2V(m->pages[k]), PAGE_SIZE);
+        }
+        if (r)
+            break;
+        frames += n / 8;
+        npages -= n / 8;
+        lba += n;
+    }
+    msd_unlock();
+    return r;
 }
 
 static int msd_write(void *ctx, uint64_t lba, uint32_t count, const void *buf)
 {
     struct msd *m = ctx;
     const uint8_t *in = buf;
-    while (count) {
-        uint32_t n = MIN(count, CHUNK_SECTORS);
-        int r = -EIO;
-        uint64_t fl = irq_off();
+    int r = 0;
+    msd_lock();
+    while (count && !r) {
+        uint32_t n = MIN(count, m->max_sectors);
         copy_to_pages(m, in, (size_t)n * 512);
-        for (int attempt = 0; attempt < 3 && r; attempt++) {
-            r = rw(m, true, lba, n);
-            if (r)
-                request_sense(m);
-        }
-        irq_back(fl);
+        r = rw_retry(m, true, lba, &n, m->pages);
         if (r)
-            return r;
+            break;
         in += (size_t)n * 512;
         lba += n;
         count -= n;
     }
-    return 0;
+    msd_unlock();
+    return r;
 }
 
 static void trim_copy(char *dst, const uint8_t *src, int n)
@@ -205,39 +328,46 @@ int msd_attach(struct usb_dev *d, uint8_t iface, uint8_t ep_in, uint16_t mps_in,
     m->iface = iface;
     m->ep_in_addr = ep_in;
     m->ep_out_addr = ep_out;
+    m->max_sectors = usb_legacy_path ? 32 : MAX_SECTORS;
     m->in = ehci_ep_open(d->hc, d->addr, ep_in & 0xF, mps_in, false);
     m->out = ehci_ep_open(d->hc, d->addr, ep_out & 0xF, mps_out, false);
     m->cmd_page = dma_alloc_page();
-    for (int i = 0; i < 4; i++)
+    bool ok = m->in && m->out && m->cmd_page;
+    for (int i = 0; i < BOUNCE_PAGES && ok; i++) {
         m->pages[i] = dma_alloc_page();
-    if (!m->in || !m->out || !m->cmd_page || !m->pages[0] || !m->pages[1] || !m->pages[2] || !m->pages[3]) {
+        ok = m->pages[i] != 0;
+    }
+    if (!ok) {
         boot_warn("USB storage: out of resources");
         return -1;
     }
 
+    msd_lock();
     uint8_t *reply = (uint8_t *)P2V(m->cmd_page) + 1024;
     char vendor[9] = "", product[17] = "";
     uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
-    if (bot(m, inquiry, 6, true, 36, true) == 0) {
+    if (bot_small(m, inquiry, 6, true, 36) == 0) {
         trim_copy(vendor, reply + 8, 8);
         trim_copy(product, reply + 16, 16);
     }
     uint8_t tur[6] = { 0 };
     bool ready = false;
     for (int i = 0; i < 20 && !ready; i++) {
-        ready = bot(m, tur, 6, false, 0, true) == 0;
+        ready = bot_small(m, tur, 6, false, 0) == 0;
         if (!ready) {
             request_sense(m);
             mdelay(100);
         }
     }
     uint8_t cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    if (!ready || bot(m, cap, 10, true, 8, true) != 0) {
+    if (!ready || bot_small(m, cap, 10, true, 8) != 0) {
+        msd_unlock();
         boot_warn("USB storage %s %s: not ready", vendor, product);
         return -1;
     }
     m->blocks = (uint64_t)get32be(reply) + 1;
     m->block_size = get32be(reply + 4);
+    msd_unlock();
     if (m->block_size != 512) {
         boot_warn("USB storage %s %s: %u-byte sectors are not supported", vendor, product, m->block_size);
         return -1;
@@ -245,7 +375,10 @@ int msd_attach(struct usb_dev *d, uint8_t iface, uint8_t ep_in, uint16_t mps_in,
     nmsd++;
     char name[48];
     ksnprintf(name, sizeof name, "%s %s", vendor, product);
-    blk_register(name, m->blocks, m, msd_read, msd_write);
-    boot_ok("USB storage: %s, %lu MiB", name, (unsigned long)(m->blocks >> 11));
+    int bi = blk_register(name, m->blocks, m, msd_read, msd_write);
+    if (bi >= 0)
+        blk_set_read_pages(bi, msd_read_pages);
+    boot_ok("USB storage: %s, %lu MiB (up to %u KiB per command)", name, (unsigned long)(m->blocks >> 11),
+            m->max_sectors / 2);
     return 0;
 }
