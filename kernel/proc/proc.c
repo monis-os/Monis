@@ -9,6 +9,7 @@
 #include "futex.h"
 #include "../linux/linux_abi.h"
 #include "linux.h"
+#include <monis/tz.h>
 
 void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image) */
 
@@ -139,7 +140,7 @@ static uint64_t setup_monis_stack(char *const argv[], int argc)
     return sp;
 }
 
-#define LINUX_NENV 12   /* PATH, HOME, TERM + the Wayland session (WP-204) */
+#define LINUX_NENV 13   /* PATH, HOME, TERM + the Wayland session (WP-204) + TZ (WP-223) */
 #define AUXV_MAX   20  /* entries below, plus the terminating AT_NULL pair */
 
 /* Linux SysV ABI initial stack: argc, argv[], NULL, envp[], NULL, auxv[], AT_NULL,
@@ -150,9 +151,11 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
                                    uint64_t interp_base, const char *execfn,
                                    char *const argv[], int argc, char *const cenvp[], int cenvc)
 {
-    static const char *const denvp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux",
+    char tzenv[48];
+    ksnprintf(tzenv, sizeof tzenv, "TZ=%s", tz_table[rtc_tz_get()].posix);
+    const char *const denvp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux",
         "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/tmp/xdg", "GDK_BACKEND=wayland", "XDG_DATA_DIRS=/usr/share", "LANG=C.UTF-8",
-        "GTK_CSD=0", "NO_AT_BRIDGE=1", "GSETTINGS_BACKEND=memory", "GTK_A11Y=none" };
+        "GTK_CSD=0", "NO_AT_BRIDGE=1", "GSETTINGS_BACKEND=memory", "GTK_A11Y=none", tzenv };
     /* execve passes the caller's environment through (cenvp != NULL, possibly
      * empty); only processes spawned by Monis-native parents get the default. */
     char *const *envp = cenvp ? cenvp : (char *const *)denvp;

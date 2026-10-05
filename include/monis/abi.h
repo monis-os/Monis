@@ -35,7 +35,7 @@
 #define SYS_SYSINFO   24  /* sysinfo(struct sysinfo *)                    */
 #define SYS_POWER     25  /* power(POWER_REBOOT | POWER_OFF)              */
 #define SYS_PROCLIST  26  /* proclist(struct procinfo *, max) -> count    */
-#define SYS_GETTIME   27  /* gettime(struct rtc_time * or 0) -> epoch s   */
+#define SYS_GETTIME   27  /* gettime(struct rtc_time * or 0) -> UTC epoch s; the struct gets LOCAL time */
 #define SYS_LSEEK     28
 #define SYS_IOCTL     29  /* ioctl(fd, request, arg)                      */
 #define SYS_DUP       30
@@ -58,7 +58,12 @@
 #define SYS_SOCKOPT     47  /* sockopt(fd, SO_*, value)                               */
 #define SYS_WIFI        48  /* wifi(op, arg, count)                                */
 #define SYS_AUDIO       49  /* audio(op, arg, count): PCM output, see AUDIO_* below   */
-#define NR_SYSCALLS   50
+#define SYS_SETTIME     50  /* settime(epoch_utc, ntp_server_ip or 0): set the wall clock and the CMOS RTC */
+#define SYS_TZ          51  /* tz(op, arg): TZ_GET / TZ_SET zone index, TZ_LAST_SYNC (UTC epoch, 0 never) */
+#define TZ_GET          0
+#define TZ_SET          1
+#define TZ_LAST_SYNC    2
+#define NR_SYSCALLS   52
 
 /* errno values (Linux numbering) */
 #define EPERM         1

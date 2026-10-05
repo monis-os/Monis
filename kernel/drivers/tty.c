@@ -335,7 +335,7 @@ void tty_status_tick(void)
         return;
     char left[128], clock[32], bar[161];
     struct rtc_time tm;
-    rtc_to_time(rtc_now(), &tm);
+    rtc_to_time(rtc_local_now(), &tm);
     uint64_t up = timer_ticks() / 1000;
     uint64_t free_mb = (pmm_free_pages() * PAGE_SIZE) >> 20;
     uint64_t total_mb = (pmm_total_pages() * PAGE_SIZE) >> 20;

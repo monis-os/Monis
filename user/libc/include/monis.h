@@ -9,7 +9,9 @@
 int64_t uptime_ms(void);
 int sysinfo(struct sysinfo *info);
 int proclist(struct procinfo *buf, int max);
-int64_t gettime(struct rtc_time *tm);       /* returns seconds since 1970 */
+int64_t gettime(struct rtc_time *tm);
+int settime(int64_t epoch, uint32_t ntp_ip);    /* set the wall clock (UTC) and the CMOS RTC */
+int64_t tz_call(int op, long arg);          /* TZ_GET / TZ_SET / TZ_LAST_SYNC */       /* returns seconds since 1970 */
 int power(int cmd);                          /* POWER_REBOOT / POWER_OFF */
 int ioctl(int fd, unsigned long req, unsigned long arg);
 int tty_getmode(void);                       /* mode bits of stdin's tty */

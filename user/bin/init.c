@@ -56,6 +56,14 @@ int main(void)
     for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
         mkdir(dirs[i], 0777);
 
+    /* WP-223: SNTP daemon, waits for the network by itself */
+    if (!strstr(si.cmdline, "autotest") && fork() == 0) {
+        setpgid(0, 0);
+        char *targs[] = { "/bin/timesync", NULL };
+        execv(targs[0], targs);
+        _exit(127);
+    }
+
     if (strstr(si.cmdline, "autotest")) {
         printf("\x1b[1;36m[init]\x1b[0m autotest mode: running /bin/selftest\n");
         char *args[] = { "/bin/selftest", NULL };

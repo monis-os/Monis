@@ -1610,7 +1610,7 @@ static void draw_clock_widget(struct surface *s)
     static const char *const mo[12] = { "January", "February", "March", "April", "May", "June", "July",
                                         "August", "September", "October", "November", "December" };
     struct rtc_time tm;
-    rtc_to_time(rtc_now(), &tm);
+    rtc_to_time(rtc_local_now(), &tm);
     char hm[8], date[48];
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
     int mi = tm.month >= 1 && tm.month <= 12 ? (int)tm.month - 1 : 0;
@@ -1646,7 +1646,7 @@ static void draw_lock_screen(struct surface *s)
     gfx_rrect(s, 0, 0, W, H, 0, THEME_BG_BASE, 130);
 
     struct rtc_time tm;
-    rtc_to_time(rtc_now(), &tm);
+    rtc_to_time(rtc_local_now(), &tm);
     char hm[8], date[24];
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
     ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
@@ -1925,7 +1925,7 @@ static void draw_rail(struct surface *s)
     gfx_image_tint(s, (rw - 20) / 2, sr.y + 8, &icons[wifi_icon][ICON_32], TEXT_DIM, 255);
 
     struct rtc_time tm;
-    rtc_to_time(rtc_now(), &tm);
+    rtc_to_time(rtc_local_now(), &tm);
     char hh[4], mm[4], day[4];
     ksnprintf(hh, sizeof hh, "%02u", tm.hour);
     ksnprintf(mm, sizeof mm, "%02u", tm.minute);

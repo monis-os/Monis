@@ -10,6 +10,7 @@
 #include <gui.h>
 #include <monis.h>
 #include <monis/wallpaper.h>
+#include <monis/tz.h>
 
 #define SETTINGS_PATH "/home/.settings"
 #define WIFI_SAVED_PATH "/home/.wifi"
@@ -31,6 +32,7 @@ static int cur_wallpaper = 0;
 static int cur_keymap = KEYMAP_US;
 static int show_icons = 0;
 static int show_clock = 1;
+static int cur_tz = TZ_DEFAULT;      /* index into tz_table */
 static int scroll;
 static int content_h = 600;
 static bool show_hw;                 /* About: the PCI device list is expanded */
@@ -64,6 +66,13 @@ static void load_settings(void)
             show_icons = atoi(line + 11) != 0;
         } else if (strncmp(line, "clock=", 6) == 0) {
             show_clock = atoi(line + 6) != 0;
+        } else if (strncmp(line, "tz=", 3) == 0) {
+            size_t l = strlen(line + 3);
+            while (l && (line[3 + l - 1] == 0x0a || line[3 + l - 1] == 0x0d))
+                line[3 + --l] = 0;
+            for (int i = 0; i < TZ_COUNT; i++)
+                if (!strcmp(line + 3, tz_table[i].file))
+                    cur_tz = i;
         }
     }
     fclose(f);
@@ -78,6 +87,7 @@ static void save_settings(void)
     fprintf(f, "keymap=%s\n", cur_keymap == KEYMAP_TR ? "tr" : "us");
     fprintf(f, "show_icons=%d\n", show_icons);
     fprintf(f, "clock=%d\n", show_clock);
+    fprintf(f, "tz=%s\n", tz_table[cur_tz].file);
     fclose(f);
 }
 
@@ -109,10 +119,34 @@ static void wifi_save_saved(const char *ssid, const char *pass)
     fclose(f);
 }
 
+/* Tells the kernel the zone and gives Linux programs the matching /linux/etc/localtime
+ * (their TZ variable already comes from the kernel). */
+static void apply_tz(void)
+{
+    tz_call(TZ_SET, cur_tz);
+    char src[96];
+    snprintf(src, sizeof src, "/linux/usr/share/zoneinfo/%s", tz_table[cur_tz].file);
+    int in = open(src, O_RDONLY);
+    if (in < 0)
+        return;
+    char buf[4096];
+    ssize_t n = read(in, buf, sizeof buf);
+    close(in);
+    if (n <= 0)
+        return;
+    unlink("/linux/etc/localtime");
+    int out = open("/linux/etc/localtime", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0)
+        return;
+    write(out, buf, (size_t)n);
+    close(out);
+}
+
 /* --apply mode: apply saved settings and exit without opening a window. */
 static int apply_only(void)
 {
     load_settings();
+    apply_tz();
     sys_win_ctl(0, WINCTL_WALLPAPER, (unsigned long)cur_wallpaper);
     FILE *f = fopen(SETTINGS_PATH, "r");
     if (f) {
@@ -466,10 +500,42 @@ static void page_time(struct cc *c)
     struct rtc_time tm;
     memset(&tm, 0, sizeof tm);
     gettime(&tm);
-    char v[64];
-    struct rect r = card(c, 68, "Date and time", "From the computer's clock", 200);
+    char v[64], d[96];
+    int64_t last = tz_call(TZ_LAST_SYNC, 0);
+    if (last > 0) {
+        int64_t loc = last + tz_offset(cur_tz, last);
+        snprintf(d, sizeof d, "Set automatically from the internet: last synced %02d:%02d",
+                 (int)(loc / 3600 % 24), (int)(loc / 60 % 60));
+    } else {
+        snprintf(d, sizeof d, "Set automatically from the internet: not synced yet");
+    }
+    struct rect r = card(c, 68, "Date and time", d, 200);
     snprintf(v, sizeof v, "%02u:%02u   %02u.%02u.%04u", tm.hour, tm.minute, tm.day, tm.month, tm.year);
     value_text(c, r, v, THEME_TEXT);
+    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, "TIME ZONE", THEME_TEXT_DIM);
+    c->y += 34;
+    struct rect zl = card_box(c, 16 + TZ_COUNT * 44);
+    for (int i = 0; i < TZ_COUNT; i++) {
+        struct rect row = { zl.x + 8, zl.y + 8 + i * 44, zl.w - 16, 44 };
+        bool sel = cur_tz == i;
+        text_draw_fit(c->s, row.x + 14, row.y + (row.h - font_ui.line_h) / 2, row.w - 80, &font_ui,
+                      tz_table[i].name, sel ? THEME_TEXT_HI : THEME_TEXT);
+        struct rect dot = { row.x + row.w - 14 - 22, row.y + (row.h - 22) / 2, 22, 22 };
+        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 10, sel ? THEME_ACCENT : THEME_TEXT_FAINT, 255);
+        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 8, THEME_SURFACE_RAISED, 255);
+        if (sel)
+            gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 5, THEME_ACCENT, 255);
+        if (i < TZ_COUNT - 1)
+            gfx_fill(c->s, row.x + 14, row.y + row.h - 1, row.w - 28, 1, THEME_LINE);
+        if (ui_hover(c->ui, row)) {
+            ui_cursor(c->ui, CURSOR_HAND);
+            if (c->ui->pressed && !sel) {
+                cur_tz = i;
+                apply_tz();
+                save_settings();
+            }
+        }
+    }
     text_draw(c->s, c->x + 4, c->y + 8, &font_caps, "KEYBOARD LAYOUT", THEME_TEXT_DIM);
     c->y += 34;
     static const char *const labels[2] = { "English (US)", "Turkish (Q)" };

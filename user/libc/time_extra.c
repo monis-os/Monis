@@ -1,5 +1,7 @@
 /* gmtime/ctime/asctime: civil-calendar math on top of time_t (UTC only,
  * Monis has no timezone database). */
+#include <monis.h>
+#include <monis/tz.h>
 #include <time.h>
 #include <stdio.h>
 #include <string.h>
@@ -95,16 +97,17 @@ char *ctime(const time_t *t)
     return asctime(&tm);
 }
 
-/* Monis: localtime/localtime_r -- Monis has no timezone database, so
- * "local time" is defined to be UTC (same as gmtime/gmtime_r). */
+/* Monis: localtime/localtime_r use the zone chosen in Settings (kernel zone table, WP-223). */
 struct tm *localtime_r(const time_t *t, struct tm *out)
 {
-    return gmtime_r(t, out);
+    time_t shifted = *t + tz_offset((int)tz_call(TZ_GET, 0), (int64_t)*t);
+    return gmtime_r(&shifted, out);
 }
 
 struct tm *localtime(const time_t *t)
 {
-    return gmtime(t);
+    static struct tm tmbuf;
+    return localtime_r(t, &tmbuf);
 }
 
 /* Monis: minimal strftime -- only the conversion specifiers actually used

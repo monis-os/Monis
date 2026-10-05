@@ -3,7 +3,11 @@
 #include "arch.h"
 #include "lib.h"
 
-static uint64_t boot_epoch, boot_ms;
+#include <monis/tz.h>
+
+static uint64_t boot_epoch, boot_ms;     /* UTC epoch seconds at tick boot_ms (wall clock base) */
+static uint64_t last_sync;               /* UTC epoch of the last SNTP sync, 0 = never */
+static int tz_zone = TZ_DEFAULT;
 
 static uint8_t cmos(uint8_t reg)
 {
@@ -109,7 +113,69 @@ void rtc_init(void)
     boot_ms = timer_ticks();
 }
 
+/* Wall clock, always UTC. Monotonic users read timer_ticks() and never see steps. */
 uint64_t rtc_now(void)
 {
     return boot_epoch + (timer_ticks() - boot_ms) / 1000;
+}
+
+uint64_t rtc_now_ms(void)
+{
+    return boot_epoch * 1000 + (timer_ticks() - boot_ms);
+}
+
+static uint8_t to_bcd(uint8_t v)
+{
+    return (uint8_t)((v / 10) << 4 | (v % 10));
+}
+
+/* WP-223: sets the wall clock (UTC) and writes it back to the CMOS RTC (24 h mode). */
+void rtc_set(uint64_t epoch, bool from_ntp)
+{
+    boot_epoch = epoch;
+    boot_ms = timer_ticks();
+    if (from_ntp)
+        last_sync = epoch;
+    struct rtc_time t;
+    rtc_to_time(epoch, &t);
+    uint8_t regb = cmos(0x0B);
+    uint8_t v[7] = { t.second, t.minute, t.hour, t.day, t.month, (uint8_t)(t.year % 100), (uint8_t)(t.year / 100) };
+    if (!(regb & 0x04))
+        for (int i = 0; i < 7; i++)
+            v[i] = to_bcd(v[i]);
+    static const uint8_t regs[7] = { 0x00, 0x02, 0x04, 0x07, 0x08, 0x09, 0x32 };
+    outb(0x70, 0x0B);
+    outb(0x71, regb | 0x80);                              /* SET: stop updates while writing */
+    for (int i = 0; i < 7; i++) {
+        outb(0x70, regs[i]);
+        outb(0x71, v[i]);
+    }
+    outb(0x70, 0x0B);
+    outb(0x71, (uint8_t)(regb & ~0x80));
+}
+
+uint64_t rtc_last_sync(void)
+{
+    return last_sync;
+}
+
+int rtc_tz_get(void)
+{
+    return tz_zone;
+}
+
+void rtc_tz_set(int z)
+{
+    tz_zone = (z >= 0 && z < TZ_COUNT) ? z : TZ_DEFAULT;
+}
+
+/* local wall time as epoch-style seconds (UTC shifted by the zone offset), for display */
+uint64_t rtc_local(uint64_t utc)
+{
+    return (uint64_t)((int64_t)utc + tz_offset(tz_zone, (int64_t)utc));
+}
+
+uint64_t rtc_local_now(void)
+{
+    return rtc_local(rtc_now());
 }

@@ -321,6 +321,8 @@ void net_dhcp_counts(unsigned *discover, unsigned *offer, unsigned *ack)
 
 static void dhcp_send(int type)
 {
+    if (!nd || !nd->link_up(nd))       /* WP-223: nothing goes out while the link is down / not associated */
+        return;
     struct dhcp_msg m;
     memset(&m, 0, sizeof m);
     m.op = 1;
@@ -456,7 +458,29 @@ static void dhcp_start(void)
 
 static void dhcp_timer(uint64_t now)
 {
-    if (dhcp_state == DHCP_OFF || now < dhcp_next)
+    if (dhcp_state == DHCP_OFF)
+        return;
+    /* WP-223: no DHCP traffic before the link is up (Wi-Fi: associated + keys); when it comes
+     * up and we are not bound, start cleanly with a fresh discover. */
+    static struct netdev *link_dev;
+    static bool link_was_up;
+    bool up = nd && nd->link_up(nd);
+    if (nd != link_dev) {
+        link_dev = nd;
+        link_was_up = false;
+    }
+    if (up && !link_was_up && dhcp_state != DHCP_BOUND) {
+        link_was_up = true;
+        dhcp_start();
+        return;
+    }
+    link_was_up = up;
+    if (!up && dhcp_state != DHCP_BOUND) {
+        dhcp_state = DHCP_SELECTING;
+        dhcp_tries = 0;
+        return;
+    }
+    if (now < dhcp_next)
         return;
     dhcp_next = now + 3000;
     switch (dhcp_state) {

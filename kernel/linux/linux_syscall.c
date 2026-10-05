@@ -380,10 +380,7 @@ static int lx_copy_envp(uint64_t uenv, int *envc)
  * tick counter (every other clock is milliseconds since boot). */
 static uint64_t lx_rt_ms(void)
 {
-    static uint64_t base;
-    if (!base)
-        base = rtc_now() * 1000 - timer_ticks();
-    return base + timer_ticks();
+    return rtc_now_ms();     /* WP-223: follows SNTP steps; monotonic clocks stay on timer_ticks() */
 }
 
 /* ---- advisory record locks: fcntl F_GETLK/F_SETLK/F_SETLKW (+ OFD variants, treated per process) ----

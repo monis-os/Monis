@@ -415,9 +415,32 @@ SYSCALL(sys_gettime)
     if (a1) {
         if (!uok(a1, sizeof(struct rtc_time), true))
             return -EFAULT;
-        rtc_to_time(now, (struct rtc_time *)a1);
+        rtc_to_time(rtc_local(now), (struct rtc_time *)a1);   /* local time in the struct, UTC epoch returned */
     }
     return (int64_t)now;
+}
+
+SYSCALL(sys_settime)
+{
+    if (a1 < 946684800ULL)       /* before 2000: nonsense */
+        return -EINVAL;
+    int64_t off = (int64_t)a1 - (int64_t)rtc_now();
+    rtc_set(a1, a2 != 0);
+    if (a2) {
+        uint8_t *ip = (uint8_t *)&a2;       /* network byte order */
+        kprintf("time: synced from %u.%u.%u.%u, offset %ld s\n", ip[0], ip[1], ip[2], ip[3], (long)off);
+    }
+    return 0;
+}
+
+SYSCALL(sys_tz)
+{
+    switch (a1) {
+    case TZ_GET: return rtc_tz_get();
+    case TZ_SET: rtc_tz_set((int)a2); return 0;
+    case TZ_LAST_SYNC: return (int64_t)rtc_last_sync();
+    }
+    return -EINVAL;
 }
 
 SYSCALL(sys_lseek)
@@ -739,6 +762,7 @@ static const syscall_fn syscall_table[NR_SYSCALLS] = {
     [SYS_SENDTO] = sys_sendto,     [SYS_RECVFROM] = sys_recvfrom, [SYS_NETINFO] = sys_netinfo,
     [SYS_SOCKOPT] = sys_sockopt,   [SYS_WIFI] = sys_wifi,
     [SYS_AUDIO] = sys_audio,
+    [SYS_SETTIME] = sys_settime,   [SYS_TZ] = sys_tz,
 };
 
 void syscall_dispatch(struct regs *r)

@@ -44,7 +44,14 @@ void tty_status_tick(void);
 
 /* rtc.c: CMOS real-time clock */
 void rtc_init(void);
-uint64_t rtc_now(void);
+uint64_t rtc_now(void);                  /* UTC epoch seconds */
+uint64_t rtc_now_ms(void);
+void rtc_set(uint64_t epoch, bool from_ntp);   /* set the wall clock and the CMOS RTC */
+uint64_t rtc_last_sync(void);
+int rtc_tz_get(void);
+void rtc_tz_set(int zone);
+uint64_t rtc_local(uint64_t utc);        /* shifted by the zone offset, for display */
+uint64_t rtc_local_now(void);
 void rtc_to_time(uint64_t epoch, struct rtc_time *t);
 uint64_t rtc_from_time(const struct rtc_time *t);
 
