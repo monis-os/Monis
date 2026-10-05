@@ -294,14 +294,18 @@ static int run_bulk(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint
             q->next = PTR_T;
             return (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
         }
-        if (!(tok & TOK_ACTIVE) && (q->next & PTR_T))
-            return USB_OK;                      /* idle: the chain is done, or ended on a short packet */
+        if (!(tok & TOK_ACTIVE) && (q->next & PTR_T) && !(first->token & TOK_ACTIVE))
+            return USB_OK;                     /* idle: the chain is done, or ended on a short packet */
         if (tsc_now_us() > end) {
             /* A transfer that never finishes: stop the controller for good, and wait for it to
              * halt so that it cannot touch the buffers (page-cache pages) any more. */
             h->op[R_USBCMD] &= ~CMD_RUN;
             wait_reg(&h->op[R_USBSTS], STS_HALTED, STS_HALTED, 20000);
             h->dead = true;
+            kprintf("USB: bulk timeout: qh tok=%08x next=%08x cur=%08x ch=%08x sts=%08x\n", q->token, q->next,
+                    q->cur, q->ep_char, h->op[R_USBSTS]);
+            for (struct qtd *t = first; t <= last; t++)
+                kprintf("USB:   qtd %ld tok=%08x next=%08x\n", (long)(t - first), t->token, t->next);
             kprintf("USB: transfer timed out, controller stopped\n");
             return USB_TIMEOUT;
         }

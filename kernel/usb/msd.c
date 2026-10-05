@@ -143,7 +143,9 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
     cmd[12] = in ? 0x80 : 0x00;
     cmd[14] = cdb_len;
     memcpy(cmd + 15, cdb, cdb_len);
-    if (ehci_bulk(m->out, false, &m->cmd_page, 0, 31) != 31) {
+    int cbw = ehci_bulk(m->out, false, &m->cmd_page, 0, 31);
+    if (cbw != 31) {
+        kprintf("USB: CBW failed (%d), op %02x len %u\n", cbw, cdb[0], len);
         reset_recovery(m);
         return -EIO;
     }
@@ -155,6 +157,7 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
             clear_halt(m, ep, in ? m->ep_in_addr : m->ep_out_addr);
             got = 0;
         } else if (got < 0) {
+            kprintf("USB: data phase failed (%d), op %02x len %u\n", got, cdb[0], len);
             reset_recovery(m);
             return -EIO;
         }
@@ -166,6 +169,7 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
     }
     uint8_t *csw = cmd + 512;
     if (r != 13 || get32(csw) != 0x53425355 || get32(csw + 4) != tag || csw[12] == 2) {
+        kprintf("USB: CSW bad (r=%d status=%u), op %02x len %u\n", r, csw[12], cdb[0], len);
         reset_recovery(m);
         return -EIO;
     }
