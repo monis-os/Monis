@@ -456,8 +456,18 @@ static void open_entry(struct ui *ui, int idx)
     struct entry *e = &entries[idx];
     char full[PATH_MAX];
     join_path(full, sizeof full, cwd, e->name);
+    const char *ex = ext_of(e->name);
     if (e->dir) {
         navigate(ui, full, 0);
+    } else if (ext_in(ex, "html htm xhtml")) {
+        /* WP-227: web pages open in Firefox (the old lite browser is gone) */
+        if (access("/linux/opt/firefox/firefox-bin", 0) < 0) {
+            win_notify(NULL, "Firefox", "Firefox files not found on this boot medium");
+        } else {
+            char url[PATH_MAX + 8];
+            snprintf(url, sizeof url, "file://%s", full);
+            spawn("/linux/usr/bin/firefox", url);
+        }
     } else if (e->kind == K_IMAGE) {
         spawn("/bin/imgview", full);
     } else if (e->kind == K_DOC || e->kind == K_CODE || e->kind == K_FILE) {
