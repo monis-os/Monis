@@ -861,6 +861,8 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
     wrmsr(0xC0000101, 0);
     strlcpy(current->name, base_name(path), sizeof current->name);
     strlcpy(current->exe, path, sizeof current->exe);
+    if (strrchr(path, '/') && !strcmp(strrchr(path, '/') + 1, "firefox"))
+        kprintf("EXEC: %s at %lu ms\n", path, (unsigned long)timer_ticks());   /* WP-226: time to first window */
     if (img.personality == PERS_LINUX && argc > 1)
         kprintf("lxexec: pid %d %s %s %s %s %s\n", current->pid, path, argv[1], argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "", argc > 4 ? argv[4] : "");
     set_user_entry(current->tf, &img);
