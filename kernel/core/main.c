@@ -252,9 +252,12 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     ehci_init_all();
     persist_init();
     gui_bootscreen(650);
-    if (payload_mount())
+    if (payload_mount()) {
         boot_stamp("payload mounted");
-    else
+        usb_stat_log("after payload mount");
+        if (cmdline_has("usbbench"))
+            payload_bench(64);
+    } else
         boot_warn("Payload: not found on the boot medium (Firefox files unavailable)");
     net_init();
     hda_init();

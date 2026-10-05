@@ -24,6 +24,35 @@ struct msd {
 static struct msd msds[MAX_MSD];
 static int nmsd;
 
+/* WP-226: transfer statistics, shown in /proc/usbstat and the boot log. */
+static struct {
+    uint64_t rbytes, rcmds, wbytes, wcmds, rus, wus, errs, retries;
+} st;
+
+int usb_stat_text(char *buf, size_t cap)
+{
+    uint64_t rkbs = st.rus ? st.rbytes * 1000000 / st.rus / 1024 : 0;       /* KiB per second */
+    uint64_t cpm = st.rbytes ? st.rcmds * 1048576 / st.rbytes : 0;
+    return ksnprintf(buf, cap,
+                     "read_bytes:  %lu\nread_cmds:   %lu\nread_us:     %lu\nread_MBps:   %lu.%02lu\n"
+                     "read_cmds_per_MiB: %lu\nwrite_bytes: %lu\nwrite_cmds:  %lu\nwrite_us:    %lu\n"
+                     "errors:      %lu\nretries:     %lu\n",
+                     (unsigned long)st.rbytes, (unsigned long)st.rcmds, (unsigned long)st.rus,
+                     (unsigned long)(rkbs / 1024), (unsigned long)((rkbs % 1024) * 100 / 1024),
+                     (unsigned long)cpm, (unsigned long)st.wbytes, (unsigned long)st.wcmds,
+                     (unsigned long)st.wus, (unsigned long)st.errs, (unsigned long)st.retries);
+}
+
+void usb_stat_log(const char *when)
+{
+    char b[512];
+    usb_stat_text(b, sizeof b);
+    for (char *c = b; *c; c++)
+        if (*c == '\n')
+            *c = ' ';
+    kprintf("USBSTAT (%s): %s\n", when, b);
+}
+
 /* One SCSI transfer owns the single set of bounce pages and qTDs: no preemption meanwhile. */
 static inline uint64_t irq_off(void)
 {
@@ -133,7 +162,23 @@ static int rw(struct msd *m, bool write, uint64_t lba, uint32_t count)
     uint8_t cdb[10] = { write ? 0x2A : 0x28, 0,
                         (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
                         0, (uint8_t)(count >> 8), (uint8_t)count, 0 };
-    return bot(m, cdb, 10, !write, count * 512, false);
+    uint64_t t0 = tsc_now_us();
+    int r = bot(m, cdb, 10, !write, count * 512, false);
+    uint64_t dt = tsc_now_us() - t0;
+    if (write) {
+        st.wcmds++;
+        st.wus += dt;
+        if (!r)
+            st.wbytes += (uint64_t)count * 512;
+    } else {
+        st.rcmds++;
+        st.rus += dt;
+        if (!r)
+            st.rbytes += (uint64_t)count * 512;
+    }
+    if (r)
+        st.errs++;
+    return r;
 }
 
 static int msd_read(void *ctx, uint64_t lba, uint32_t count, void *buf)

@@ -20,6 +20,7 @@
 #include "lib.h"
 #include "multiboot2.h"
 #include "hw.h"
+#include "usb.h"
 
 #define PL_PART_TYPE 0x7E
 #define PL_MAGIC     "MONPAYLD"
@@ -207,4 +208,38 @@ bool payload_mount(void)
             return true;
     }
     return false;
+}
+
+/* WP-226: `usbbench` on the kernel command line: read `mib` MiB sequentially from the payload
+ * partition through the block layer and print the USB statistics. Reads only. */
+void payload_bench(uint32_t mib)
+{
+    struct partition p;
+    if (!blk_find_partition_nth(PL_PART_TYPE, 0, &p)) {
+        kprintf("USBBENCH: no payload partition\n");
+        return;
+    }
+    size_t chunk = 1u << 20;
+    uint8_t *buf = kmalloc(chunk);
+    if (!buf) {
+        kprintf("USBBENCH: out of memory\n");
+        return;
+    }
+    uint64_t total = (uint64_t)mib << 11;               /* sectors */
+    if (total > p.sectors)
+        total = p.sectors;
+    uint64_t t0 = tsc_now_us();
+    uint64_t done = 0;
+    int r = 0;
+    while (done < total && !r) {
+        uint32_t n = (uint32_t)MIN(total - done, (uint64_t)(chunk / 512));
+        r = part_read(&p, done, n, buf);
+        done += n;
+    }
+    uint64_t dt = tsc_now_us() - t0;
+    kprintf("USBBENCH: sequential %lu MiB from the payload partition in %lu us = %lu KiB/s, rc=%d\n",
+            (unsigned long)(done >> 11), (unsigned long)dt,
+            (unsigned long)(dt ? (done * 512 * 1000000 / dt) / 1024 : 0), r);
+    usb_stat_log("after bench");
+    kfree(buf);
 }

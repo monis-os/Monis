@@ -583,6 +583,21 @@ $(BIOS_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @sed -e '/payload/d' boot/grub.cfg > $(B)/iso-bios/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-bios > $(B)/grub-mkrescue-bios.log 2>&1 || (cat $(B)/grub-mkrescue-bios.log; exit 1)
 
+# WP-226: BIOS USB image that boots straight into the USB read benchmark (grub.cfg entry 5).
+BENCH_ISO := $(B)/monis-bench.iso
+BENCH_IMG := $(B)/monis-bench.img
+$(BENCH_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
+> @echo "  ISO     $@"
+> @rm -rf $(B)/iso-bench && mkdir -p $(B)/iso-bench/boot/grub
+> @objcopy --strip-debug $(B)/monis.elf $(B)/iso-bench/boot/monis.elf
+> @cp $(B)/initrd.tar $(B)/iso-bench/boot/initrd.tar
+> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=5/' boot/grub.cfg > $(B)/iso-bench/boot/grub/grub.cfg
+> @grub-mkrescue -o $@ $(B)/iso-bench > $(B)/grub-mkrescue-bench.log 2>&1 || (cat $(B)/grub-mkrescue-bench.log; exit 1)
+
+$(BENCH_IMG): $(BENCH_ISO) $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkusbimg.py
+> @echo "  USBIMG  $@"
+> @python3 scripts/mkusbimg.py $(BENCH_ISO) $@ --efi $(B)/BOOTX64.EFI --payload $(PAYLOAD)
+
 $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @echo "  ISO     $@"
 > @rm -rf $(B)/iso-test && mkdir -p $(B)/iso-test/boot/grub

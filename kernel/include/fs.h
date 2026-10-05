@@ -124,6 +124,7 @@ int inode_materialize(struct inode *i);    /* pull a lazy file fully into RAM (e
 /* payload.c (WP-216): the read-only Firefox/CJK payload image */
 bool payload_mount(void);
 bool payload_present(void);
+void payload_bench(uint32_t mib);          /* WP-226 */
 
 /* pipe.c */
 int pipe_create(struct file **rd, struct file **wr);

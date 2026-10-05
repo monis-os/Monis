@@ -36,3 +36,5 @@ int usb_device_count(void);
 /* msd.c: USB mass storage (bulk-only transport, SCSI) */
 int msd_attach(struct usb_dev *d, uint8_t iface, uint8_t ep_in, uint16_t mps_in,
                uint8_t ep_out, uint16_t mps_out);
+int usb_stat_text(char *buf, size_t cap);      /* WP-226: /proc/usbstat */
+void usb_stat_log(const char *when);

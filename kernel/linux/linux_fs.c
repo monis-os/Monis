@@ -2,6 +2,7 @@
  * entries (exe, cwd, fd/N, maps) - WP-203 step 5. */
 #include "arch.h"
 #include "lib.h"
+#include "usb.h"
 #include "sched.h"
 #include "fs.h"
 #include "mm.h"
@@ -176,6 +177,8 @@ static struct file *proc_gen(const char *path, const char *rest)
                       "bogomips\t: %u.00\nclflush size\t: 64\ncache_alignment\t: 64\n"
                       "address sizes\t: 40 bits physical, 48 bits virtual\n\n",
                       cpu.vendor, cpu.family, cpu.model, cpu.brand, cpu.stepping, cpu.tsc_mhz, cpu.tsc_mhz * 2);
+    else if (!strcmp(path, "/proc/usbstat"))
+        w = usb_stat_text(buf, 2048);
     else if (!strcmp(path, "/proc/meminfo")) {
         uint64_t tot = pmm_total_pages() * 4, fr = pmm_free_pages() * 4;
         struct pagecache_stats pc;
