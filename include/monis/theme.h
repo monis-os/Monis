@@ -43,6 +43,9 @@
 #define ACCENT_SETTINGS      0x94A3B8
 #define ACCENT_SNAKE         0xFB923C
 #define ACCENT_INFO          0xF5A524
+#define ACCENT_GAMES_MINES   0xF2706B
+#define ACCENT_GAMES_CARDS   0x4ADE80
+#define ACCENT_GAMES_2048    0xF5A524
 
 /* ---- radii ---- */
 #define THEME_RADIUS_WINDOW  12

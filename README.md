@@ -76,8 +76,8 @@ the ASUS logo for the boot menu, and pick the USB stick.
 
 Things to try:
 
-- **Web Browser:** open a new tab with **Ctrl+T**, close one with **Ctrl+W**. The New Tab
-  page lists some starting points.
+- **Firefox:** open it from the Rail or the command bar, or type "? words" in the command
+  bar to search the web. It needs the payload on the boot medium (about 3 GiB RAM).
 - **Wired Ethernet (JMicron):** just plug in a cable — it gets an IP address automatically.
 - **Wi-Fi:** go to **Settings > Wi-Fi > Scan**, pick your network, and type the password.
   Or from a Terminal: `wifi scan` then `wifi connect "Name" password`. Only **WPA2-Personal**

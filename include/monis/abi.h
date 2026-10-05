@@ -409,6 +409,7 @@ struct wifi_connect {
 
 /* windows of GUI programs */
 #define WIN_RESIZABLE 0x1
+#define WIN_BORDERLESS 0x2   /* no Rail title bar: the client draws its own (WP-227, client-side decorations) */
 
 struct win_desc {
     int32_t  w, h;           /* client area size */
@@ -441,6 +442,7 @@ struct win_event {
 #define WEV_CLOSE      7
 #define WEV_FOCUS      8
 #define WEV_CONTEXT    9   /* right button pressed: x, y in the client area */
+#define WEV_MIDDLE     10  /* middle button pressed: x, y in the client area */
 
 #define WK_UP        0x101
 #define WK_DOWN      0x102
@@ -467,6 +469,17 @@ struct win_event {
 #define WINCTL_CURSOR    7   /* arg = CURSOR_* shape while the pointer is over this window */
 #define WINCTL_SHOW_CLOCK 8  /* id 0, arg = 0/1: desktop clock widget  */
 #define WINCTL_SET_MIN   9   /* arg = (min_w << 16) | min_h (client size) */
+/* WP-227: Wayland bridge (monis-wayland) window management ops */
+#define WINCTL_SET_APP_ID 10 /* arg = const char *: the app id (rail grouping, "firefox", "foot", ...) */
+#define WINCTL_BORDERLESS 11 /* arg = 0/1: drop/restore the Rail title bar (client-side decorations)   */
+#define WINCTL_MOVE      12  /* start an interactive move now (the left button is down)               */
+#define WINCTL_RESIZE    13  /* arg = edges (1 left, 2 right, 4 top, 8 bottom): interactive resize    */
+#define WINCTL_MAXIMIZE  14  /* arg = 1 maximize, 0 restore                                           */
+#define WINCTL_MINIMIZE  15
+/* WEV_RESIZE carries the window state in win_event.buttons */
+#define WSTATE_MAXIMIZED 1
+#define WSTATE_TILED_L   2
+#define WSTATE_TILED_R   4
 #define WINCTL_NOTIFY    6   /* arg = const struct win_notify *: a toast
                                * (docs/design/rail.md #5), tinted with the
                                * calling app's own accent.                */

@@ -66,7 +66,7 @@ search, close, minimise, maximise, back, forward, reload, home, plus.
 - Results (max 8 rows, 40 px each, radius 8, selected row surface.raised with a 2 px amber bar):
   apps (fuzzy name match), settings pages ("wifi", "wallpaper", "display"…), files under /home,
   inline calculator ("21*2" → "= 42", Enter copies), "> cmd" runs a shell command in a new
-  Terminal, "? words" or any unmatched text → "Search the web for …" (opens the browser).
+  Terminal, "? words" or any unmatched text → "Search the web for …" (opens Firefox).
 - Keys: Up/Down, Enter, Esc, Tab cycles result groups. Mouse works on everything.
 
 ## 4. Windows

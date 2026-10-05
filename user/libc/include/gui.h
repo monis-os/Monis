@@ -10,7 +10,7 @@
 /* theme: these UI_* names are the historical app-facing aliases; they now
  * resolve to the Rail tokens (include/monis/theme.h, docs/design/rail.md
  * #1) so every app that still draws with UI_* (calculator, monitor, notes,
- * browser-lite, files, settings) gets the Rail look -- graphite surfaces,
+ * files, settings) gets the Rail look -- graphite surfaces,
  * one amber accent -- instead of the old blue theme, without each call site
  * needing to change. New code should prefer the THEME_* tokens directly. */
 #define UI_BG      THEME_SURFACE_WINDOW

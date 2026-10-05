@@ -24,6 +24,12 @@ int blk_register(const char *name, uint64_t sectors, void *ctx,
     return ndevs++;
 }
 
+void blk_set_read_pages(int index, int (*fn)(void *, uint64_t, const uint64_t *, size_t))
+{
+    if (index >= 0 && index < ndevs)
+        devs[index].read_pages = fn;
+}
+
 int blk_count(void)
 {
     return ndevs;
@@ -80,4 +86,20 @@ int part_write(const struct partition *p, uint64_t lba, uint32_t count, const vo
     if (lba + count > p->sectors)
         return -EINVAL;
     return p->dev->write(p->dev->ctx, p->start + lba, count, buf);
+}
+
+/* WP-226: npages whole pages (8 sectors each) from sector `lba` of the partition into the given
+ * physical frames: direct DMA when the device supports it, page by page otherwise. */
+int part_read_pages(const struct partition *p, uint64_t lba, const uint64_t *frames, size_t npages)
+{
+    if (lba + (uint64_t)npages * 8 > p->sectors)
+        return -EINVAL;
+    if (p->dev->read_pages)
+        return p->dev->read_pages(p->dev->ctx, p->start + lba, frames, npages);
+    for (size_t i = 0; i < npages; i++) {
+        int r = p->dev->read(p->dev->ctx, p->start + lba + i * 8, 8, P2V(frames[i]));
+        if (r < 0)
+            return r;
+    }
+    return 0;
 }

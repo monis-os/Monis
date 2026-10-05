@@ -70,3 +70,5 @@ user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 user_pref("media.cubeb.sandbox", false);
 user_pref("media.cubeb.backend", "alsa");
 user_pref("media.audioipc.enabled", false);
+// WP-227: Firefox draws its own tab strip + window buttons; Monis then leaves its Rail title bar off (client-side decorations)
+user_pref("browser.tabs.inTitlebar", 1);
