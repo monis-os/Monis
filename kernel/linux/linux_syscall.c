@@ -102,7 +102,7 @@ struct inode *lx_lookup_nf(const char *path, int *err)
     return vfs_lookup_nofollow(path, err);
 }
 
-struct file *lx_open(const char *path, int flags, int *err)
+static struct file *lx_open1(const char *path, int flags, int *err)
 {
     struct file *pf = lx_proc_open(path, flags, err);
     if (pf)
@@ -121,6 +121,19 @@ struct file *lx_open(const char *path, int flags, int *err)
             return f;
     }
     return vfs_open(path, flags, err);
+}
+
+struct file *lx_open(const char *path, int flags, int *err)
+{
+    struct file *f = lx_open1(path, flags, err);
+    static const char *const pat[] = { "alsa", "asound", "/snd", "pulse" };   /* WP-228 audio bring-up trace */
+    for (size_t pi = 0; pi < 4; pi++)
+        for (const char *c = path; *c; c++)
+            if (!strncmp(c, pat[pi], strlen(pat[pi]))) {
+                kprintf("lx: open %s -> %s (%d)\n", path, f ? "ok" : "FAILED", f ? 0 : *err);
+                return f;
+            }
+    return f;
 }
 
 static int lx_mkdir(const char *path)
