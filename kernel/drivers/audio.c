@@ -52,6 +52,7 @@ static int32_t master_gain;         /* Q15 */
 static uint32_t lead_frames = LEAD_MIN;
 static int ks_pollers;              /* ALSA emulation: wake poll() waiters every tick while > 0 */
 static uint64_t stat_under, stat_start_tick;
+static int stat_maxact;             /* most streams that played at the same time since boot */
 static struct stream streams[AUDIO_NSTREAMS];
 static bool cfg_dirty;
 static uint64_t cfg_dirty_tick;
@@ -223,8 +224,15 @@ void audio_poll(void)
         }
     }
     bool active = false;
+    int nact = 0;
     for (int i = 0; i < AUDIO_NSTREAMS; i++)
-        active |= stream_has_data(&streams[i]);
+        if (stream_has_data(&streams[i]))
+            nact++;
+    active = nact > 0;
+    if (nact > stat_maxact) {
+        stat_maxact = nact;
+        kprintf("audio: %d streams mixing at once\n", nact);
+    }
     if (!running) {
         streams_reap(now);
         if (!active)
@@ -252,7 +260,7 @@ void audio_poll(void)
     if (ks_pollers > 0)
         wakeup(&poll_chan);                             /* ALSA pollers re-check their free space */
     if (!active && now - last_data_tick > IDLE_MS) {
-        kprintf("audio: idle-stop after %lu ms: mixed %lu bytes, played %lu, %lu underruns\n", (unsigned long)(now - stat_start_tick), (unsigned long)mixed, (unsigned long)hw, (unsigned long)stat_under);
+        kprintf("audio: idle-stop after %lu ms: mixed %lu bytes, played %lu, %lu underruns, lead %u ms, max %d streams\n", (unsigned long)(now - stat_start_tick), (unsigned long)mixed, (unsigned long)hw, (unsigned long)stat_under, lead_frames / 48, stat_maxact);
         ops->stop();
         running = false;
     }
