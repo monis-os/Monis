@@ -19,7 +19,7 @@
 #include "audio.h"
 #include "monis/abi.h"
 
-#define SND_LOG 0
+#define SND_LOG 1
 
 /* ---- ioctl numbers (matched by type and number; the size field is not checked) ---- */
 #define IO_TYPE(r) (((r) >> 8) & 0xFF)
@@ -546,7 +546,7 @@ static int64_t ctl_ioctl(struct snd_pcm *p, uint64_t req, uint64_t arg)
     return -ENOTTY;
 }
 
-int64_t snd_ioctl(struct file *f, uint64_t req, uint64_t arg)
+static int64_t snd_ioctl1(struct file *f, uint64_t req, uint64_t arg)
 {
     struct snd_pcm *p = f->priv;
     if (p->control)
@@ -554,6 +554,18 @@ int64_t snd_ioctl(struct file *f, uint64_t req, uint64_t arg)
     if (IO_TYPE(req) != 'A')
         return -ENOTTY;
     return pcm_ioctl(f, p, req, arg);
+}
+
+int64_t snd_ioctl(struct file *f, uint64_t req, uint64_t arg)
+{
+    int64_t r = snd_ioctl1(f, req, arg);
+#if SND_LOG
+    struct snd_pcm *p = f->priv;
+    if (r < 0 || IO_NR(req) == 0x11)
+        kprintf("snd: %s ioctl %c/0x%02x -> %ld (state %d)\n", p->control ? "ctl" : "pcm", (char)IO_TYPE(req),
+                (unsigned)IO_NR(req), (long)r, p->state);
+#endif
+    return r;
 }
 
 bool snd_is(const struct file *f)
@@ -618,6 +630,9 @@ struct file *snd_open(const char *path, int flags, int *err)
             return NULL;
         }
     }
+#if SND_LOG
+    kprintf("snd: open %s by pid %d\n", path, current->pid);
+#endif
     struct snd_pcm *p = kzalloc(sizeof *p);
     struct file *f = kzalloc(sizeof *f);
     if (!p || !f) {

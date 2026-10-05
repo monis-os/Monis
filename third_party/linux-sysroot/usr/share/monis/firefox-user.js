@@ -65,3 +65,8 @@ user_pref("termsofuse.bypassNotification", true);
 user_pref("termsofuse.acceptedVersion", 99);
 user_pref("browser.preonboarding.enabled", false);
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+
+// WP-228: audio. No audioipc sandbox (the content process opens ALSA itself), ALSA backend (no PulseAudio here)
+user_pref("media.cubeb.sandbox", false);
+user_pref("media.cubeb.backend", "alsa");
+user_pref("media.audioipc.enabled", false);
