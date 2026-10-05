@@ -65,3 +65,5 @@ user_pref("termsofuse.bypassNotification", true);
 user_pref("termsofuse.acceptedVersion", 99);
 user_pref("browser.preonboarding.enabled", false);
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+// WP-227: Firefox draws its own tab strip + window buttons; Monis then leaves its Rail title bar off (client-side decorations)
+user_pref("browser.tabs.inTitlebar", 1);

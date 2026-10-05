@@ -227,7 +227,7 @@ static int64_t bridge_syscall(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3)
             return -EFAULT;
         return gui_app_event((int)a1, (struct win_event *)a2, (int)(int64_t)a3);
     case 3: /* win_ctl(id, op, arg) */
-        if (a2 == WINCTL_SET_TITLE) {
+        if (a2 == WINCTL_SET_TITLE || a2 == WINCTL_SET_APP_ID) {
             char title[PATH_MAX];
             int err = lx_copy_path(title, a3);
             if (err)

@@ -117,6 +117,8 @@ struct gwin {
     int cursor;                       /* WINCTL_CURSOR: shape over the client area */
     int min_w, min_h;                 /* WINCTL_SET_MIN: client size, 0 = default */
     bool dmin;                        /* minimised by Super+D */
+    bool borderless;                  /* WP-227: client-side decorations, no Rail title bar */
+    char appid[32];                   /* WP-227: Wayland app id (WINCTL_SET_APP_ID) */
 };
 
 struct target {
@@ -132,9 +134,8 @@ struct app_def {
     uint32_t accent;                 /* docs/design/rail.md #1 per-app accent */
 };
 
-static const struct app_def apps[APP_ALL] = {
+static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run time for unknown Wayland app ids */
     [APP_TERMINAL] = { "Terminal",       "/bin/sh",         NULL, NULL, ICON_TERMINAL, false, true,  ACCENT_TERMINAL },
-    [APP_BROWSER]  = { "Web Browser (lite)", "/bin/browser",    NULL, NULL, ICON_BROWSER,  true,  true,  ACCENT_BROWSER },
     [APP_FILES]    = { "Files",          "/bin/files",      NULL, NULL, ICON_FILES,    true,  true,  ACCENT_FILES },
     [APP_NOTES]    = { "Notes",          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true,  true,  ACCENT_NOTES_PINK },
     [APP_CALC]     = { "Calculator",     "/bin/calculator", NULL, NULL, ICON_CALC,     true,  true,  ACCENT_CALC },
@@ -250,7 +251,9 @@ static struct rect win_outer(const struct gwin *w)
     int sh = THEME_SHADOW_SIZE_FOCUS + THEME_SHADOW_YOFF;
     return (struct rect){ w->x - sh - 2, w->y - sh - 2, w->w + 2 * sh + 4, w->h + 2 * sh + 8 };
 }
-static struct rect client_rect(const struct gwin *w) { return (struct rect){ w->x, w->y + TITLE_H, w->w, w->h - TITLE_H }; }
+/* height of the Rail title bar of window w: 0 for a borderless (client-decorated) window */
+static int title_h(const struct gwin *w) { return w->borderless ? 0 : TITLE_H; }
+static struct rect client_rect(const struct gwin *w) { int th = title_h(w); return (struct rect){ w->x, w->y + th, w->w, w->h - th }; }
 static struct rect button_rect(const struct gwin *w, int k)
 {
     return (struct rect){ w->x + w->w - (k + 1) * WIN_BTN - 8, w->y + (TITLE_H - WIN_BTN) / 2, WIN_BTN, WIN_BTN };
@@ -629,6 +632,8 @@ static bool app_resize(struct gwin *w, int cw, int ch)
     ev.type = WEV_RESIZE;
     ev.w = cw;
     ev.h = ch;
+    ev.buttons = (w->maximized ? WSTATE_MAXIMIZED : 0) | (w->snapped == 1 ? WSTATE_TILED_L : 0) |
+                 (w->snapped == 2 ? WSTATE_TILED_R : 0);
     push_event(w, &ev);
     return true;
 }
@@ -718,9 +723,9 @@ static void set_geometry(int wi, int x, int y, int ww, int wh)
     add_damage(win_outer(w));
     if (ww != w->w || wh != w->h) {
         if (w->kind == WIN_APP) {
-            if (!app_resize(w, ww, wh - TITLE_H))
+            if (!app_resize(w, ww, wh - title_h(w)))
                 return;
-        } else if (!alloc_term_buffers(w, ww, wh - TITLE_H, true)) {
+        } else if (!alloc_term_buffers(w, ww, wh - title_h(w), true)) {
             return;
         }
     }
@@ -782,6 +787,149 @@ static void restore(int wi)
     }
     focus(wi);
     add_damage(win_outer(w));
+}
+
+
+/* start dragging window wi by its title (or, for a client-decorated window, by whatever the client says
+ * is its title): pops a maximized/snapped window back to its previous size keeping the cursor at the
+ * same relative spot, so the drag continues smoothly. */
+static struct rect cursor_rect(void);
+static void begin_move(int wi)
+{
+    struct gwin *w = &wins[wi];
+    if (w->maximized || w->snapped) {
+        int rel = w->w ? clampi(mx - w->x, 0, w->w) : 0;
+        int frac_num = rel, frac_den = w->w ? w->w : 1;
+        w->maximized = false;
+        w->snapped = 0;
+        set_geometry(wi, w->nx, w->ny, w->nw, w->nh);
+        mx = w->x + w->nw * frac_num / frac_den;
+    }
+    drag_mode = DRAG_MOVE;
+    add_damage(cursor_rect());
+    cursor_shape = CURSOR_MOVE;
+    drag_win = wi;
+    drag_dx = mx - w->x;
+    drag_dy = my - w->y;
+    snap_preview = 0;
+}
+
+static void begin_resize(int wi, int edges)
+{
+    struct gwin *w = &wins[wi];
+    drag_mode = DRAG_RESIZE;
+    drag_win = wi;
+    drag_edges = edges;
+    drag_mx = mx;
+    drag_my = my;
+    drag_start = drag_rect = win_rect(w);
+    add_damage(win_outer(w));
+}
+
+/* ---- Wayland app ids -> rail entries (WP-227) ---- */
+
+static char dyn_id[APP_DYN_MAX][32], dyn_name[APP_DYN_MAX][32];
+
+static bool app_in_use(int app)
+{
+    for (int i = 0; i < MAXWIN; i++)
+        if (wins[i].used && !wins[i].closing && wins[i].app == app)
+            return true;
+    return false;
+}
+
+static bool streq_ci(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        char x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
+        if (x != y)
+            return false;
+    }
+    return !*a && !*b;
+}
+
+/* "foot" -> "Foot", "org.gtk.Demo" -> "Demo", "my-app_x" -> "My app x" */
+static void pretty_appid(char *out, size_t cap, const char *id)
+{
+    const char *p = id, *last = id;
+    for (; *p; p++)
+        if (*p == '.' && p[1])
+            last = p + 1;
+    size_t n = 0;
+    for (; *last && n + 1 < cap; last++, n++) {
+        char c = *last == '-' || *last == '_' ? ' ' : *last;
+        if (n == 0 && c >= 'a' && c <= 'z')
+            c -= 32;
+        out[n] = c;
+    }
+    out[n] = 0;
+    if (!n)
+        strlcpy(out, "Linux app", cap);
+}
+
+/* the rail entry for a Wayland app id: a built-in Linux app ("firefox" -> Firefox), else one entry per
+ * distinct unknown id with a prettified name, else the generic "Linux app" */
+static int app_for_id(const char *id)
+{
+    for (int i = 0; i < APP_COUNT; i++) {
+        const char *path = apps[i].path;
+        if (!path || strncmp(path, "/linux/", 7) != 0)
+            continue;
+        const char *base = path;
+        for (const char *q = path; *q; q++)
+            if (*q == '/')
+                base = q + 1;
+        if (streq_ci(base, id) || (i == APP_FIREFOX && (streq_ci(id, "org.mozilla.firefox") || streq_ci(id, "firefox-esr"))))
+            return i;
+    }
+    for (int k = 0; k < APP_DYN_MAX; k++)
+        if (dyn_id[k][0] && !strcmp(dyn_id[k], id))
+            return APP_DYN + k;
+    for (int k = 0; k < APP_DYN_MAX; k++)
+        if (!app_in_use(APP_DYN + k)) {
+            strlcpy(dyn_id[k], id, sizeof dyn_id[k]);
+            pretty_appid(dyn_name[k], sizeof dyn_name[k], id);
+            apps[APP_DYN + k] = (struct app_def){ dyn_name[k], NULL, NULL, NULL, ICON_APP, false, false, 0x94A3B8 };
+            return APP_DYN + k;
+        }
+    return APP_LINUX;
+}
+
+static void set_appid(struct gwin *w, const char *id)
+{
+    strlcpy(w->appid, id, sizeof w->appid);
+    if (!w->appid[0])
+        return;
+    int a = app_for_id(w->appid);
+    if (a != w->app) {
+        w->app = a;
+        w->icon = apps[a].icon;
+        add_damage(win_outer(w));
+        add_damage(rail_rect());
+    }
+}
+
+static void set_borderless(int wi, bool b)
+{
+    struct gwin *w = &wins[wi];
+    if (w->borderless == b)
+        return;
+    add_damage(win_outer(w));
+    w->borderless = b;
+    w->h += b ? -TITLE_H : TITLE_H;          /* the client area keeps its size */
+    add_damage(win_outer(w));
+}
+
+static void push_state_event(struct gwin *w)
+{
+    struct win_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = WEV_RESIZE;
+    ev.w = w->content.w;
+    ev.h = w->content.h;
+    ev.buttons = (w->maximized ? WSTATE_MAXIMIZED : 0) | (w->snapped == 1 ? WSTATE_TILED_L : 0) |
+                 (w->snapped == 2 ? WSTATE_TILED_R : 0);
+    push_event(w, &ev);
 }
 
 static void push_toast(const char *title, const char *body, uint32_t accent);
@@ -1180,8 +1328,7 @@ static void launch_selected(void)
         while (*q == ' ') q++;
         ksnprintf(url, sizeof url, "https://html.duckduckgo.com/html/?q=%s", q);
         set_cmdbar(false);
-        char *argv[2] = { (char *)apps[APP_BROWSER].path, url };
-        proc_spawn(apps[APP_BROWSER].path, argv, 2, tty_console(), 1);
+        launch_app(APP_FIREFOX, url);       /* WP-227: Firefox is the only browser; it toasts if its files are missing */
         break;
     }
     case RES_CALC:
@@ -1747,6 +1894,18 @@ static void draw_window_at(struct surface *s, int wi, int ox, int oy, bool fcs, 
 {
     struct gwin *w = &wins[wi];
     int r = w->maximized ? 0 : RADIUS;
+    if (w->borderless) {                 /* the client draws its own bar: just the rounded surface */
+        if (shadow_alpha > 0 && !w->maximized) {
+            int size = fcs ? THEME_SHADOW_SIZE_FOCUS : THEME_SHADOW_SIZE_BLUR;
+            gfx_shadow(s, ox, oy + THEME_SHADOW_YOFF, w->w, w->h, r, size, shadow_alpha);
+        }
+        if (w->kind == WIN_APP && !w->presented)
+            gfx_rrect_ex(s, ox, oy, w->w, w->h, r, TITLE_FOCUS, TITLE_FOCUS, 255, CORNER_ALL);
+        else
+            gfx_copy_rounded(s, ox, oy, &w->content, r, CORNER_ALL);
+        gfx_rrect_outline(s, ox, oy, w->w, w->h, r, EDGE_PANEL, 255);
+        return;
+    }
     if (shadow_alpha > 0 && !w->maximized) {
         int size = fcs ? THEME_SHADOW_SIZE_FOCUS : THEME_SHADOW_SIZE_BLUR;
         gfx_shadow(s, ox, oy + THEME_SHADOW_YOFF, w->w, w->h, r, size, shadow_alpha);
@@ -2313,10 +2472,10 @@ static struct target hit_test(int x, int y)
         if (!rect_contains(fr, x, y))
             continue;
         static const int parts[3] = { P_CLOSE, P_MAX, P_MIN };
-        for (int k = 0; k < 3; k++)
+        for (int k = 0; k < 3 && !w->borderless; k++)
             if (rect_contains(button_rect(w, k), x, y))
                 return (struct target){ T_WIN, wi, parts[k], 0, button_rect(w, k) };
-        if (y < fr.y + TITLE_H)
+        if (!w->borderless && y < fr.y + TITLE_H)
             return (struct target){ T_WIN, wi, P_TITLE, 0, (struct rect){ fr.x, fr.y, fr.w, TITLE_H } };
         return (struct target){ T_WIN, wi, P_CLIENT, 0, client_rect(w) };
     }
@@ -2508,39 +2667,15 @@ static void click(void)
                 close_window(t.index);
         } else if (t.part == P_CLIENT && w->kind == WIN_APP) {
             capture = t.index;
-            push_simple(w, WEV_MOUSE_DOWN, mx - w->x, my - w->y - TITLE_H);
+            push_simple(w, WEV_MOUSE_DOWN, mx - w->x, my - w->y - title_h(w));
         } else if (t.part == P_MAX || (t.part == P_TITLE && dbl)) {
             toggle_max(t.index);
         } else if (t.part == P_MIN) {
             minimize(t.index);
         } else if (t.part == P_TITLE) {
-            if (w->maximized || w->snapped) {
-                /* pop back to the pre-snap/pre-maximize size, keeping the
-                 * cursor at the same relative spot in the titlebar so the
-                 * drag continues smoothly (dragging a snapped window away
-                 * restores its previous size). */
-                int rel = w->w ? clampi(mx - w->x, 0, w->w) : 0;
-                int frac_num = rel, frac_den = w->w ? w->w : 1;
-                w->maximized = false;
-                w->snapped = 0;
-                set_geometry(t.index, w->nx, w->ny, w->nw, w->nh);
-                mx = w->x + w->nw * frac_num / frac_den;
-            }
-            drag_mode = DRAG_MOVE;
-            add_damage(cursor_rect());
-            cursor_shape = CURSOR_MOVE;
-            drag_win = t.index;
-            drag_dx = mx - w->x;
-            drag_dy = my - w->y;
-            snap_preview = 0;
+            begin_move(t.index);
         } else if (t.part == P_EDGE) {
-            drag_mode = DRAG_RESIZE;
-            drag_win = t.index;
-            drag_edges = t.edges;
-            drag_mx = mx;
-            drag_my = my;
-            drag_start = drag_rect = win_rect(w);
-            add_damage(win_outer(w));
+            begin_resize(t.index, t.edges);
         }
         break;
     }
@@ -2558,7 +2693,7 @@ static void release(void)
     if (capture >= 0) {
         struct gwin *w = &wins[capture];
         if (w->used && w->kind == WIN_APP)
-            push_simple(w, WEV_MOUSE_UP, mx - w->x, my - w->y - TITLE_H);
+            push_simple(w, WEV_MOUSE_UP, mx - w->x, my - w->y - title_h(w));
         capture = -1;
     }
     if (drag_mode == DRAG_RESIZE && wins[drag_win].used) {
@@ -2606,7 +2741,7 @@ static void rclick(void)
     } else if (t.kind == T_WIN && t.part == P_CLIENT && wins[t.index].kind == WIN_APP) {
         struct gwin *w = &wins[t.index];
         focus(t.index);
-        push_simple(w, WEV_CONTEXT, mx - w->x, my - w->y - TITLE_H);
+        push_simple(w, WEV_CONTEXT, mx - w->x, my - w->y - title_h(w));
     }
 }
 
@@ -2657,7 +2792,7 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         struct rect r = drag_start;
         int ddx = mx - drag_mx, ddy = my - drag_my;
         int MINW = wins[drag_win].min_w ? MAX(MIN_W, wins[drag_win].min_w) : MIN_W;
-        int MINH = wins[drag_win].min_h ? MAX(MIN_H, wins[drag_win].min_h + TITLE_H) : MIN_H;
+        int MINH = wins[drag_win].min_h ? MAX(MIN_H, wins[drag_win].min_h + title_h(&wins[drag_win])) : MIN_H;
         if (drag_edges & EDGE_L) { r.x += ddx; r.w -= ddx; if (r.w < MINW) { r.x -= MINW - r.w; r.w = MINW; } }
         if (drag_edges & EDGE_R) { r.w += ddx; if (r.w < MINW) r.w = MINW; }
         if (drag_edges & EDGE_T) { r.y += ddy; r.h -= ddy; if (r.h < MINH) { r.y -= MINH - r.h; r.h = MINH; } }
@@ -2671,7 +2806,7 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         update_hover();
         int aw = capture >= 0 ? capture : ((hot.kind == T_WIN && hot.part == P_CLIENT) ? hot.index : -1);
         if ((dx || dy) && aw >= 0 && wins[aw].kind == WIN_APP)
-            push_simple(&wins[aw], WEV_MOUSE_MOVE, mx - wins[aw].x, my - wins[aw].y - TITLE_H);
+            push_simple(&wins[aw], WEV_MOUSE_MOVE, mx - wins[aw].x, my - wins[aw].y - title_h(&wins[aw]));
     }
     add_damage(cursor_rect());
     if (down && !was_down)
@@ -2890,7 +3025,8 @@ int gui_app_create(const struct win_desc *d)
         }
     if (wi < 0)
         return -ENOMEM;
-    int cw = clampi(d->w, 120, W - 40), ch = clampi(d->h, 80, H - TITLE_H - 20);
+    bool bl = (d->flags & WIN_BORDERLESS) != 0;
+    int cw = clampi(d->w, 120, W - 40), ch = clampi(d->h, 80, H - (bl ? 0 : TITLE_H) - 20);
     uint32_t *px = kmalloc((size_t)cw * ch * 4);
     if (!px)
         return -ENOMEM;
@@ -2902,6 +3038,7 @@ int gui_app_create(const struct win_desc *d)
     w->kind = WIN_APP;
     w->owner_pid = current->pid;
     w->flags = d->flags;
+    w->borderless = bl;
     w->icon = (d->icon >= 0 && d->icon < ICON_COUNT) ? d->icon : ICON_APP;
     w->app = APP_LINUX;                        /* best-effort: match the built-in app by its icon */
     for (int i = 0; i < APP_COUNT; i++)
@@ -2909,7 +3046,7 @@ int gui_app_create(const struct win_desc *d)
     w->workspace = current_ws;
     strlcpy(w->title, d->title, sizeof w->title);
     w->w = cw;
-    w->h = ch + TITLE_H;
+    w->h = ch + title_h(w);
     int n = cascade++ % 6;
     int rw = rail_w();
     w->x = clampi(rw + (W - rw - w->w) / 2 - 60 + n * 30, rw, MAX(rw, W - w->w));
@@ -2947,7 +3084,7 @@ int gui_app_present(int id, const struct win_blit *b)
     }
     w->presented = true;
     if (shown(w))
-        add_damage((struct rect){ w->x + r.x, w->y + TITLE_H + r.y, r.w, r.h });
+        add_damage((struct rect){ w->x + r.x, w->y + title_h(w) + r.y, r.w, r.h });
     return 0;
 }
 
@@ -3057,6 +3194,41 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     case WINCTL_SET_MIN:
         w->min_w = (int)(arg >> 16) & 0xFFFF;
         w->min_h = (int)arg & 0xFFFF;
+        return 0;
+    case WINCTL_SET_APP_ID:
+        set_appid(w, (const char *)arg);
+        return 0;
+    case WINCTL_BORDERLESS:
+        set_borderless(id - 1, arg != 0);
+        return 0;
+    case WINCTL_MOVE:
+    case WINCTL_RESIZE:
+        /* client-initiated drag (xdg_toplevel.move / .resize): only while the left button is held */
+        if (!(mbuttons & 1) || drag_mode != DRAG_NONE || w->minimized || !resizable(w))
+            return -EINVAL;
+        if (capture == id - 1) {
+            push_simple(w, WEV_MOUSE_UP, mx - w->x, my - w->y - title_h(w));
+            capture = -1;
+        }
+        if (op == WINCTL_MOVE) {
+            begin_move(id - 1);
+        } else if (arg & 15) {
+            if (w->maximized)
+                return -EINVAL;
+            begin_resize(id - 1, (int)arg & 15);
+        }
+        return 0;
+    case WINCTL_MAXIMIZE:
+        if (!resizable(w))
+            return -EINVAL;
+        if ((arg != 0) != w->maximized)
+            toggle_max(id - 1);
+        else
+            push_state_event(w);              /* nothing to do: still answer the client's request */
+        return 0;
+    case WINCTL_MINIMIZE:
+        if (!w->minimized)
+            minimize(id - 1);
         return 0;
     }
     return -EINVAL;

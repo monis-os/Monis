@@ -237,6 +237,10 @@ static void bar(struct cc *c, struct rect r, int num, int den)
 
 static void spawn(const char *prog)
 {
+    if (!strcmp(prog, "/linux/usr/bin/firefox") && access("/linux/opt/firefox/firefox-bin", 0) < 0) {
+        win_notify(NULL, "Firefox", "Firefox files not found on this boot medium");
+        return;
+    }
     pid_t pid = fork();
     if (pid == 0) {
         char *argv[2] = { (char *)prog, NULL };
@@ -475,7 +479,7 @@ static void page_apps(struct cc *c)
     static const struct { const char *name, *desc, *path; int icon; } list[] = {
         { "Files", "Browse, open and organise your files", "/bin/files", ICON_FILES },
         { "Notes", "Write and edit text files", "/bin/notes", ICON_EDITOR },
-        { "Web Browser", "Browse the web", "/bin/browser", ICON_BROWSER },
+        { "Firefox", "Browse the web", "/linux/usr/bin/firefox", ICON_BROWSER },
         { "Calculator", "Quick calculations", "/bin/calculator", ICON_CALC },
         { "System Monitor", "Processes, memory and network", "/bin/monitor", ICON_MONITOR },
         { "Snake", "A small game for a short break", "/bin/snake", ICON_SNAKE },

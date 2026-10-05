@@ -336,7 +336,7 @@ NETSURF_FONT_OUT := $(NETSURF_FONT_FILES:%=$(B)/rootfs-netsurf/usr/share/fonts/%
 # rules here override the generic $(B)/bin/%% / $(B)/user/%%.c.o pattern
 # rules (which lack the NetSurf include/-D flags svgtiny.h etc need).
 # ============================================================
-$(B)/user/bin/svgtest.c.o: user/bin/svgtest.c $(B)/ns311/netsurf.flags
+$(B)/user/bin/svgtest.c.o: user/nsbrowser/legacy/svgtest.c $(B)/ns311/netsurf.flags
 > @mkdir -p $(@D)
 > @echo "  CC      $< (svgtest)"
 > @$(CC) $(UCFLAGS) $(NS311_CORE_INC) $(NS311_CORE_DEFS) -c $< -o $@
@@ -430,19 +430,24 @@ $(B)/ns311/libnetsurf-core.a: $(NS311_CORE_OBJ)
 > @$(AR) rcs $@ $^
 > @objcopy --redefine-sym utf8_next=nscore_utf8_next $@
 
-.PHONY: ns311
+.PHONY: ns311 legacy-browser
+legacy-browser: $(B)/bin/browser
 ns311: $(B)/ns311/libnetsurf-deps.a $(B)/ns311/libnetsurf-core.a
 # ============================================================
 # end NetSurf 3.11
 # ============================================================
 
 .PHONY: all run run-cd run-headless test run-uefi test-uefi test-usb-uefi clean
-# WP-182 stage 2: `all` now builds the 3.11 archives (browser/svgtest link
+# WP-227: the old NetSurf browser (/bin/browser, browser-lite, nsfetchd) is no
+# longer built or shipped (Firefox replaced it). Its sources stay in git under
+# user/nsbrowser/ (frontend) and user/nsbrowser/legacy/; `make legacy-browser`
+# still builds /bin/browser and `make ns311` the 3.11 archives. (Formerly
+# WP-182 stage 2: `all` built the 3.11 archives; browser/svgtest link
 # against them, via $(B)/bin/browser's and $(B)/bin/svgtest's own
 # prerequisites, pulled in through $(ISO)/$(USB_IMG)); the 3.9 archives are
 # no longer part of the default build (still buildable directly, e.g.
 # `make build/libnetsurf-core.a`, or via their own rules above).
-all: $(ISO) $(USB_IMG) $(B)/ns311/libnetsurf-deps.a $(B)/ns311/libnetsurf-core.a
+all: $(ISO) $(USB_IMG)
 
 $(B)/kernel/%.c.o: kernel/%.c
 > @mkdir -p $(@D)
@@ -526,14 +531,12 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(shell find third_party/linux-sysroot -type f 2>/dev/null)
+$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(shell find third_party/linux-sysroot -type f 2>/dev/null)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
-> @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/netsurf $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
+> @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
 > @cp -r rootfs/. $(B)/rootfs/
 > @cp $(PROG_BIN) $(B)/rootfs/bin/
-> @cp $(B)/bin/browser $(B)/rootfs/bin/
-> @cp -r $(B)/rootfs-netsurf/usr/share/netsurf/. $(B)/rootfs/usr/share/netsurf/
 > @cp -r $(B)/rootfs-netsurf/usr/share/fonts/. $(B)/rootfs/usr/share/fonts/
 > @if [ -f $(B)/bin/fileutils ]; then for a in $(FILEUTILS); do cp $(B)/bin/fileutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/fileutils; fi
 > @if [ -f $(B)/bin/sysutils ]; then for a in $(SYSUTILS); do cp $(B)/bin/sysutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/sysutils; fi
@@ -546,7 +549,7 @@ $(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(B)/bin/browser $(NETSURF_RES_OUT) $
 > @cp third_party/linux-bin/dyn-hello $(B)/rootfs/linux/bin/dyn-hello
 > @cp third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 $(B)/rootfs/linux/bin/
 > @if [ -d third_party/linux-sysroot ]; then cp -r third_party/linux-sysroot/. $(B)/rootfs/linux/; fi
-> @mkdir -p $(B)/rootfs/linux/usr/libexec && cp third_party/linux-bin/monis-wayland $(B)/rootfs/linux/usr/libexec/monis-wayland && cp third_party/linux-bin/wl-demo third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(B)/rootfs/linux/bin/
+> @mkdir -p $(B)/rootfs/linux/usr/libexec && cp third_party/linux-bin/monis-wayland $(B)/rootfs/linux/usr/libexec/monis-wayland && cp third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(B)/rootfs/linux/bin/
 > @chmod 755 $(B)/rootfs/bin/* $(B)/rootfs/linux/bin/*
 > @bash scripts/tar_rootfs.sh $(B)/initrd-test.tar $(B)/rootfs
 > @python3 scripts/mkpayload.py prune --rootfs-linux $(B)/rootfs/linux --sysroot third_party/linux-sysroot --keep $(PAYLOAD_KEEP)
