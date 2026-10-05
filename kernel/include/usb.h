@@ -27,7 +27,7 @@ uint8_t ehci_next_address(struct ehci *h);
 void ehci_ep_reset_toggle(struct usb_ep *ep);
 int ehci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index,
                  void *data, uint16_t len);
-int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len);
+int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len);   /* WP-226: chained qTDs, up to ~1 MiB */
 
 /* usb.c: enumeration and hubs */
 int usb_enumerate(struct ehci *h, int depth);

@@ -71,7 +71,7 @@ static int part_src_read(const struct lazy_src *s, uint64_t off, void *buf, size
         uint64_t lba = off / 512;
         size_t skip = (size_t)(off % 512);
         if (!skip && n >= 512) {
-            uint32_t cnt = (uint32_t)MIN(n / 512, (size_t)128);       /* up to 64 KiB per call */
+            uint32_t cnt = (uint32_t)MIN(n / 512, (size_t)240);       /* up to 120 KiB per call */
             if (part_read(&p->part, lba, cnt, out) < 0)
                 return -EIO;
             out += (size_t)cnt * 512;
@@ -88,6 +88,14 @@ static int part_src_read(const struct lazy_src *s, uint64_t off, void *buf, size
         }
     }
     return 0;
+}
+
+static int part_src_read_pages(const struct lazy_src *s, uint64_t off, const uint64_t *frames, size_t npages)
+{
+    const struct pl_src *p = (const struct pl_src *)s;
+    if ((off & 511) || off + (uint64_t)npages * PAGE_SIZE > p->total)
+        return -EINVAL;
+    return part_read_pages(&p->part, off / 512, frames, npages) < 0 ? -EIO : 0;
 }
 
 static void mkparent(const char *path)
@@ -201,6 +209,7 @@ bool payload_mount(void)
             continue;
         memset(&src, 0, sizeof src);
         src.ls.read = part_src_read;
+        src.ls.read_pages = part_src_read_pages;
         src.part = p;
         src.total = h.total;
         mounted = build_tree(&h);
@@ -240,6 +249,32 @@ void payload_bench(uint32_t mib)
     kprintf("USBBENCH: sequential %lu MiB from the payload partition in %lu us = %lu KiB/s, rc=%d\n",
             (unsigned long)(done >> 11), (unsigned long)dt,
             (unsigned long)(dt ? (done * 512 * 1000000 / dt) / 1024 : 0), r);
-    usb_stat_log("after bench");
+    usb_stat_log("after bench (block read)");
     kfree(buf);
+
+    /* the same again with direct DMA into page frames, 1 MiB per call, as the page cache does */
+    uint64_t frames[256];
+    size_t nf = 0;
+    while (nf < 256) {
+        uint64_t pa = pmm_alloc();
+        if (!pa)
+            break;
+        frames[nf++] = pa;
+    }
+    if (nf) {
+        uint64_t pages = (uint64_t)mib * 256, pdone = 0;
+        int r2 = 0;
+        uint64_t t1 = tsc_now_us();
+        while (pdone < pages && !r2) {
+            size_t c = (size_t)MIN(pages - pdone, (uint64_t)nf);
+            r2 = part_read_pages(&p, pdone * 8, frames, c);
+            pdone += c;
+        }
+        uint64_t d2 = tsc_now_us() - t1;
+        kprintf("USBBENCH: direct DMA %lu MiB in %lu us = %lu KiB/s, rc=%d\n", (unsigned long)(pdone >> 8),
+                (unsigned long)d2, (unsigned long)(d2 ? (pdone * 4096 * 1000000 / d2) / 1024 : 0), r2);
+        usb_stat_log("after bench (direct DMA)");
+        for (size_t i = 0; i < nf; i++)
+            pmm_free(frames[i]);
+    }
 }

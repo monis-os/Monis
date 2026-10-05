@@ -66,6 +66,8 @@ struct inode {
     uint32_t pc_pages;                 /* page-cache pages held for this inode (WP-213) */
     const struct lazy_src *lz;         /* read-only payload file: data lives at lz_off in the source (WP-216) */
     uint64_t lz_off;
+    uint64_t ra_next;                  /* WP-226: page index where the last readahead window ended */
+    uint32_t ra_win;                   /* ... and its size in pages (grows on sequential misses) */
 };
 
 /* WP-216: file contents that stay on a slow medium (a boot module in memory, or a payload
@@ -73,6 +75,8 @@ struct inode {
  * exactly n bytes at byte offset `off` of the source. */
 struct lazy_src {
     int (*read)(const struct lazy_src *s, uint64_t off, void *buf, size_t n);
+    /* WP-226 (optional): whole pages at a 512-byte aligned offset, straight into physical frames. */
+    int (*read_pages)(const struct lazy_src *s, uint64_t off, const uint64_t *frames, size_t npages);
 };
 
 struct pipe;

@@ -267,25 +267,101 @@ int ehci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value
     return got;
 }
 
+/* WP-226: a bulk transfer of up to ~1 MiB over any list of 4 KiB pages as a chain of qTDs (five
+ * page pointers = 20 KiB each). `pages` holds physical page addresses (below 4 GiB); the data
+ * starts `offset` bytes into pages[0]. Completion is the queue head going idle, which also covers
+ * a short packet (the controller then skips the rest of the chain). Returns the bytes moved. */
+#define BULK_FIRST_QTD 8
+#define BULK_MAX_QTDS  (64 - BULK_FIRST_QTD)
+
+static int run_bulk(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint64_t timeout_us)
+{
+    struct ehci *h = ep->hc;
+    struct qh *q = ep->qh;
+    if (h->dead)
+        return USB_ERROR;
+    q->alt_next = PTR_T;
+    q->next = qtd_phys(h, first);
+    __sync_synchronize();
+    q->token &= (1u << 31);                     /* keep the toggle, clear any halt */
+    __sync_synchronize();
+
+    uint64_t end = tsc_now_us() + timeout_us;
+    for (;;) {
+        __sync_synchronize();
+        uint32_t tok = q->token;
+        if (tok & TOK_HALTED) {
+            q->next = PTR_T;
+            return (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
+        }
+        if (!(tok & TOK_ACTIVE) && (q->next & PTR_T))
+            return USB_OK;                      /* idle: the chain is done, or ended on a short packet */
+        if (tsc_now_us() > end) {
+            /* A transfer that never finishes: stop the controller for good, and wait for it to
+             * halt so that it cannot touch the buffers (page-cache pages) any more. */
+            h->op[R_USBCMD] &= ~CMD_RUN;
+            wait_reg(&h->op[R_USBSTS], STS_HALTED, STS_HALTED, 20000);
+            h->dead = true;
+            kprintf("USB: transfer timed out, controller stopped\n");
+            return USB_TIMEOUT;
+        }
+        cpu_relax();
+    }
+    (void)last;
+}
+
 int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len)
 {
     struct ehci *h = ep->hc;
-    size_t npages = (offset + len + PAGE_SIZE - 1) / PAGE_SIZE;
-    if (!len || npages > 5 || len > 0x5000)
+    if (!len || offset >= PAGE_SIZE)
         return USB_ERROR;
-    struct qtd *t = &h->qtds[3];
-    memset((void *)t, 0, sizeof *t);
-    t->next = PTR_T;
-    t->alt_next = PTR_T;
-    t->buf[0] = (uint32_t)(pages[0] + offset);
-    for (size_t i = 1; i < npages; i++)
-        t->buf[i] = (uint32_t)pages[i];
+    size_t done = 0, pg = 0, off = offset;
+    uint32_t lens[BULK_MAX_QTDS];
+    int nq = 0;
+    struct qtd *dummy = &h->qtds[BULK_FIRST_QTD - 1];
+    memset((void *)dummy, 0, sizeof *dummy);
+    dummy->next = PTR_T;
+    dummy->alt_next = PTR_T;
+    while (done < len) {
+        if (nq >= BULK_MAX_QTDS)
+            return USB_ERROR;
+        struct qtd *t = &h->qtds[BULK_FIRST_QTD + nq];
+        size_t n = MIN(5 * PAGE_SIZE - off, len - done);
+        size_t np = (off + n + PAGE_SIZE - 1) / PAGE_SIZE;
+        bool last = done + n == len;
+        memset((void *)t, 0, sizeof *t);
+        t->alt_next = qtd_phys(h, dummy);       /* a short packet ends the transfer instead of feeding the next qTD */
+        t->next = last ? PTR_T : qtd_phys(h, t + 1);
+        for (size_t i = 0; i < np; i++) {
+            if (pages[pg + i] >= 0x100000000ULL)
+                return USB_ERROR;
+            t->buf[i] = (uint32_t)pages[pg + i] + (i == 0 ? (uint32_t)off : 0);
+        }
+        t->token = ((uint32_t)n << 16) | (last ? TOK_IOC : 0) | (3u << 10) | ((in ? PID_IN : PID_OUT) << 8);
+        lens[nq++] = (uint32_t)n;
+        done += n;
+        pg += 5;
+        off = 0;
+    }
+    struct qtd *first = &h->qtds[BULK_FIRST_QTD], *lastq = &h->qtds[BULK_FIRST_QTD + nq - 1];
     __sync_synchronize();
-    t->token = ((uint32_t)len << 16) | TOK_IOC | (3u << 10) | ((in ? PID_IN : PID_OUT) << 8) | TOK_ACTIVE;
-    int r = run(ep, t, t, 5000000);
+    for (struct qtd *t = first; t <= lastq; t++)
+        t->token |= TOK_ACTIVE;
+    uint64_t timeout = 5000000 + (uint64_t)(len >> 10) * 5000;
+    int r = run_bulk(ep, first, lastq, timeout);
     if (r != USB_OK)
         return r;
-    return (int)len - (int)((t->token >> 16) & 0x7FFF);
+    size_t moved = 0;
+    for (int i = 0; i < nq; i++) {
+        uint32_t tok = first[i].token;
+        if (tok & TOK_ACTIVE)
+            break;                              /* skipped after a short packet */
+        uint32_t rem = (tok >> 16) & 0x7FFF;
+        moved += lens[i] - rem;
+        if (rem)
+            break;
+    }
+    return (int)moved;
 }
 
 /* Resets a root port; true if a high-speed device is now enabled on it. */
