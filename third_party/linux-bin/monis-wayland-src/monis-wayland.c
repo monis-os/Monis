@@ -29,6 +29,7 @@
 
 /* ---- Monis window ABI (include/monis/abi.h) ---- */
 #define WIN_RESIZABLE 0x1
+#define WIN_BORDERLESS 0x2
 struct win_desc { int32_t w, h; uint32_t flags; int32_t icon; char title[48]; };
 struct win_blit { const uint32_t *pixels; int32_t stride; int32_t x, y, w, h; };
 struct win_event { uint32_t type; int32_t x, y; uint32_t buttons; int32_t key; uint32_t mods; int32_t w, h; };
@@ -56,6 +57,15 @@ struct win_event { uint32_t type; int32_t x, y; uint32_t buttons; int32_t key; u
 #define WINCTL_SET_TITLE 1
 #define WINCTL_CLOSE 2
 #define WINCTL_SCREEN 3
+#define WINCTL_SET_APP_ID 10
+#define WINCTL_BORDERLESS 11
+#define WINCTL_MOVE 12
+#define WINCTL_RESIZE 13
+#define WINCTL_MAXIMIZE 14
+#define WINCTL_MINIMIZE 15
+#define WSTATE_MAXIMIZED 1
+#define WSTATE_TILED_L 2
+#define WSTATE_TILED_R 4
 
 #ifndef HOST_FAKE
 static long br(long n, long a, long b, long c) { return syscall(0x4D00 + n, a, b, c); }
@@ -168,6 +178,8 @@ struct surface {
     bool xdg_cfg_sent;
     struct toplevel *tl;
     struct popup *pu;
+    int kde_mode;                   /* org_kde_kwin_server_decoration request: 0 none yet, 1 server, 2 client/none */
+    struct wl_resource *kde;
     uint32_t *base;                 /* persistent copy of the committed content */
     int bw, bh;
     int gx, gy, gw, gh;             /* xdg window geometry (excludes client-side shadows) */
@@ -188,6 +200,10 @@ struct toplevel {
     char app_id[48];
     uint32_t buttons;
     uint32_t close_at;              /* ms deadline after WEV_CLOSE, 0 = none */
+    int deco_mode;                  /* zxdg_toplevel_decoration_v1 request: 0 none, 1 server, 2 client */
+    struct wl_resource *deco;
+    bool borderless;                /* the Monis window has no Rail title bar (client-side decorations) */
+    uint32_t wstate;                /* WSTATE_* from the last WEV_RESIZE */
     struct wl_list popups;
     uint32_t *out;                  /* composed buffer when popups are present */
     int ow, oh;
@@ -409,12 +425,43 @@ static void toplevel_set_title(struct toplevel *t)
     win_ctl(t->win, WINCTL_SET_TITLE, (long)n);
 }
 
+/* WP-227: does this toplevel draw its own title bar? Explicit requests win: client_side via
+ * zxdg_toplevel_decoration_v1 or none/client via the KDE server-decoration protocol means yes, server means
+ * no. Known client-decorated apps (Firefox) are always client-side. Without any request, a window geometry
+ * smaller than the buffer (client-drawn shadows) means CSD. */
+static bool toplevel_wants_csd(struct toplevel *t)
+{
+    int req = t->deco_mode ? t->deco_mode : (t->s ? t->s->kde_mode : 0);
+    const char *a = t->app_id;
+    if (req == 2) return true;
+    if (!strncmp(a, "firefox", 7) || !strncmp(a, "org.mozilla.", 12) || !strncmp(a, "thunderbird", 11)) return true;
+    if (req == 1) return false;
+    struct surface *s = t->s;
+    if (s && s->gw > 0 && (s->gx || s->gy || s->gw < s->bw || s->gh < s->bh)) return true;
+    return false;
+}
+
+static void toplevel_update_decor(struct toplevel *t)
+{
+    bool b = toplevel_wants_csd(t);
+    fprintf(stderr, "monis-wayland: decor app_id='%s' deco=%d kde=%d -> %s\n", t->app_id, t->deco_mode,
+            t->s ? t->s->kde_mode : -1, b ? "client-side (no Rail bar)" : "server-side (Rail bar)");
+    if (!t->win || b == t->borderless) return;
+    t->borderless = b;
+    win_ctl(t->win, WINCTL_BORDERLESS, b);
+}
+
 static void toplevel_configure(struct toplevel *t, int w, int h)
 {
     struct wl_array st;
     wl_array_init(&st);
     uint32_t *a = wl_array_add(&st, sizeof *a);
     *a = XDG_TOPLEVEL_STATE_ACTIVATED;
+    if (t->wstate & WSTATE_MAXIMIZED) { a = wl_array_add(&st, sizeof *a); *a = XDG_TOPLEVEL_STATE_MAXIMIZED; }
+    if (wl_resource_get_version(t->res) >= 2) {
+        if (t->wstate & WSTATE_TILED_L) { a = wl_array_add(&st, sizeof *a); *a = XDG_TOPLEVEL_STATE_TILED_LEFT; }
+        if (t->wstate & WSTATE_TILED_R) { a = wl_array_add(&st, sizeof *a); *a = XDG_TOPLEVEL_STATE_TILED_RIGHT; }
+    }
     xdg_toplevel_send_configure(t->res, w, h, &st);
     wl_array_release(&st);
     xdg_surface_send_configure(t->s->xdg, next_serial());
@@ -427,6 +474,7 @@ static void toplevel_free(struct toplevel *t)
     wl_list_for_each_safe(p, pn, &t->popups, link) { p->parent = NULL; wl_list_remove(&p->link); wl_list_init(&p->link); }
     if (t->win) win_ctl(t->win, WINCTL_CLOSE, 0);
     if (t->res) wl_resource_set_user_data(t->res, NULL);
+    if (t->deco) wl_resource_set_user_data(t->deco, NULL);
     wl_list_remove(&t->link);
     if (S.ptr_tl == t) S.ptr_tl = NULL;
     free(t->out);
@@ -580,11 +628,15 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
                         struct win_desc d;
                         memset(&d, 0, sizeof d);
                         d.w = s->gw > 0 ? s->gw : s->bw; d.h = s->gh > 0 ? s->gh : s->bh; d.flags = WIN_RESIZABLE; d.icon = -1;
+                        t->borderless = toplevel_wants_csd(t);
+                        if (t->borderless) d.flags |= WIN_BORDERLESS;
+                        fprintf(stderr, "monis-wayland: window app_id='%s' deco=%d kde=%d borderless=%d\n", t->app_id, t->deco_mode, s->kde_mode, t->borderless);
                         const char *n = t->title[0] ? t->title : t->app_id[0] ? t->app_id : "Wayland";
                         snprintf(d.title, sizeof d.title, "%s", n);
                         int id = win_create(&d);
                         if (id > 0) {
                             t->win = id; t->w = d.w; t->h = d.h;
+                            if (t->app_id[0]) win_ctl(id, WINCTL_SET_APP_ID, (long)t->app_id);
                             if (!S.kbd_surf || S.kbd_surf != s) kbd_focus(s);
                         } else fprintf(stderr, "monis-wayland: win_create failed %d\n", id);
                         x = 0; y = 0; w = s->bw; h = s->bh;
@@ -665,6 +717,7 @@ static void surface_resource_destroy(struct wl_resource *r)
     }
     wl_list_remove(&s->pend_buf_destroy.link);
     if (s->xdg) wl_resource_set_user_data(s->xdg, NULL);
+    if (s->kde) wl_resource_set_user_data(s->kde, NULL);
     free(s->base);
     free(s);
 }
@@ -854,20 +907,40 @@ static void tl_set_app_id(struct wl_client *c, struct wl_resource *r, const char
     (void)c;
     struct toplevel *t = wl_resource_get_user_data(r); if (!t) return;
     strncpy(t->app_id, id, sizeof t->app_id - 1);
+    if (t->win) win_ctl(t->win, WINCTL_SET_APP_ID, (long)t->app_id);
+    toplevel_update_decor(t);
     if (!t->title[0]) toplevel_set_title(t);
 }
 static void tl_parent(struct wl_client *c, struct wl_resource *r, struct wl_resource *p) { (void)c; (void)r; (void)p; }
 static void tl_menu(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t s, int32_t x, int32_t y) { (void)c; (void)r; (void)seat; (void)s; (void)x; (void)y; }
-static void tl_move(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t s) { (void)c; (void)r; (void)seat; (void)s; }
-static void tl_resize(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t s, uint32_t e) { (void)c; (void)r; (void)seat; (void)s; (void)e; }
+static void tl_move(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t s)
+{
+    (void)c; (void)seat; (void)s;
+    struct toplevel *t = wl_resource_get_user_data(r);
+    if (t && t->win) win_ctl(t->win, WINCTL_MOVE, 0);
+}
+static void tl_resize(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t s, uint32_t e)
+{
+    (void)c; (void)seat; (void)s;
+    struct toplevel *t = wl_resource_get_user_data(r);
+    /* xdg edges: top 1, bottom 2, left 4, right 8 -> Monis edges: left 1, right 2, top 4, bottom 8 */
+    long k = ((e & 4) ? 1 : 0) | ((e & 8) ? 2 : 0) | ((e & 1) ? 4 : 0) | ((e & 2) ? 8 : 0);
+    if (t && t->win && k) win_ctl(t->win, WINCTL_RESIZE, k);
+}
+static void tl_maximize(struct wl_client *c, struct wl_resource *r)
+{ (void)c; struct toplevel *t = wl_resource_get_user_data(r); if (t && t->win) win_ctl(t->win, WINCTL_MAXIMIZE, 1); }
+static void tl_unmaximize(struct wl_client *c, struct wl_resource *r)
+{ (void)c; struct toplevel *t = wl_resource_get_user_data(r); if (t && t->win) win_ctl(t->win, WINCTL_MAXIMIZE, 0); }
+static void tl_minimize(struct wl_client *c, struct wl_resource *r)
+{ (void)c; struct toplevel *t = wl_resource_get_user_data(r); if (t && t->win) win_ctl(t->win, WINCTL_MINIMIZE, 0); }
 static void tl_size(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h) { (void)c; (void)r; (void)w; (void)h; }
 static void tl_void(struct wl_client *c, struct wl_resource *r) { (void)c; (void)r; }
 static void tl_fullscreen(struct wl_client *c, struct wl_resource *r, struct wl_resource *o) { (void)c; (void)r; (void)o; }
 static const struct xdg_toplevel_interface toplevel_impl = {
     .destroy = surf_destroy_req, .set_parent = tl_parent, .set_title = tl_set_title, .set_app_id = tl_set_app_id,
     .show_window_menu = tl_menu, .move = tl_move, .resize = tl_resize, .set_max_size = tl_size, .set_min_size = tl_size,
-    .set_maximized = tl_void, .unset_maximized = tl_void, .set_fullscreen = tl_fullscreen, .unset_fullscreen = tl_void,
-    .set_minimized = tl_void,
+    .set_maximized = tl_maximize, .unset_maximized = tl_unmaximize, .set_fullscreen = tl_fullscreen, .unset_fullscreen = tl_void,
+    .set_minimized = tl_minimize,
 };
 
 static void popup_resource_destroy(struct wl_resource *r)
@@ -1008,18 +1081,35 @@ static void wm_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
     wl_resource_set_implementation(r, &wm_impl, NULL, NULL);
 }
 
-/* ---- zxdg_decoration_manager_v1: always server side (the Monis chrome) ---- */
+/* ---- zxdg_decoration_manager_v1: server side (the Monis chrome) unless the client asks for client side ---- */
 static void deco_set_mode(struct wl_client *c, struct wl_resource *r, uint32_t m)
-{ (void)c; (void)m; zxdg_toplevel_decoration_v1_send_configure(r, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE); }
+{
+    (void)c;
+    struct toplevel *t = wl_resource_get_user_data(r);
+    bool client = m == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+    if (t) { t->deco_mode = client ? 2 : 1; toplevel_update_decor(t); }
+    zxdg_toplevel_decoration_v1_send_configure(r, client ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
 static void deco_unset(struct wl_client *c, struct wl_resource *r)
-{ (void)c; zxdg_toplevel_decoration_v1_send_configure(r, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE); }
+{
+    (void)c;
+    struct toplevel *t = wl_resource_get_user_data(r);
+    if (t) { t->deco_mode = 0; toplevel_update_decor(t); }
+    zxdg_toplevel_decoration_v1_send_configure(r, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+static void deco_destroy(struct wl_resource *r)
+{
+    struct toplevel *t = wl_resource_get_user_data(r);
+    if (t) t->deco = NULL;
+}
 static const struct zxdg_toplevel_decoration_v1_interface deco_impl = { .destroy = surf_destroy_req, .set_mode = deco_set_mode, .unset_mode = deco_unset };
 static void dm_get(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *tl)
 {
-    (void)tl;
+    struct toplevel *t = tl ? wl_resource_get_user_data(tl) : NULL;
     struct wl_resource *d = wl_resource_create(c, &zxdg_toplevel_decoration_v1_interface, wl_resource_get_version(r), id);
     if (!d) { wl_client_post_no_memory(c); return; }
-    wl_resource_set_implementation(d, &deco_impl, NULL, NULL);
+    wl_resource_set_implementation(d, &deco_impl, t, deco_destroy);
+    if (t) t->deco = d;
     zxdg_toplevel_decoration_v1_send_configure(d, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 static const struct zxdg_decoration_manager_v1_interface decom_impl = { .destroy = surf_destroy_req, .get_toplevel_decoration = dm_get };
@@ -1034,14 +1124,30 @@ static void decom_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
 /* ---- org_kde_kwin_server_decoration_manager: GTK3 honours this one (not xdg-decoration);
  * we always answer Server so GTK stops drawing its own title bar ---- */
 static void kde_req_mode(struct wl_client *c, struct wl_resource *r, uint32_t m)
-{ (void)c; (void)m; org_kde_kwin_server_decoration_send_mode(r, ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER); }
+{
+    (void)c;
+    struct surface *s = wl_resource_get_user_data(r);
+    uint32_t mode = m == ORG_KDE_KWIN_SERVER_DECORATION_MODE_NONE || m == ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT ? m : ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER;
+    fprintf(stderr, "monis-wayland: kde request_mode %u\n", m);
+    if (s) {
+        s->kde_mode = mode == ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER ? 1 : 2;
+        if (s->tl) toplevel_update_decor(s->tl);
+    }
+    org_kde_kwin_server_decoration_send_mode(r, mode);
+}
+static void kde_destroy(struct wl_resource *r)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (s) s->kde = NULL;
+}
 static const struct org_kde_kwin_server_decoration_interface kde_deco_impl = { .release = surf_destroy_req, .request_mode = kde_req_mode };
 static void kde_create(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surf)
 {
-    (void)surf;
+    struct surface *ks = surf ? wl_resource_get_user_data(surf) : NULL;
     struct wl_resource *d = wl_resource_create(c, &org_kde_kwin_server_decoration_interface, 1, id);
     if (!d) { wl_client_post_no_memory(c); return; }
-    wl_resource_set_implementation(d, &kde_deco_impl, NULL, NULL);
+    wl_resource_set_implementation(d, &kde_deco_impl, ks, kde_destroy);
+    if (ks) ks->kde = d;
     org_kde_kwin_server_decoration_send_mode(d, ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER);
     (void)r;
 }
@@ -1247,7 +1353,7 @@ static void handle_event(struct toplevel *t, const struct win_event *e)
         do_key(t, e->key, e->mods);
         break;
     case WEV_RESIZE:
-        t->w = e->w; t->h = e->h;
+        t->w = e->w; t->h = e->h; t->wstate = e->buttons;
         if (t->s && t->s->xdg) toplevel_configure(t, e->w, e->h);
         break;
     case WEV_CLOSE:

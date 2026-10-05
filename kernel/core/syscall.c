@@ -565,7 +565,7 @@ SYSCALL(sys_win_event)
 
 SYSCALL(sys_win_ctl)
 {
-    if (a2 == WINCTL_SET_TITLE) {
+    if (a2 == WINCTL_SET_TITLE || a2 == WINCTL_SET_APP_ID) {
         char title[PATH_MAX];
         int err = copy_path(title, a3);
         if (err)
