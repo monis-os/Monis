@@ -143,7 +143,7 @@ static void set_state(int s, const char *msg)
     if (s == S_UP && prev != S_UP) {
         char body[64];
         ksnprintf(body, sizeof body, "Connected to %s", want_ssid);
-        gui_notify("Wi-Fi", body, THEME_INFO);
+        gui_notify_sound("Wi-Fi", body, THEME_INFO, SND_WIFI);
     } else if (s == S_IDLE && prev == S_UP) {
         gui_notify("Wi-Fi", "Disconnected", THEME_INFO);
     }

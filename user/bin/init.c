@@ -64,6 +64,14 @@ int main(void)
         _exit(127);
     }
 
+    /* WP-228: persists volume / mute / system sounds into /home/.settings when they change */
+    if (!strstr(si.cmdline, "autotest") && fork() == 0) {
+        setpgid(0, 0);
+        char *aargs[] = { "/bin/audiod", NULL };
+        execv(aargs[0], aargs);
+        _exit(127);
+    }
+
     if (strstr(si.cmdline, "autotest")) {
         printf("\x1b[1;36m[init]\x1b[0m autotest mode: running /bin/selftest\n");
         char *args[] = { "/bin/selftest", NULL };

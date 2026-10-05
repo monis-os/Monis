@@ -518,6 +518,19 @@ void ui_dialog_show(struct ui *ui, struct ui_dialog *d, const char *title, const
     d->fresh = true;
     d->open = true;
     ui->modal = true;
+    if (title) {                                       /* WP-228: error / warning dialogs have a sound */
+        static const char *const bad[] = { "error", "warning", "couldn", "cannot", "can't", "failed", "unable", "wrong" };
+        char low[64];
+        size_t n = 0;
+        for (; title[n] && n < sizeof low - 1; n++)
+            low[n] = (char)(title[n] >= 'A' && title[n] <= 'Z' ? title[n] + 32 : title[n]);
+        low[n] = 0;
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+            if (strstr(low, bad[i])) {
+                sound_play("error");
+                break;
+            }
+    }
     ui->focus = 0;
 }
 

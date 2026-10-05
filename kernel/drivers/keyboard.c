@@ -190,6 +190,10 @@ static void handle_scancode(uint8_t sc)
         case 0x2A: case 0x36: return;              /* fake shifts around grey keys */
         case 0x1D: ctrl = !release; return;        /* right Ctrl */
         case 0x38: altgr = !release; return;       /* right Alt = AltGr */
+        case 0x30: case 0x2E: case 0x20:           /* Volume Up / Volume Down / Mute (WP-228) */
+            if (!release)
+                gui_volume_key(code == 0x30 ? 1 : code == 0x2E ? -1 : 0);
+            return;
         case 0x5B: case 0x5C:                      /* Windows keys: tap = command bar, held = shortcuts */
             if (!release) {
                 if (!super_down)
@@ -218,6 +222,13 @@ static void handle_scancode(uint8_t sc)
                 emit('\n');
         } else if (code == 0x35) {
             emit('/');
+        } else {
+            /* K52JC Fn+F-keys etc. may arrive as unknown E0 codes: log each once so they can be mapped */
+            static uint32_t seen[4];
+            if (!(seen[code >> 5] & (1u << (code & 31)))) {
+                seen[code >> 5] |= 1u << (code & 31);
+                kprintf("kbd: unhandled extended scancode E0 %02x\n", code);
+            }
         }
         return;
     }

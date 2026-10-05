@@ -761,6 +761,31 @@ SYSCALL(sys_audio)
     case AUDIO_STOP:
         audio_stop();
         return 0;
+    case AUDIO_STREAM: {
+        struct audio_sreq rq;
+        if (!uok(a2, sizeof rq, false))
+            return -EFAULT;
+        memcpy(&rq, (const void *)a2, sizeof rq);
+        if (rq.op == ASTREAM_WRITE && !uok(rq.buf, rq.len, false))
+            return -EFAULT;
+        return audio_stream_op(&rq, (const void *)rq.buf);
+    }
+    case AUDIO_MUTE:
+        if (a2 <= 2)
+            audio_set_mute((int)a2);
+        return audio_muted();
+    case AUDIO_SYSSND:
+        if (a2 <= 1)
+            audio_set_syssnd(a2 != 0);
+        return audio_syssnd();
+    case AUDIO_PLAY:
+        audio_sound((int)a2);
+        return 0;
+    case AUDIO_CFGDONE:
+        audio_cfg_done();
+        return 0;
+    case AUDIO_CFGTAKE:
+        return audio_cfg_take_dirty(NULL) ? 1 : 0;
     }
     return -EINVAL;
 }

@@ -111,6 +111,9 @@ struct file *lx_open(const char *path, int flags, int *err)
     pf = pty_open(path, flags, err);
     if (pf || *err)
         return pf;
+    pf = snd_open(path, flags, err);
+    if (pf || *err)
+        return pf;
     char ov[PATH_MAX];
     if (linux_overlay_path(path, ov, sizeof ov)) {
         struct file *f = vfs_open(ov, flags, err);
@@ -700,6 +703,7 @@ void linux_syscall(struct regs *r)
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
         if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); break; }
+        if (snd_is(f)) { ret = snd_ioctl(f, a2, a3); break; }
         if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); break; }
         if (unix_is(f) && (a2 == 0x541B || a2 == 0x5421)) {   /* FIONREAD / FIONBIO */
             if (!lok(a3, 4, a2 == 0x541B)) { ret = -EFAULT; break; }

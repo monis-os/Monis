@@ -545,6 +545,7 @@ static void do_empty_trash(struct ui *ui)
     }
     reload();
     (void)ui;
+    sound_play("trash");
     flash("Trash emptied");
 }
 

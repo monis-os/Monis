@@ -15,16 +15,16 @@
 #define SETTINGS_PATH "/home/.settings"
 #define WIFI_SAVED_PATH "/home/.wifi"
 
-enum { PG_SYSTEM, PG_DISPLAY, PG_NETWORK, PG_PERSONAL, PG_APPS, PG_TIME, PG_ACCESS, PG_ABOUT, PG_COUNT };
+enum { PG_SYSTEM, PG_DISPLAY, PG_SOUND, PG_NETWORK, PG_PERSONAL, PG_APPS, PG_TIME, PG_ACCESS, PG_ABOUT, PG_COUNT };
 
 static const char *const page_names[PG_COUNT] = {
-    "System", "Display", "Network & Wi-Fi", "Personalisation", "Apps", "Time & language", "Accessibility", "About"
+    "System", "Display", "Sound", "Network & Wi-Fi", "Personalisation", "Apps", "Time & language", "Accessibility", "About"
 };
 static const char *const page_keys[PG_COUNT] = {
-    "system", "display", "network", "personalisation", "apps", "time", "accessibility", "about"
+    "system", "display", "sound", "network", "personalisation", "apps", "time", "accessibility", "about"
 };
 static const int page_icons[PG_COUNT] = {
-    ICON_CHIP, ICON_DISPLAY, ICON_NETWORK, ICON_PALETTE, ICON_APPS, ICON_CLOCK, ICON_ACCESS, ICON_INFO
+    ICON_CHIP, ICON_DISPLAY, ICON_VOLUME, ICON_NETWORK, ICON_PALETTE, ICON_APPS, ICON_CLOCK, ICON_ACCESS, ICON_INFO
 };
 
 static int cur_page = PG_SYSTEM;
@@ -33,6 +33,8 @@ static int cur_keymap = KEYMAP_US;
 static int show_icons = 0;
 static int show_clock = 1;
 static char saved_tz[TZ_NAME_MAX] = "Europe/Istanbul";   /* tz= from the file (boot apply) */
+static int snd_volume = 70, snd_muted, snd_sys = 1;   /* Sound page (WP-228); live values come from the kernel */
+static bool snd_have_cfg;            /* the settings file had volume/muted/sounds keys */
 static int tz_auto = 1;              /* "Set time zone automatically" */
 static int scroll;
 static int content_h = 600;
@@ -85,6 +87,13 @@ static void load_settings(void)
             show_icons = atoi(line + 11) != 0;
         } else if (strncmp(line, "clock=", 6) == 0) {
             show_clock = atoi(line + 6) != 0;
+        } else if (strncmp(line, "volume=", 7) == 0) {
+            snd_volume = atoi(line + 7);
+            snd_have_cfg = true;
+        } else if (strncmp(line, "muted=", 6) == 0) {
+            snd_muted = atoi(line + 6) != 0;
+        } else if (strncmp(line, "sounds=", 7) == 0) {
+            snd_sys = atoi(line + 7) != 0;
         } else if (strncmp(line, "tzauto=", 7) == 0) {
             tz_auto = atoi(line + 7) != 0;
         } else if (strncmp(line, "tz=", 3) == 0) {
@@ -110,6 +119,13 @@ static void save_settings(void)
     tz_get_name(tzn, sizeof tzn);
     fprintf(f, "tz=%s\n", tzn);
     fprintf(f, "tzauto=%d\n", tz_auto);
+    struct audio_info ai;
+    if (audio(AUDIO_INFO, (long)&ai, 0) == 0 && ai.state != AUDIO_S_NONE) {
+        snd_volume = (int)ai.volume;
+        snd_muted = (int)ai.muted;
+        snd_sys = (int)ai.syssnd;
+    }
+    fprintf(f, "volume=%d\nmuted=%d\nsounds=%d\n", snd_volume, snd_muted, snd_sys);
     fclose(f);
 }
 
@@ -154,6 +170,12 @@ static int apply_only(void)
     }
     sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)show_icons);
     sys_win_ctl(0, WINCTL_SHOW_CLOCK, (unsigned long)show_clock);
+    if (snd_have_cfg) {
+        audio(AUDIO_VOLUME, snd_volume < 0 ? 0 : snd_volume > 100 ? 100 : snd_volume, 0);
+        audio(AUDIO_MUTE, snd_muted, 0);
+        audio(AUDIO_SYSSND, snd_sys, 0);
+    }
+    audio(AUDIO_CFGDONE, 0, 0);                    /* the startup sound waits for this */
 
     struct wifi_status wst;
     if (wifi(WIFI_STATUS, &wst, 1) == 0 && wst.state != WIFI_S_NONE) {
@@ -306,6 +328,54 @@ static void page_display(struct cc *c)
     value_text(c, r, "100%", THEME_TEXT);
     r = card(c, 68, "Night light", "Warmer colours in the evening. Coming soon.", 200);
     value_text(c, r, "Off", THEME_TEXT_FAINT);
+}
+
+static void page_sound(struct cc *c)
+{
+    struct audio_info ai;
+    memset(&ai, 0, sizeof ai);
+    audio(AUDIO_INFO, (long)&ai, 0);
+    bool have = ai.state != AUDIO_S_NONE;
+    static bool dragged;
+    struct rect r = card(c, 68, "Output device", have ? ai.codec : "No audio device was found", 0);
+    (void)r;
+    r = card(c, 68, "Volume", "Master volume for everything Monis plays", 330);
+    float v = (float)ai.volume / 100.0f;
+    struct rect sl = ctrl(r, 220, 20);
+    sl.x -= 50;
+    bool changed = ui_slider(c->ui, 1700, sl, &v, have);
+    if (changed) {
+        audio(AUDIO_VOLUME, (long)(v * 100.0f + 0.5f), 0);
+        if (ai.muted && v > 0)
+            audio(AUDIO_MUTE, 0, 0);
+        dragged = true;
+    } else if (dragged && !c->ui->down) {
+        dragged = false;
+        audio(AUDIO_PLAY, SND_TICK, 0);
+    }
+    char vt[16];
+    snprintf(vt, sizeof vt, "%d%%", (int)(v * 100.0f + 0.5f));
+    value_text(c, r, vt, THEME_TEXT);
+    int muted = (int)ai.muted;
+    if (card_toggle(c, 1701, "Mute", "Silence all sound output", &muted))
+        audio(AUDIO_MUTE, muted, 0);
+    int sys = (int)ai.syssnd;
+    if (card_toggle(c, 1702, "System sounds", "Short sounds for the lock screen, notifications, errors and more", &sys))
+        audio(AUDIO_SYSSND, sys, 0);
+    r = card(c, 68, "Try it", "Play the notification sound", 130);
+    if (ui_button(c->ui, 1703, ctrl(r, 110, 34), "Play sound", true))
+        audio(AUDIO_PLAY, SND_NOTIFY, 0);
+    if (have) {
+        r = card_box(c, 112);
+        text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Details", THEME_TEXT_HI);
+        char line[96];
+        snprintf(line, sizeof line, "%s", ai.name);
+        text_draw_fit(c->s, r.x + 20, r.y + 36, r.w - 40, &font_ui, line, THEME_TEXT_DIM);
+        snprintf(line, sizeof line, "%u Hz, %u channels, %u bit. %u of %u mixer streams in use", ai.rate, ai.channels,
+                 ai.bits, ai.nstreams, ai.nslots);
+        text_draw_fit(c->s, r.x + 20, r.y + 58, r.w - 40, &font_ui, line, THEME_TEXT_DIM);
+        text_draw_fit(c->s, r.x + 20, r.y + 80, r.w - 40, &font_ui, ai.detail, THEME_TEXT_FAINT);
+    }
 }
 
 static void wifi_refresh_results(void)
@@ -999,6 +1069,7 @@ static void draw(struct ui *ui)
     switch (cur_page) {
     case PG_SYSTEM:   page_system(&c); break;
     case PG_DISPLAY:  page_display(&c); break;
+    case PG_SOUND:    page_sound(&c); break;
     case PG_NETWORK:  page_network(&c); break;
     case PG_PERSONAL: page_personal(&c); break;
     case PG_APPS:     page_apps(&c); break;
@@ -1041,7 +1112,7 @@ int main(int argc, char **argv)
 
     for (;;) {
         struct win_event ev;
-        int tmo = ui_timeout(&ui, cur_page == PG_NETWORK ? 500 : 1000);
+        int tmo = ui_timeout(&ui, cur_page == PG_NETWORK ? 500 : cur_page == PG_SOUND ? 250 : 1000);
         int r = win_wait(&w, &ev, tmo);
         if (r < 0)
             break;

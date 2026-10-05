@@ -34,3 +34,8 @@ int lx_install_fd(struct file *f, bool cloexec);        /* takes the file: close
 struct file *pty_open(const char *path, int flags, int *err);  /* NULL: not a pty path */
 bool pty_is(const struct file *f);
 int64_t pty_ioctl(struct file *f, uint64_t req, uint64_t arg);
+
+/* linux_snd.c (WP-228): ALSA PCM emulation */
+struct file *snd_open(const char *path, int flags, int *err);  /* NULL with *err == 0: not an ALSA path */
+bool snd_is(const struct file *f);
+int64_t snd_ioctl(struct file *f, uint64_t req, uint64_t arg);

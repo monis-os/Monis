@@ -15,6 +15,7 @@
 #include "persist.h"
 #include "fs.h"
 #include "net.h"
+#include "audio.h"
 #include <monis/theme.h>
 #include <monis/wallpaper.h>
 
@@ -82,9 +83,9 @@ enum { WIN_TERM, WIN_APP };
 enum { ANIM_NONE, ANIM_OPEN, ANIM_CLOSE, ANIM_MIN, ANIM_RESTORE };
 enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_RAIL_MARK, T_RAIL_APP, T_RAIL_WS, T_RAIL_STATUS, T_RAIL,
        T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET, T_STATUS_SLIDER, T_STATUS_NETSET,
-       T_MENU, T_MENU_ITEM };
+       T_STATUS_MUTE, T_MENU, T_MENU_ITEM };
 /* T_STATUS_POWER index: 0 Lock, 1 Restart, 2 Shut down.
- * T_STATUS_SLIDER index: 0 Sound, 1 Display. */
+ * T_STATUS_SLIDER index: 0 Sound, 1 Display. T_STATUS_MUTE: the speaker button beside the Sound slider. */
 enum { P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_MIN, P_EDGE };
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 #define EDGE_L 1
@@ -203,7 +204,6 @@ static bool status_closing;
 static uint64_t status_close_t0;
 /* Status sheet slider values, 0..1000 (kernel code has no SSE/FPU access,
  * so these are fixed-point rather than float). */
-static int sound_level = 600;                  /* Sound slider: visual only, no audio driver yet */
 static int brightness_level = 800;             /* Display brightness slider: visual only */
 
 /* ---- toasts (docs/design/rail.md #5) ---- */
@@ -784,6 +784,8 @@ static void restore(int wi)
     add_damage(win_outer(w));
 }
 
+static int toast_snd = SND_NOTIFY;     /* WP-228: sound of the next toast */
+static void draw_speaker(struct surface *s, int x, int y, bool slashed, uint32_t col);
 static void push_toast(const char *title, const char *body, uint32_t accent);
 
 static int launch_app(int app, const char *arg)
@@ -793,6 +795,7 @@ static int launch_app(int app, const char *arg)
     if (app == APP_FIREFOX) {          /* WP-216: the Firefox files live in the payload image */
         int perr = 0;
         if (!vfs_lookup("/linux/opt/firefox/firefox-bin", &perr)) {
+            toast_snd = SND_ERROR;
             push_toast("Firefox", "Firefox files not found on this boot medium", ACCENT_BROWSER);
             return -1;
         }
@@ -1922,7 +1925,17 @@ static void draw_rail(struct surface *s)
     if (wst.state == WIFI_S_CONNECTED)
         wifi_icon = ICON_WIFI3;
     int rw = rail_w();
-    gfx_image_tint(s, (rw - 20) / 2, sr.y + 8, &icons[wifi_icon][ICON_32], TEXT_DIM, 255);
+    gfx_image_tint(s, rw / 2 - 20, sr.y + 10, &icons[wifi_icon][ICON_16], TEXT_DIM, 255);
+    {
+        struct audio_info ai;
+        audio_get_info(&ai);
+        bool mute = audio_muted() || ai.state == AUDIO_S_NONE;
+        int vx = rw / 2 + 4, vy = sr.y + 10;
+        draw_speaker(s, vx, vy, mute, TEXT_DIM);
+        gfx_fill(s, vx, vy + 19, 16, 2, EDGE_PANEL);
+        if (!mute && audio_master() > 0)
+            gfx_fill(s, vx, vy + 19, 16 * audio_master() / 100 + 1, 2, ACCENT);
+    }
 
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
@@ -1956,7 +1969,17 @@ static struct rect status_row(int y, int h)
 }
 static struct rect status_net_row(void)      { return status_row(38, 22); }
 static struct rect status_net_settings(void) { return status_row(64, 18); }
-static struct rect status_sound_slider(void) { return status_row(126, 18); }
+static struct rect status_sound_slider(void)
+{
+    struct rect r = status_row(126, 18);
+    r.w -= 40;                                   /* room for the mute button */
+    return r;
+}
+static struct rect status_mute_rect(void)
+{
+    struct rect r = status_row(126, 18);
+    return (struct rect){ r.x + r.w - 28, r.y - 5, 28, 28 };
+}
 static struct rect status_disp_slider(void)  { return status_row(190, 18); }
 static struct rect status_power_row(int i)   { return status_row(254 + i * 34, 28); }
 
@@ -1966,9 +1989,12 @@ static void slider_set_from_mouse(int index, int x)
     int knob = 14, x0 = r.x + knob / 2, w = r.w - knob;
     int v = w > 0 ? (x - x0) * 1000 / w : 0;
     v = clampi(v, 0, 1000);
-    if (index == 0)
-        sound_level = v;
-    else
+    if (index == 0) {
+        if (audio_muted() && v > 0)
+            audio_set_mute(0);
+        audio_set_master((v + 5) / 10);
+        add_damage(rail_status_rect());
+    } else
         brightness_level = v;
 }
 
@@ -1985,6 +2011,16 @@ static void draw_slider(struct surface *s, struct rect r, int value, bool enable
         gfx_fill(s, x0, cy - 2, fillw, 4, fill);
     bool hv = enabled && hoveridx == myidx;
     gfx_circle_aa(s, x0 + fillw, cy, hv ? 8 : knob / 2, enabled ? (hv ? ACCENT_HOVER : 0xFFFFFF) : TEXT_FAINT, 255);
+}
+
+/* The speaker glyph: dim when idle, with a slash when muted (WP-228). */
+static void draw_speaker(struct surface *s, int x, int y, bool slashed, uint32_t col)
+{
+    gfx_image_tint(s, x, y, &icons[ICON_VOLUME][ICON_16], slashed ? TEXT_FAINT : col, 255);
+    if (slashed) {
+        gfx_line_aa(s, x + 2, y + 14, x + 14, y + 2, TEXT_HI, 255);
+        gfx_line_aa(s, x + 3, y + 14, x + 15, y + 2, TEXT_HI, 255);
+    }
 }
 
 /* Status sheet (docs/design/rail.md #5): Network (current SSID/state +
@@ -2028,8 +2064,22 @@ static void draw_status_sheet(struct surface *s)
     text_draw(s, r.x + STATUS_PAD + dx, r.y + 108, &font_caps, "SOUND", TEXT_DIM);
     struct rect sr = status_sound_slider();
     sr.x += dx;
-    draw_slider(s, sr, sound_level, false, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
-    text_draw(s, sr.x, sr.y + 22, &font_ui, "No audio device", TEXT_FAINT);
+    struct audio_info ainfo;
+    audio_get_info(&ainfo);
+    bool have_audio = ainfo.state != AUDIO_S_NONE;
+    draw_slider(s, sr, audio_master() * 10, have_audio, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
+    struct rect mr = status_mute_rect();
+    mr.x += dx;
+    gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, CTRL_RADIUS, RAISED_BG, hot.kind == T_STATUS_MUTE ? 255 : 200);
+    draw_speaker(s, mr.x + 6, mr.y + 6, audio_muted() || !have_audio, hot.kind == T_STATUS_MUTE ? TEXT_HI : TEXT);
+    char vl[40];
+    if (!have_audio)
+        ksnprintf(vl, sizeof vl, "No audio device");
+    else if (audio_muted())
+        ksnprintf(vl, sizeof vl, "Muted");
+    else
+        ksnprintf(vl, sizeof vl, "Volume %d%%", audio_master());
+    text_draw(s, sr.x, sr.y + 22, &font_ui, vl, have_audio && !audio_muted() ? TEXT_DIM : TEXT_FAINT);
 
     text_draw(s, r.x + STATUS_PAD + dx, r.y + 172, &font_caps, "DISPLAY", TEXT_DIM);
     struct rect dr = status_disp_slider();
@@ -2051,8 +2101,11 @@ static void draw_status_sheet(struct surface *s)
 
 static struct rect toast_damage_rect(void);
 
+
 static void push_toast(const char *title, const char *body, uint32_t accent)
 {
+    audio_sound(toast_snd);
+    toast_snd = SND_NOTIFY;
     int slot = -1;
     for (int i = 0; i < MAX_TOASTS; i++)
         if (!toasts[i].used) { slot = i; break; }
@@ -2085,6 +2138,77 @@ static struct rect toast_rect(int stack_k, int e)
     int y = H - RAIL_STATUS_H - 8 - stack_k * (TOAST_H + TOAST_GAP) - TOAST_H;
     int slide = (TOAST_W + 16) * (256 - e) / 256;
     return (struct rect){ rw + 8 - slide, y, TOAST_W, TOAST_H };
+}
+
+/* WP-228: the volume OSD, a small Rail pill above the bottom edge for 1.5 s after a volume key. */
+#define OSD_MS 1500
+#define OSD_W  236
+#define OSD_H  52
+static bool osd_on;
+static uint64_t osd_t0;
+static struct rect osd_rect(void)
+{
+    return (struct rect){ (W + rail_w()) / 2 - OSD_W / 2, H - OSD_H - 84, OSD_W, OSD_H };
+}
+static struct rect osd_damage(void)
+{
+    struct rect r = osd_rect();
+    return rect_inset(r, -40);
+}
+static void draw_osd(struct surface *s)
+{
+    if (!osd_on || rect_empty(rect_intersect(osd_damage(), s->clip)))
+        return;
+    uint64_t age = timer_ticks() - osd_t0;
+    int a = 255;
+    if (age < 100)
+        a = (int)(255 * age / 100);
+    else if (age + 300 > OSD_MS)
+        a = age >= OSD_MS ? 0 : (int)(255 * (OSD_MS - age) / 300);
+    struct rect r = osd_rect();
+    gfx_shadow(s, r.x, r.y + 4, r.w, r.h, PANEL_RADIUS, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER * a / 255);
+    gfx_rrect(s, r.x, r.y, r.w, r.h, PANEL_RADIUS, PANEL_BG, THEME_SURFACE_OVERLAY_A * a / 255);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, PANEL_RADIUS, EDGE_PANEL, a);
+    bool mute = audio_muted();
+    gfx_image_tint(s, r.x + 16, r.y + (r.h - 16) / 2, &icons[ICON_VOLUME][ICON_16], mute ? TEXT_FAINT : TEXT_HI, a);
+    if (mute) {
+        gfx_line_aa(s, r.x + 18, r.y + r.h / 2 + 7, r.x + 30, r.y + r.h / 2 - 7, TEXT_HI, a);
+        gfx_line_aa(s, r.x + 19, r.y + r.h / 2 + 7, r.x + 31, r.y + r.h / 2 - 7, TEXT_HI, a);
+    }
+    int bx = r.x + 46, bw = r.w - 46 - 58, by = r.y + r.h / 2 - 2;
+    gfx_blend(s, bx, by, bw, 4, EDGE_PANEL, a);
+    int fw = mute ? 0 : bw * audio_master() / 100;
+    if (fw > 0)
+        gfx_blend(s, bx, by, fw, 4, ACCENT, a);
+    char num[8];
+    if (mute)
+        ksnprintf(num, sizeof num, "mute");
+    else
+        ksnprintf(num, sizeof num, "%d", audio_master());
+    text_draw_a(s, r.x + r.w - 16 - text_width(&font_jbm13, num), r.y + (r.h - font_jbm13.line_h) / 2, &font_jbm13, num,
+                mute ? TEXT_DIM : TEXT_HI, a);
+}
+
+/* Volume keys (Volume Up/Down/Mute, PS/2 E0 30/2E/20): dir +1, -1, or 0 for mute (WP-228). */
+void gui_volume_key(int dir)
+{
+    if (dir == 0) {
+        audio_set_mute(2);
+    } else {
+        if (audio_muted())
+            audio_set_mute(0);
+        audio_set_master(audio_master() + dir * 5);
+    }
+    if (!audio_muted())
+        audio_sound(SND_TICK);
+    if (active) {
+        osd_on = true;
+        osd_t0 = timer_ticks();
+        add_damage(osd_damage());
+        add_damage(rail_status_rect());
+        if (status_open)
+            add_damage(status_sheet_rect());
+    }
 }
 
 static void draw_toasts(struct surface *s)
@@ -2241,6 +2365,7 @@ static void compose(struct rect r)
     if (cmdbar_open || cmdbar_closing)
         draw_cmdbar(back);
     draw_toasts(back);
+    draw_osd(back);
     draw_kmenu(back);
     draw_alttab(back);
     struct rect cr = cursor_rect();
@@ -2272,6 +2397,10 @@ static struct target hit_test(int x, int y)
         for (int i = 0; i < 3; i++)
             if (rect_contains(status_power_row(i), x, y))
                 return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };
+        if (rect_contains(status_mute_rect(), x, y))
+            return (struct target){ T_STATUS_MUTE, 0, 0, 0, status_mute_rect() };
+        if (rect_contains(rect_inset(status_sound_slider(), -6), x, y))
+            return (struct target){ T_STATUS_SLIDER, 0, 0, 0, status_sound_slider() };
         if (rect_contains(rect_inset(status_disp_slider(), -6), x, y))
             return (struct target){ T_STATUS_SLIDER, 1, 0, 0, status_disp_slider() };
         if (rect_contains(status_net_settings(), x, y))
@@ -2361,7 +2490,7 @@ static int shape_for(struct target t)
         return CURSOR_TEXT;
     if (t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS || t.kind == T_RAIL_STATUS ||
         t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER || t.kind == T_STATUS_NETSET ||
-        t.kind == T_STATUS_SLIDER || t.kind == T_MENU_ITEM ||
+        t.kind == T_STATUS_SLIDER || t.kind == T_STATUS_MUTE || t.kind == T_MENU_ITEM ||
         (t.kind == T_WIN && (t.part == P_CLOSE || t.part == P_MAX || t.part == P_MIN)))
         return CURSOR_HAND;
     return CURSOR_ARROW;
@@ -2426,7 +2555,7 @@ static void click(void)
         return;
     }
     if (status_open && t.kind != T_RAIL_STATUS && t.kind != T_STATUS_SHEET && t.kind != T_STATUS_POWER &&
-        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_NETSET) {
+        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_NETSET && t.kind != T_STATUS_MUTE) {
         set_status(false);
     }
     if (t.kind != T_ICON && selected_icon >= 0) {
@@ -2474,6 +2603,7 @@ static void click(void)
         if (t.index == 0) {                      /* Lock: back to the lock screen */
             set_status(false);
             locked = true;
+            audio_sound(SND_LOCK);
             add_damage((struct rect){ 0, 0, W, H });
         } else {
             power_action(t.index == 1 ? 0 : 1);  /* 1 Restart, 2 Shut down */
@@ -2483,6 +2613,13 @@ static void click(void)
         slider_drag = t.index;
         slider_set_from_mouse(t.index, mx);
         add_damage(status_sheet_rect());
+        break;
+    case T_STATUS_MUTE:
+        audio_set_mute(2);
+        if (!audio_muted())
+            audio_sound(SND_TICK);
+        add_damage(status_sheet_rect());
+        add_damage(rail_status_rect());
         break;
     case T_STATUS_NETSET:
         set_status(false);
@@ -2552,6 +2689,8 @@ static void click(void)
 static void release(void)
 {
     if (slider_drag >= 0) {
+        if (slider_drag == 0)
+            audio_sound(SND_TICK);                  /* the volume-change tick, once per drag */
         slider_drag = -1;
         add_damage(status_sheet_rect());
     }
@@ -2620,6 +2759,7 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         mbuttons = buttons;
         if (down && !was_down) {
             locked = false;
+            audio_sound(SND_UNLOCK);
             add_damage((struct rect){ 0, 0, W, H });
         }
         return;
@@ -2757,6 +2897,12 @@ void gui_tick(void)
             animating = true;
         add_damage((struct rect){ 0, 0, W, H });
     }
+    if (osd_on) {
+        animating = true;
+        add_damage(osd_damage());
+        if (now - osd_t0 >= OSD_MS)
+            osd_on = false;
+    }
     for (int i = 0; i < MAX_TOASTS; i++) {
         struct toast *t = &toasts[i];
         if (!t->used)
@@ -2864,6 +3010,7 @@ void gui_init(void)
     locked = true;
     console_suspend();
     add_damage((struct rect){ 0, 0, W, H });
+    audio_startup_arm();                            /* the startup sound, once saved settings applied */
 }
 
 /* ---- windows of GUI programs ---- */
@@ -3071,11 +3218,17 @@ void gui_process_exit(int pid)
             app_close(i);
 }
 
-void gui_notify(const char *title, const char *body, uint32_t accent)
+void gui_notify_sound(const char *title, const char *body, uint32_t accent, int snd)
 {
     if (!active)
         return;
+    toast_snd = snd;
     push_toast(title, body, accent);
+}
+
+void gui_notify(const char *title, const char *body, uint32_t accent)
+{
+    gui_notify_sound(title, body, accent, SND_NOTIFY);
 }
 
 void gui_app_key(int key, uint32_t mods)
@@ -3083,6 +3236,7 @@ void gui_app_key(int key, uint32_t mods)
     if (locked) {
         if (key == '\n' || key == '\r' || key == ' ') {
             locked = false;
+            audio_sound(SND_UNLOCK);
             add_damage((struct rect){ 0, 0, W, H });
         }
         return;

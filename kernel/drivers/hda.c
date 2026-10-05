@@ -67,6 +67,13 @@
 #define V_SET_STREAM    0x706
 #define V_SET_PINCTL    0x707
 #define V_SET_EAPD      0x70C
+#define V_GET_PINSENSE  0xF09
+#define V_GET_GPIO_DATA 0xF15
+#define V_GET_GPIO_MASK 0xF16
+#define V_GET_GPIO_DIR  0xF17
+#define V_SET_GPIO_DATA 0x715
+#define V_SET_GPIO_MASK 0x716
+#define V_SET_GPIO_DIR  0x717
 #define V_SET_PINCFG0   0x71C   /* ..0x71F: bytes 0..3 of the default config */
 #define V_SET_COEFIDX   0x500   /* 16-bit verbs below are sent through v4() */
 #define V_SET_COEF      0x400
@@ -81,6 +88,7 @@
 #define P_AMPIN    0x0D
 #define P_CONNLEN  0x0E
 #define P_AMPOUT   0x12
+#define P_GPIOCNT  0x11
 
 #define W_OUT   0x0
 #define W_IN    0x1
@@ -121,7 +129,7 @@ static struct { uint8_t nid; int8_t amp_idx; bool out; } vol_amps[8];
 static int nvol;
 static uint8_t vol_off[8], vol_steps[8];
 static bool vol_mute_cap[8];
-static char codec_desc[64], devname[48];
+static char codec_desc[64], devname[48], gpio_state[40];
 
 static uint8_t r8(uint32_t o) { return *(volatile uint8_t *)(regs + o); }
 static uint16_t r16(uint32_t o) { return *(volatile uint16_t *)(regs + o); }
@@ -488,6 +496,19 @@ static void program_paths(void)
                       vendor_id, pin_dev_name(pw->pincfg), p->pin);
         }
     }
+    /* ASUS notebooks with a Realtek codec (K52 series): GPIO1 high switches the speaker amplifier on
+     * (Linux alc_fixup_gpio1).  Only touched on that exact combination; the result is shown by play -i. */
+    gpio_state[0] = 0;
+    if ((vendor_id >> 16) == 0x10ec && (subsys_id >> 16) == 0x1043) {
+        uint32_t gc = get(afg, V_GET_PARAM, P_GPIOCNT) & 0xFF;
+        if (gc >= 2) {
+            set(afg, V_SET_GPIO_MASK, get(afg, V_GET_GPIO_MASK, 0) | 0x02);
+            set(afg, V_SET_GPIO_DIR, get(afg, V_GET_GPIO_DIR, 0) | 0x02);
+            set(afg, V_SET_GPIO_DATA, get(afg, V_GET_GPIO_DATA, 0) | 0x02);
+            ksnprintf(gpio_state, sizeof gpio_state, "GPIO1 amp on (%u GPIOs)", gc);
+            kprintf("hda: ASUS/Realtek: GPIO1 driven high (speaker amp enable), %u GPIOs\n", gc);
+        }
+    }
     const struct quirk *q = find_quirk();
     if (q)
         for (int i = 0; i < q->ncoefs; i++) {
@@ -686,6 +707,33 @@ static void hda_volume(int percent)
     apply_volume(percent);
 }
 
+/* play -i: everything needed to tune the driver from a photo of the screen (WP-228). */
+static void hda_describe(char *buf, size_t n)
+{
+    uint32_t sub = pci_read32(&pdev, 0x2C);
+    char *d = buf;
+    size_t left = n;
+    int w = ksnprintf(d, left, "pci %04x:%04x sub %04x:%04x; codec %08x sub %08x afg 0x%02x; %s; out:", pdev.vendor,
+                      pdev.device, sub & 0xFFFF, sub >> 16, vendor_id, subsys_id, afg, use_corb ? "CORB" : "immediate");
+    if (w < 0 || (size_t)w >= left)
+        return;
+    d += w;
+    left -= (size_t)w;
+    for (int i = 0; i < npaths && left > 2; i++) {
+        const struct outpath *p = &paths[i];
+        const struct widget *pw = &wd[p->pin];
+        uint32_t sense = (pw->pincaps & 4) ? get(p->pin, V_GET_PINSENSE, 0) : 0;
+        w = ksnprintf(d, left, " %s%02x/dac%02x%s", pin_dev_name(pw->pincfg)[0] == 'h' ? "hp" : pin_dev_name(pw->pincfg)[0] == 's' ? "spk" : "ln",
+                      p->pin, p->nodes[p->n - 1], (pw->pincaps & 4) ? ((sense >> 31) ? "+" : "-") : "");
+        if (w < 0 || (size_t)w >= left)
+            return;
+        d += w;
+        left -= (size_t)w;
+    }
+    if (gpio_state[0] && left > 2)
+        ksnprintf(d, left, "; %s", gpio_state);
+}
+
 static struct audio_ops hda_ops = {
     .name = devname,
     .codec = codec_desc,
@@ -694,6 +742,7 @@ static struct audio_ops hda_ops = {
     .stop = hda_stream_stop,
     .position = hda_position,
     .set_volume = hda_volume,
+    .describe = hda_describe,
 };
 
 static bool probe(const struct pci_dev *p)

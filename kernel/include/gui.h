@@ -20,6 +20,8 @@ struct tty *gui_focus_tty(void);
 void gui_cycle_focus(void);
 void gui_close_focused(void);
 void gui_toggle_menu(void);
+void gui_notify_sound(const char *title, const char *body, uint32_t accent, int snd);   /* snd: SND_* (abi.h) */
+void gui_volume_key(int dir);   /* +1 / -1 / 0 = mute (keyboard, WP-228) */
 bool gui_menu_open(void);
 void gui_menu_key(int key);
 void gui_menu_char(char c);

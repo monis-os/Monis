@@ -4,6 +4,7 @@
 #include "lib.h"
 #include "arch.h"
 #include "tty.h"
+#include "audio.h"
 
 static uint64_t rng_state = 0x9E3779B97F4A7C15ULL;
 
@@ -64,5 +65,6 @@ void dev_init(void)
             shmdir->shmdir = true;
     }
     vfs_create("/dev/kmsg", S_IFCHR | 0644, &kmsg_ops, &err);
+    snd_dev_init();
     rng_state ^= rdtsc();
 }

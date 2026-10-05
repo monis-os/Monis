@@ -18,8 +18,18 @@ int main(int argc, char **argv)
         struct audio_info in;
         if (audio(AUDIO_INFO, (long)&in, 0) < 0)
             return 1;
-        printf("%s\n%s\n%u Hz %u ch %u bit, volume %u, state %u, played %lu bytes\n", in.name, in.codec,
-               in.rate, in.channels, in.bits, in.volume, in.state, (unsigned long)in.played);
+        printf("%s\n%s\n%u Hz %u ch %u bit, volume %u%s, system sounds %s, state %u, mixer streams %u of %u, played %lu bytes\n",
+               in.name, in.codec, in.rate, in.channels, in.bits, in.volume, in.muted ? " (muted)" : "",
+               in.syssnd ? "on" : "off", in.state, in.nstreams, in.nslots, (unsigned long)in.played);
+        if (in.detail[0])
+            printf("%s\n", in.detail);
+        return 0;
+    }
+    if (argc > 2 && !strcmp(argv[1], "-s")) {            /* play -s name: a Rail system sound */
+        return sound_play(argv[2]) < 0 ? 1 : 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "-m")) {            /* play -m: toggle mute */
+        printf("muted: %ld\n", audio(AUDIO_MUTE, 2, 0));
         return 0;
     }
     if (argc > 2 && !strcmp(argv[1], "-v")) {

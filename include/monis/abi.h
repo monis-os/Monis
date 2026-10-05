@@ -312,6 +312,12 @@ struct netinfo {
 #define AUDIO_VOLUME    3
 #define AUDIO_DRAIN     4
 #define AUDIO_STOP      5
+#define AUDIO_STREAM    6   /* arg = struct audio_sreq *: explicit mixer streams (WP-228) */
+#define AUDIO_MUTE      7   /* arg 0/1 set, 2 toggle, else query; returns the mute state */
+#define AUDIO_SYSSND    8   /* arg 0/1 set the "system sounds" switch, else query; returns it */
+#define AUDIO_PLAY      9   /* arg = SND_*: play a Rail system sound (honours AUDIO_SYSSND) */
+#define AUDIO_CFGDONE   10  /* saved settings were applied: the startup sound may play now */
+#define AUDIO_CFGTAKE   11  /* 1 (once) if volume/mute/system-sounds changed since the last call: persist them */
 #define AUDIO_S_NONE    0   /* no device */
 #define AUDIO_S_IDLE    1
 #define AUDIO_S_PLAYING 2
@@ -323,7 +329,41 @@ struct audio_info {
     uint32_t state;          /* AUDIO_S_* */
     uint32_t buffered;       /* bytes queued but not yet played */
     uint64_t played;         /* total bytes played since the stream started */
+    uint32_t muted;          /* WP-228: master mute */
+    uint32_t syssnd;         /* WP-228: system sounds switch */
+    uint32_t nstreams;       /* mixer streams in use */
+    uint32_t nslots;         /* mixer stream slots (AUDIO_NSTREAMS) */
+    char     detail[200];    /* codec vendor/device/subsystem, output path, pin sense */
 };
+
+/* WP-228 mixer.  Up to AUDIO_NSTREAMS clients play at once; the kernel mixes them (with
+ * per-stream and master volume, clipping) into the single DMA ring.  AUDIO_WRITE without an
+ * explicit stream keeps working: it uses one implicit 48 kHz stereo stream per process.
+ * Explicit streams take any rate 4000..96000 (linear resampling) and 1 or 2 channels:
+ *   audio(AUDIO_STREAM, &req, 0) with req.op =
+ *     ASTREAM_OPEN   req.rate, req.channels      -> handle (> 0)
+ *     ASTREAM_WRITE  req.handle, req.buf, req.len (bytes, whole frames), blocks while full
+ *     ASTREAM_CLOSE  req.handle                  (queued frames still play out)
+ *     ASTREAM_VOLUME req.handle, req.value 0..100
+ *     ASTREAM_DRAIN  req.handle                  wait until its queued frames were played
+ *     ASTREAM_FREE   req.handle                  bytes of free ring space (poll/non-blocking use)
+ *     ASTREAM_DELAY  req.handle                  bytes queued and not yet played, incl. the mixer lead */
+#define AUDIO_NSTREAMS  8
+#define ASTREAM_OPEN    1
+#define ASTREAM_WRITE   2
+#define ASTREAM_CLOSE   3
+#define ASTREAM_VOLUME  4
+#define ASTREAM_DRAIN   5
+#define ASTREAM_FREE    6
+#define ASTREAM_DELAY   7
+struct audio_sreq {
+    uint32_t op, handle, rate, channels;
+    uint64_t buf;
+    uint32_t len, value;
+};
+/* system sound ids (AUDIO_PLAY) */
+enum { SND_STARTUP, SND_UNLOCK, SND_LOCK, SND_NOTIFY, SND_ERROR, SND_TICK, SND_TRASH, SND_USB_IN,
+       SND_USB_OUT, SND_WIFI, SND_SHOT, SND_LOWBAT, SND_COUNT };
 
 /* Wi-Fi (SYS_WIFI) */
 #define WIFI_STATUS     1   /* arg: struct wifi_status *                         */

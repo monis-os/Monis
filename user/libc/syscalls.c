@@ -340,6 +340,18 @@ long audio(int op, long arg, long count)
     return (long)check(SC3(SYS_AUDIO, op, arg, count));
 }
 
+/* WP-228: sound_play("notify"): a Rail system sound by name (honours the Settings switch). */
+int sound_play(const char *name)
+{
+    static const char *const names[SND_COUNT] = {
+        "startup", "unlock", "lock", "notify", "error", "tick", "trash", "usb_in", "usb_out", "wifi", "shot", "lowbat"
+    };
+    for (int i = 0; i < SND_COUNT; i++)
+        if (!strcmp(names[i], name))
+            return (int)audio(AUDIO_PLAY, i, 0);
+    return -1;
+}
+
 void __assert_fail(const char *expr, const char *file, int line)
 {
     fprintf(stderr, "Assertion failed: %s (%s:%d)\n", expr, file, line);

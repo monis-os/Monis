@@ -2,6 +2,7 @@
 #include "usb.h"
 #include "hw.h"
 #include "lib.h"
+#include "audio.h"
 
 #define MAX_DEVS 16
 
@@ -164,6 +165,7 @@ int usb_enumerate(struct ehci *h, int depth)
         hub_attach(d);
     } else if (ep_in && ep_out) {
         msd_attach(d, msd_iface, ep_in, mps_in, ep_out, mps_out);
+        audio_sound(SND_USB_IN);                                    /* WP-228: silent until a sound card exists */
     } else {
         kprintf("USB: device %04x:%04x (class %u) has no driver\n", d->vendor, d->product, d->dev_class);
     }
