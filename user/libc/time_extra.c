@@ -5,6 +5,8 @@
 #include <time.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
+#include <unistd.h>
 
 static const int mdays[2][12] = {
     { 31,28,31,30,31,30,31,31,30,31,30,31 },
@@ -97,10 +99,127 @@ char *ctime(const time_t *t)
     return asctime(&tm);
 }
 
-/* Monis: localtime/localtime_r use the zone chosen in Settings (kernel zone table, WP-223). */
+/* WP-224: zone data comes from the TZif files in /linux/usr/share/zoneinfo (shared parser in
+ * monis/tz.h); the kernel owns the zone name. Falls back to UTC when anything is wrong. */
+static uint8_t tz_fbuf[16384];
+static struct tzif tz_fz;
+static char tz_fname[TZ_NAME_MAX];
+
+int tz_get_name(char *buf, size_t n)
+{
+    int64_t r = tz_call(TZ_GET, (long)buf, (long)n);
+    if (r < 0)
+        snprintf(buf, n, "UTC");
+    return (int)r;
+}
+
+int tz_local_offset(int64_t utc)
+{
+    char name[TZ_NAME_MAX];
+    if (tz_get_name(name, sizeof name) < 0)
+        return 0;
+    if (strcmp(name, tz_fname) != 0) {
+        tz_fz.valid = 0;
+        tz_fname[0] = 0;
+        char path[96];
+        snprintf(path, sizeof path, "%s/%s", TZ_ZONEINFO_DIR, name);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            size_t n = fread(tz_fbuf, 1, sizeof tz_fbuf, f);
+            fclose(f);
+            if (tzif_parse(&tz_fz, tz_fbuf, n) < 0)
+                tz_fz.valid = 0;
+        }
+        snprintf(tz_fname, sizeof tz_fname, "%s", name);     /* cached even when invalid: UTC */
+    }
+    return tzif_offset(&tz_fz, utc, NULL);
+}
+
+#define SETTINGS_FILE "/home/.settings"
+
+int settings_get(const char *key, char *out, size_t n)
+{
+    FILE *f = fopen(SETTINGS_FILE, "r");
+    if (!f)
+        return -1;
+    char line[128];
+    size_t kl = strlen(key);
+    int rc = -1;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, kl) && line[kl] == '=') {
+            size_t l = strlen(line + kl + 1);
+            while (l && (line[kl + l] == '\n' || line[kl + l] == '\r'))
+                line[kl + l--] = 0;
+            snprintf(out, n, "%s", line + kl + 1);
+            rc = 0;
+            break;
+        }
+    }
+    fclose(f);
+    return rc;
+}
+
+int settings_set(const char *key, const char *val)
+{
+    static char buf[2048];
+    size_t len = 0;
+    FILE *f = fopen(SETTINGS_FILE, "r");
+    if (f) {
+        len = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+    }
+    buf[len] = 0;
+    char out[2304];
+    size_t o = 0, kl = strlen(key);
+    for (char *p = buf; *p;) {
+        char *e = strchr(p, '\n');
+        size_t ll = e ? (size_t)(e - p) + 1 : strlen(p);
+        if (!(ll > kl && !strncmp(p, key, kl) && p[kl] == '=') && o + ll < sizeof out) {
+            memcpy(out + o, p, ll);
+            o += ll;
+        }
+        p += ll;
+    }
+    if (o && out[o - 1] != '\n')
+        out[o++] = '\n';
+    o += (size_t)snprintf(out + o, sizeof out - o, "%s=%s\n", key, val);
+    f = fopen(SETTINGS_FILE, "w");
+    if (!f)
+        return -1;
+    fwrite(out, 1, o, f);
+    fclose(f);
+    return 0;
+}
+
+/* Sets the zone: kernel, the Linux localtime file and the saved setting. */
+int tz_apply(const char *name, int how)
+{
+    if (!tz_name_ok(name) || tz_call(TZ_SET, (long)name, how) < 0)
+        return -1;
+    char src[96];
+    snprintf(src, sizeof src, "%s/%s", TZ_ZONEINFO_DIR, name);
+    FILE *in = fopen(src, "rb");
+    if (in) {
+        static char data[16384];
+        size_t n = fread(data, 1, sizeof data, in);
+        fclose(in);
+        if (n) {
+            unlink("/linux/etc/localtime");
+            FILE *out = fopen("/linux/etc/localtime", "wb");
+            if (out) {
+                fwrite(data, 1, n, out);
+                fclose(out);
+            }
+        }
+    }
+    settings_set("tz", name);
+    return 0;
+}
+
+/* Monis: localtime/localtime_r use the zone chosen in Settings or detected automatically. */
 struct tm *localtime_r(const time_t *t, struct tm *out)
 {
-    time_t shifted = *t + tz_offset((int)tz_call(TZ_GET, 0), (int64_t)*t);
+    time_t shifted = *t + tz_local_offset((int64_t)*t);
     return gmtime_r(&shifted, out);
 }
 

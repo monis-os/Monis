@@ -59,10 +59,17 @@
 #define SYS_WIFI        48  /* wifi(op, arg, count)                                */
 #define SYS_AUDIO       49  /* audio(op, arg, count): PCM output, see AUDIO_* below   */
 #define SYS_SETTIME     50  /* settime(epoch_utc, ntp_server_ip or 0): set the wall clock and the CMOS RTC */
-#define SYS_TZ          51  /* tz(op, arg): TZ_GET / TZ_SET zone index, TZ_LAST_SYNC (UTC epoch, 0 never) */
+#define SYS_TZ          51  /* tz(op, arg, n): TZ_GET copies the zone name to (buf, n); TZ_SET takes a zone NAME ("Europe/Berlin"); TZ_LAST_SYNC (UTC epoch, 0 never) */
 #define TZ_GET          0
 #define TZ_SET          1
 #define TZ_LAST_SYNC    2
+#define TZ_NOTE         3   /* tz(TZ_NOTE, "text"): a line in the kernel log (time zone detection progress) */
+/* TZ_SET third argument: who chose the zone (only for the kernel log) */
+#define TZ_BY_USER      0
+#define TZ_BY_BOOT      1
+#define TZ_BY_DHCP      2
+#define TZ_BY_IPAPI     3
+#define TZ_BY_WORLDTIME 4
 #define NR_SYSCALLS   52
 
 /* errno values (Linux numbering) */
@@ -285,6 +292,7 @@ struct netinfo {
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
     uint32_t lease_s;
     char     driver[28];
+    char     tzname[48];                 /* DHCP option 101 (TZ database name), "" if none (WP-224) */
 };
 
 /* Audio (SYS_AUDIO, WP-215).  One output device, fixed format: PCM s16le,

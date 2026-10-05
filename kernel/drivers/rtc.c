@@ -3,11 +3,19 @@
 #include "arch.h"
 #include "lib.h"
 
+#include "fs.h"
 #include <monis/tz.h>
 
 static uint64_t boot_epoch, boot_ms;     /* UTC epoch seconds at tick boot_ms (wall clock base) */
 static uint64_t last_sync;               /* UTC epoch of the last SNTP sync, 0 = never */
-static int tz_zone = TZ_DEFAULT;
+/* WP-224: the zone is a TZif file read from the initrd. Two buffers: a new zone is parsed in
+ * the idle one and then published by flipping the index, so readers never see a half-loaded zone. */
+#define TZ_BUF 16384
+static uint8_t tz_buf[2][TZ_BUF];
+static struct tzif tz_data[2];
+static char tz_names[2][TZ_NAME_MAX];
+static volatile int tz_cur = -1;         /* -1: nothing loaded yet (UTC) */
+static bool tz_tried;
 
 static uint8_t cmos(uint8_t reg)
 {
@@ -159,20 +167,67 @@ uint64_t rtc_last_sync(void)
     return last_sync;
 }
 
-int rtc_tz_get(void)
+static int tz_load(const char *name)
 {
-    return tz_zone;
+    if (!tz_name_ok(name))
+        return -EINVAL;
+    char path[PATH_MAX];
+    ksnprintf(path, sizeof path, "%s/%s", TZ_ZONEINFO_DIR, name);
+    int err = 0;
+    struct file *f = vfs_open(path, O_RDONLY, &err);
+    if (!f)
+        return err ? err : -ENOENT;
+    int slot = tz_cur == 0 ? 1 : 0;
+    size_t n = 0;
+    ssize_t r;
+    while (n < TZ_BUF && (r = vfs_read(f, tz_buf[slot] + n, TZ_BUF - n)) > 0)
+        n += (size_t)r;
+    file_close(f);
+    if (tzif_parse(&tz_data[slot], tz_buf[slot], n) < 0)
+        return -EINVAL;
+    strlcpy(tz_names[slot], name, TZ_NAME_MAX);
+    tz_cur = slot;
+    return 0;
 }
 
-void rtc_tz_set(int z)
+/* Sets the zone by IANA name ("Europe/Berlin"); the old zone stays when the name is bad. */
+int rtc_tz_set(const char *name, int how)
 {
-    tz_zone = (z >= 0 && z < TZ_COUNT) ? z : TZ_DEFAULT;
+    tz_tried = true;
+    int rc = tz_load(name);
+    if (rc == 0) {
+        static const char *const by[] = { "chosen by the user", "saved setting", "DHCP option 101", "ipapi.co", "worldtimeapi.org" };
+        kprintf("time: zone %s (%s)\n", name, by[how >= 0 && how <= 4 ? how : 0]);
+    }
+    return rc;
+}
+
+static void tz_default(void)
+{
+    if (tz_cur < 0 && !tz_tried) {
+        tz_tried = true;
+        tz_load("Europe/Istanbul");       /* until Settings applies the saved zone */
+    }
+}
+
+/* Copies the current zone name ("UTC" when none could be loaded). */
+void rtc_tz_name(char *buf, size_t n)
+{
+    tz_default();
+    strlcpy(buf, tz_cur < 0 ? "UTC" : tz_names[tz_cur], n);
+}
+
+int rtc_tz_offset(uint64_t utc)
+{
+    tz_default();
+    int c = tz_cur;
+    return c < 0 ? 0 : tzif_offset(&tz_data[c], (int64_t)utc, NULL);
 }
 
 /* local wall time as epoch-style seconds (UTC shifted by the zone offset), for display */
 uint64_t rtc_local(uint64_t utc)
 {
-    return (uint64_t)((int64_t)utc + tz_offset(tz_zone, (int64_t)utc));
+    return (uint64_t)((int64_t)utc + rtc_tz_offset(utc));
 }
 
 uint64_t rtc_local_now(void)

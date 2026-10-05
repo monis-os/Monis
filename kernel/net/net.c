@@ -50,6 +50,7 @@ static const uint8_t BCAST[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static struct netdev *nd;
 static uint32_t my_ip, my_mask, my_gw, my_dns, lease_s;
+static char dhcp_tz[48];                 /* DHCP option 101 of the current lease (WP-224) */
 static uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
 static uint16_t ip_id;
 static uint64_t rng;
@@ -351,7 +352,7 @@ static void dhcp_send(int type)
     }
     *o++ = 12, *o++ = 5;
     memcpy(o, "monis", 5), o += 5;
-    *o++ = 55, *o++ = 4, *o++ = 1, *o++ = 3, *o++ = 6, *o++ = 51;
+    *o++ = 55, *o++ = 5, *o++ = 1, *o++ = 3, *o++ = 6, *o++ = 51, *o++ = 101;   /* 101: TZ database name (RFC 4833) */
     *o++ = 255;
     udp_send(68, 0xFFFFFFFF, 67, &m, sizeof m);
 }
@@ -382,6 +383,7 @@ static void dhcp_input(const uint8_t *p, size_t len)
         return;
     int type = 0;
     uint32_t mask = 0, router = 0, dns = 0, server = 0, lease = 0;
+    char tzn[48] = "";
     size_t olen = n - 240;
     for (size_t i = 0; i < olen;) {
         uint8_t code = m.opt[i];
@@ -405,6 +407,8 @@ static void dhcp_input(const uint8_t *p, size_t len)
             memcpy(&dns, v, 4);
         else if (code == 54 && l >= 4)
             memcpy(&server, v, 4);
+        else if (code == 101 && l >= 3 && l < sizeof tzn)
+            memcpy(tzn, v, l), tzn[l] = 0;
         else if (code == 51 && l >= 4)
             lease = (uint32_t)v[0] << 24 | (uint32_t)v[1] << 16 | (uint32_t)v[2] << 8 | v[3];
         i += 2u + l;
@@ -427,6 +431,9 @@ static void dhcp_input(const uint8_t *p, size_t len)
         my_gw = router;
         my_dns = dns ? dns : router;
         lease_s = lease ? lease : 3600;
+        strlcpy(dhcp_tz, tzn, sizeof dhcp_tz);
+        if (tzn[0] && fresh)
+            kprintf("net: DHCP time zone %s\n", tzn);
         dhcp_state = DHCP_BOUND;
         dhcp_next = timer_ticks() + (uint64_t)lease_s * 500;   /* renew at half time */
         if (fresh) {
@@ -630,6 +637,7 @@ void net_get_info(struct netinfo *ni)
     ni->tx_bytes = tx_bytes;
     ni->lease_s = lease_s;
     strlcpy(ni->driver, nd->name, sizeof ni->driver);
+    strlcpy(ni->tzname, dhcp_tz, sizeof ni->tzname);
 }
 
 void net_init(void)

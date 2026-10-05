@@ -48,8 +48,9 @@ uint64_t rtc_now(void);                  /* UTC epoch seconds */
 uint64_t rtc_now_ms(void);
 void rtc_set(uint64_t epoch, bool from_ntp);   /* set the wall clock and the CMOS RTC */
 uint64_t rtc_last_sync(void);
-int rtc_tz_get(void);
-void rtc_tz_set(int zone);
+int rtc_tz_set(const char *name, int how); /* IANA name, loads the TZif file: 0 or -errno */
+void rtc_tz_name(char *buf, size_t n);
+int rtc_tz_offset(uint64_t utc);          /* seconds east of UTC at that instant */
 uint64_t rtc_local(uint64_t utc);        /* shifted by the zone offset, for display */
 uint64_t rtc_local_now(void);
 void rtc_to_time(uint64_t epoch, struct rtc_time *t);

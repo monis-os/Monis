@@ -12,6 +12,7 @@
 #include "net.h"
 #include "audio.h"
 #include "linux.h"
+#include <monis/tz.h>
 
 #define MAX_ARGS  32
 #define ARG_BYTES 4096
@@ -436,8 +437,30 @@ SYSCALL(sys_settime)
 SYSCALL(sys_tz)
 {
     switch (a1) {
-    case TZ_GET: return rtc_tz_get();
-    case TZ_SET: rtc_tz_set((int)a2); return 0;
+    case TZ_GET: {                       /* tz(TZ_GET, buf, n): the zone name, returns its length */
+        if (a3 == 0 || a3 > 256 || !uok(a2, a3, true))
+            return -EFAULT;
+        char nm[TZ_NAME_MAX];
+        rtc_tz_name(nm, sizeof nm);
+        strlcpy((char *)a2, nm, a3);
+        return (int64_t)strlen(nm);
+    }
+    case TZ_SET: {                       /* tz(TZ_SET, "Europe/Berlin"): 0, or -errno and the zone stays */
+        char path[PATH_MAX];
+        int e = copy_path(path, a2);
+        if (e)
+            return e;
+        return rtc_tz_set(path, (int)a3);
+    }
+    case TZ_NOTE: {
+        char msg[PATH_MAX];
+        int e = copy_path(msg, a2);
+        if (e)
+            return e;
+        msg[100] = 0;
+        kprintf("time: %s\n", msg);
+        return 0;
+    }
     case TZ_LAST_SYNC: return (int64_t)rtc_last_sync();
     }
     return -EINVAL;

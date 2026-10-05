@@ -32,7 +32,8 @@ static int cur_wallpaper = 0;
 static int cur_keymap = KEYMAP_US;
 static int show_icons = 0;
 static int show_clock = 1;
-static int cur_tz = TZ_DEFAULT;      /* index into tz_table */
+static char saved_tz[TZ_NAME_MAX] = "Europe/Istanbul";   /* tz= from the file (boot apply) */
+static int tz_auto = 1;              /* "Set time zone automatically" */
 static int scroll;
 static int content_h = 600;
 static bool show_hw;                 /* About: the PCI device list is expanded */
@@ -48,6 +49,24 @@ static char wifi_password[64];
 #define TH_H 94
 static uint32_t *thumb_px[WALLPAPER_COUNT];
 static struct surface thumb_surf[WALLPAPER_COUNT];
+
+/* Old WP-223 values were file names of 9 zones ("Europe/Berlin"), those are IANA names already;
+ * the short display ids ("Berlin", "Istanbul") map to their IANA names. Unknown names are ignored. */
+static void tz_from_saved(const char *v)
+{
+    static const struct { const char *old, *iana; } map[] = {
+        { "Istanbul", "Europe/Istanbul" }, { "London", "Europe/London" }, { "Berlin", "Europe/Berlin" },
+        { "Moscow", "Europe/Moscow" }, { "Dubai", "Asia/Dubai" }, { "Tokyo", "Asia/Tokyo" },
+        { "New York", "America/New_York" }, { "Los Angeles", "America/Los_Angeles" },
+    };
+    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (!strncmp(v, map[i].old, strlen(map[i].old)) && (v[strlen(map[i].old)] == 0 || v[strlen(map[i].old)] == ' ')) {
+            v = map[i].iana;
+            break;
+        }
+    if (tz_name_ok(v))
+        snprintf(saved_tz, sizeof saved_tz, "%s", v);
+}
 
 static void load_settings(void)
 {
@@ -66,13 +85,13 @@ static void load_settings(void)
             show_icons = atoi(line + 11) != 0;
         } else if (strncmp(line, "clock=", 6) == 0) {
             show_clock = atoi(line + 6) != 0;
+        } else if (strncmp(line, "tzauto=", 7) == 0) {
+            tz_auto = atoi(line + 7) != 0;
         } else if (strncmp(line, "tz=", 3) == 0) {
             size_t l = strlen(line + 3);
             while (l && (line[3 + l - 1] == 0x0a || line[3 + l - 1] == 0x0d))
                 line[3 + --l] = 0;
-            for (int i = 0; i < TZ_COUNT; i++)
-                if (!strcmp(line + 3, tz_table[i].file))
-                    cur_tz = i;
+            tz_from_saved(line + 3);
         }
     }
     fclose(f);
@@ -87,7 +106,10 @@ static void save_settings(void)
     fprintf(f, "keymap=%s\n", cur_keymap == KEYMAP_TR ? "tr" : "us");
     fprintf(f, "show_icons=%d\n", show_icons);
     fprintf(f, "clock=%d\n", show_clock);
-    fprintf(f, "tz=%s\n", tz_table[cur_tz].file);
+    char tzn[TZ_NAME_MAX];
+    tz_get_name(tzn, sizeof tzn);
+    fprintf(f, "tz=%s\n", tzn);
+    fprintf(f, "tzauto=%d\n", tz_auto);
     fclose(f);
 }
 
@@ -119,34 +141,11 @@ static void wifi_save_saved(const char *ssid, const char *pass)
     fclose(f);
 }
 
-/* Tells the kernel the zone and gives Linux programs the matching /linux/etc/localtime
- * (their TZ variable already comes from the kernel). */
-static void apply_tz(void)
-{
-    tz_call(TZ_SET, cur_tz);
-    char src[96];
-    snprintf(src, sizeof src, "/linux/usr/share/zoneinfo/%s", tz_table[cur_tz].file);
-    int in = open(src, O_RDONLY);
-    if (in < 0)
-        return;
-    char buf[4096];
-    ssize_t n = read(in, buf, sizeof buf);
-    close(in);
-    if (n <= 0)
-        return;
-    unlink("/linux/etc/localtime");
-    int out = open("/linux/etc/localtime", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (out < 0)
-        return;
-    write(out, buf, (size_t)n);
-    close(out);
-}
-
 /* --apply mode: apply saved settings and exit without opening a window. */
 static int apply_only(void)
 {
     load_settings();
-    apply_tz();
+    tz_apply(saved_tz, TZ_BY_BOOT);
     sys_win_ctl(0, WINCTL_WALLPAPER, (unsigned long)cur_wallpaper);
     FILE *f = fopen(SETTINGS_PATH, "r");
     if (f) {
@@ -495,47 +494,314 @@ static void page_apps(struct cc *c)
     }
 }
 
+/* ---- time zone picker (WP-224): every zone of zone.tab, grouped by region ---- */
+
+struct zrow {
+    char name[TZ_NAME_MAX];     /* Region/City */
+    char city[36];              /* shown: City with spaces */
+    char country[32];
+    int region;                 /* index into zregions */
+    int off;                    /* seconds east of UTC now */
+};
+#define ZMAX 640
+static struct zrow zones[ZMAX];
+static int nzones;
+static char zregions[16][16];
+static int nzregions;
+static int64_t z_built_at;
+static char tz_query[40], tz_query_prev[40];
+static int tz_scroll;
+static struct rect tz_hit;          /* the list's rectangle in window coordinates, for the wheel */
+static uint8_t zbuf[16384];
+
+static int zcmp(const void *a, const void *b)
+{
+    const struct zrow *x = a, *y = b;
+    int r = strcmp(zregions[x->region], zregions[y->region]);
+    return r ? r : strcmp(x->name, y->name);
+}
+
+static char *slurp(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    char *b = malloc(65536);
+    size_t n = b ? fread(b, 1, 65535, f) : 0;
+    fclose(f);
+    if (!b)
+        return NULL;
+    b[n] = 0;
+    return b;
+}
+
+static int zone_offset(const char *name, int64_t utc)
+{
+    char path[96];
+    snprintf(path, sizeof path, "%s/%s", TZ_ZONEINFO_DIR, name);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    size_t n = fread(zbuf, 1, sizeof zbuf, f);
+    fclose(f);
+    struct tzif z;
+    if (tzif_parse(&z, zbuf, n) < 0)
+        return 0;
+    return tzif_offset(&z, utc, NULL);
+}
+
+static void zones_build(void)
+{
+    char *tab = slurp(TZ_ZONEINFO_DIR "/zone.tab"), *iso = slurp(TZ_ZONEINFO_DIR "/iso3166.tab");
+    nzones = nzregions = 0;
+    if (tab) {
+        for (char *line = tab; *line && nzones < ZMAX;) {
+            char *nl = strchr(line, '\n');
+            if (nl)
+                *nl = 0;
+            if (line[0] != '#' && line[0]) {
+                char *cc = line, *t1 = strchr(line, '\t');
+                char *tzn = t1 ? strchr(t1 + 1, '\t') : NULL;
+                if (tzn) {
+                    *tzn++ = 0;
+                    char *t3 = strchr(tzn, '\t');
+                    if (t3)
+                        *t3 = 0;
+                    char *slash = strchr(tzn, '/');
+                    if (slash && tz_name_ok(tzn)) {
+                        struct zrow *z = &zones[nzones];
+                        snprintf(z->name, sizeof z->name, "%s", tzn);
+                        const char *city = strrchr(tzn, '/') + 1;
+                        snprintf(z->city, sizeof z->city, "%s", city);
+                        for (char *p = z->city; *p; p++)
+                            if (*p == '_')
+                                *p = ' ';
+                        z->country[0] = 0;
+                        if (iso)
+                            for (char *l2 = iso; *l2;) {
+                                char *e2 = strchr(l2, '\n');
+                                if (l2[0] == cc[0] && l2[1] == cc[1] && l2[2] == '\t') {
+                                    size_t k = e2 ? (size_t)(e2 - l2 - 3) : strlen(l2 + 3);
+                                    if (k >= sizeof z->country)
+                                        k = sizeof z->country - 1;
+                                    memcpy(z->country, l2 + 3, k);
+                                    z->country[k] = 0;
+                                    break;
+                                }
+                                if (!e2)
+                                    break;
+                                l2 = e2 + 1;
+                            }
+                        char rn[16];
+                        size_t rl = (size_t)(slash - tzn);
+                        if (rl >= sizeof rn)
+                            rl = sizeof rn - 1;
+                        memcpy(rn, tzn, rl);
+                        rn[rl] = 0;
+                        int ri = 0;
+                        while (ri < nzregions && strcmp(zregions[ri], rn))
+                            ri++;
+                        if (ri == nzregions && nzregions < 16)
+                            snprintf(zregions[nzregions++], sizeof zregions[0], "%s", rn);
+                        z->region = ri;
+                        nzones++;
+                    }
+                }
+            }
+            if (!nl)
+                break;
+            line = nl + 1;
+        }
+    }
+    free(tab);
+    free(iso);
+    if (nzones < ZMAX) {                 /* UTC itself, under "Other" */
+        struct zrow *z = &zones[nzones++];
+        snprintf(z->name, sizeof z->name, "UTC");
+        snprintf(z->city, sizeof z->city, "UTC");
+        snprintf(z->country, sizeof z->country, "Coordinated Universal Time");
+        int ri = 0;
+        while (ri < nzregions && strcmp(zregions[ri], "Other"))
+            ri++;
+        if (ri == nzregions && nzregions < 16)
+            snprintf(zregions[nzregions++], sizeof zregions[0], "Other");
+        z->region = ri;
+    }
+    qsort(zones, (size_t)nzones, sizeof zones[0], zcmp);
+    struct rtc_time tm;
+    int64_t now = gettime(&tm);
+    for (int i = 0; i < nzones; i++)
+        zones[i].off = zone_offset(zones[i].name, now);
+    z_built_at = now;
+}
+
+static void fmt_offset(char *out, size_t n, int off)
+{
+    int a = off < 0 ? -off : off;
+    if (a % 3600 == 0)
+        snprintf(out, n, "UTC%c%d", off < 0 ? '-' : '+', a / 3600);
+    else
+        snprintf(out, n, "UTC%c%d:%02d", off < 0 ? '-' : '+', a / 3600, a / 60 % 60);
+}
+
+static bool ci_has(const char *hay, const char *needle)
+{
+    size_t nl = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < nl && hay[i]) {
+            char a = hay[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            if (a != b)
+                break;
+            i++;
+        }
+        if (i == nl)
+            return true;
+    }
+    return false;
+}
+
+#define ZROW_H 40
+#define ZHEAD_H 30
+#define ZLIST_H 360
+
+static void radio(struct cc *c, int cx, int cy, bool sel)
+{
+    gfx_circle_aa(c->s, cx, cy, 10, sel ? THEME_ACCENT : THEME_TEXT_FAINT, 255);
+    gfx_circle_aa(c->s, cx, cy, 8, THEME_SURFACE_RAISED, 255);
+    if (sel)
+        gfx_circle_aa(c->s, cx, cy, 5, THEME_ACCENT, 255);
+}
+
+static void zone_picker(struct cc *c, const char *cur)
+{
+    struct rtc_time tm;
+    int64_t now = gettime(&tm);
+    if (!nzones || now - z_built_at > 60)
+        zones_build();
+    struct rect box = card_box(c, 12 + 34 + 10 + ZLIST_H + 12);
+    struct rect sb = { box.x + 16, box.y + 12, box.w - 32, 34 };
+    ui_textbox(c->ui, 1500, sb, tz_query, (int)sizeof tz_query, "Search for a city, region or country");
+    if (strcmp(tz_query, tz_query_prev)) {
+        snprintf(tz_query_prev, sizeof tz_query_prev, "%s", tz_query);
+        tz_scroll = 0;
+    }
+    struct rect lr = { box.x + 8, box.y + 12 + 34 + 10, box.w - 16, ZLIST_H };
+    tz_hit = lr;
+    static short vis[ZMAX + 20];
+    int nvis = 0, total = 0, lastreg = -1;
+    for (int i = 0; i < nzones; i++) {
+        struct zrow *z = &zones[i];
+        if (tz_query[0] && !ci_has(z->city, tz_query) && !ci_has(z->name, tz_query) &&
+            !ci_has(z->country, tz_query) && !ci_has(zregions[z->region], tz_query))
+            continue;
+        if (z->region != lastreg) {
+            lastreg = z->region;
+            vis[nvis++] = (short)(-(z->region + 1));
+            total += ZHEAD_H;
+        }
+        vis[nvis++] = (short)i;
+        total += ZROW_H;
+    }
+    int max = total > lr.h ? total - lr.h : 0;
+    /* drag on the scrollbar strip */
+    if (max > 0 && c->ui->down && c->ui->mx >= lr.x + lr.w - 18 && c->ui->mx < lr.x + lr.w &&
+        c->ui->my >= lr.y && c->ui->my < lr.y + lr.h && ui_hover(c->ui, lr))
+        tz_scroll = (c->ui->my - lr.y) * max / lr.h;
+    if (tz_scroll > max)
+        tz_scroll = max;
+    if (tz_scroll < 0)
+        tz_scroll = 0;
+    struct surface lc = *c->s;
+    lc.clip = rect_intersect(c->s->clip, lr);
+    if (!nvis)
+        text_draw(&lc, lr.x + 14, lr.y + 14, &font_ui, "No time zones match.", THEME_TEXT_DIM);
+    int y = lr.y - tz_scroll;
+    struct rect lvis = rect_intersect(c->s->clip, lr);
+    for (int k = 0; k < nvis; k++) {
+        if (vis[k] < 0) {
+            if (y + ZHEAD_H > lr.y && y < lr.y + lr.h) {
+                char up[16];
+                snprintf(up, sizeof up, "%s", zregions[-vis[k] - 1]);
+                for (char *p = up; *p; p++)
+                    if (*p >= 'a' && *p <= 'z')
+                        *p = (char)(*p - 32);
+                text_draw(&lc, lr.x + 14, y + 12, &font_caps, up, THEME_TEXT_DIM);
+            }
+            y += ZHEAD_H;
+            continue;
+        }
+        if (y + ZROW_H > lr.y && y < lr.y + lr.h) {
+            struct zrow *z = &zones[vis[k]];
+            struct rect row = { lr.x, y, lr.w, ZROW_H };
+            bool sel = !strcmp(cur, z->name);
+            bool hv = ui_hover(c->ui, rect_intersect(row, lvis));
+            if (hv)
+                gfx_rrect(&lc, row.x + 2, row.y + 2, row.w - 4, row.h - 4, 8, THEME_LINE, 255);
+            int ty = row.y + (row.h - font_ui.line_h) / 2;
+            text_draw_fit(&lc, row.x + 14, ty, row.w - 250, &font_ui, z->city, sel ? THEME_TEXT_HI : THEME_TEXT);
+            int cw = text_width(&font_ui, z->city);
+            if (z->country[0] && cw < row.w - 330)
+                text_draw_fit(&lc, row.x + 14 + cw + 12, ty, row.w - 250 - cw - 12, &font_ui, z->country, THEME_TEXT_DIM);
+            char ob[24];
+            fmt_offset(ob, sizeof ob, z->off);
+            int ow = text_width(&font_ui, ob);
+            text_draw(&lc, row.x + row.w - 34 - 20 - ow, ty, &font_ui, ob, THEME_TEXT_DIM);
+            radio(c, row.x + row.w - 14 - 11 - 8, row.y + row.h / 2, sel);
+            if (hv) {
+                ui_cursor(c->ui, CURSOR_HAND);
+                if (c->ui->pressed && !sel && c->ui->mx < lr.x + lr.w - 18) {
+                    if (tz_apply(z->name, TZ_BY_USER) == 0) {
+                        tz_auto = 0;
+                        save_settings();
+                    }
+                }
+            }
+        }
+        y += ZROW_H;
+    }
+    if (max > 0 && ui_hover(c->ui, lr)) {
+        int th = lr.h * lr.h / total;
+        if (th < 28)
+            th = 28;
+        int ty = lr.y + (lr.h - th) * tz_scroll / max;
+        gfx_rrect(&lc, lr.x + lr.w - 9, ty, 6, th, 3, THEME_TEXT_FAINT, 210);
+    }
+}
+
 static void page_time(struct cc *c)
 {
     struct rtc_time tm;
     memset(&tm, 0, sizeof tm);
-    gettime(&tm);
-    char v[64], d[96];
-    int64_t last = tz_call(TZ_LAST_SYNC, 0);
+    int64_t now = gettime(&tm);
+    char cur[TZ_NAME_MAX];
+    tz_get_name(cur, sizeof cur);
+    char off[24], d[96], v[64], sy[48];
+    fmt_offset(off, sizeof off, tz_local_offset(now));
+    int64_t last = tz_call(TZ_LAST_SYNC, 0, 0);
     if (last > 0) {
-        int64_t loc = last + tz_offset(cur_tz, last);
-        snprintf(d, sizeof d, "Set automatically from the internet: last synced %02d:%02d",
-                 (int)(loc / 3600 % 24), (int)(loc / 60 % 60));
+        int64_t loc = last + tz_local_offset(last);
+        snprintf(sy, sizeof sy, "Last synced %02d:%02d", (int)(loc / 3600 % 24), (int)(loc / 60 % 60));
     } else {
-        snprintf(d, sizeof d, "Set automatically from the internet: not synced yet");
+        snprintf(sy, sizeof sy, "Not synced yet");
     }
+    snprintf(d, sizeof d, "%s, %s. %s", cur, off, sy);
     struct rect r = card(c, 68, "Date and time", d, 200);
     snprintf(v, sizeof v, "%02u:%02u   %02u.%02u.%04u", tm.hour, tm.minute, tm.day, tm.month, tm.year);
     value_text(c, r, v, THEME_TEXT);
-    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, "TIME ZONE", THEME_TEXT_DIM);
-    c->y += 34;
-    struct rect zl = card_box(c, 16 + TZ_COUNT * 44);
-    for (int i = 0; i < TZ_COUNT; i++) {
-        struct rect row = { zl.x + 8, zl.y + 8 + i * 44, zl.w - 16, 44 };
-        bool sel = cur_tz == i;
-        text_draw_fit(c->s, row.x + 14, row.y + (row.h - font_ui.line_h) / 2, row.w - 80, &font_ui,
-                      tz_table[i].name, sel ? THEME_TEXT_HI : THEME_TEXT);
-        struct rect dot = { row.x + row.w - 14 - 22, row.y + (row.h - 22) / 2, 22, 22 };
-        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 10, sel ? THEME_ACCENT : THEME_TEXT_FAINT, 255);
-        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 8, THEME_SURFACE_RAISED, 255);
-        if (sel)
-            gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 5, THEME_ACCENT, 255);
-        if (i < TZ_COUNT - 1)
-            gfx_fill(c->s, row.x + 14, row.y + row.h - 1, row.w - 28, 1, THEME_LINE);
-        if (ui_hover(c->ui, row)) {
-            ui_cursor(c->ui, CURSOR_HAND);
-            if (c->ui->pressed && !sel) {
-                cur_tz = i;
-                apply_tz();
-                save_settings();
-            }
-        }
+    if (card_toggle(c, 1501, "Set time zone automatically", "Finds your time zone from the network when you connect",
+                    &tz_auto)) {
+        save_settings();
+        if (tz_auto)
+            settings_set("tzauto", "1");
     }
+    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, "TIME ZONE", THEME_TEXT_DIM);
+    c->y += 30;
+    text_draw(c->s, c->x + 4, c->y, &font_ui, "Choosing a zone yourself turns automatic time zone off.", THEME_TEXT_DIM);
+    c->y += 26;
+    zone_picker(c, cur);
     text_draw(c->s, c->x + 4, c->y + 8, &font_caps, "KEYBOARD LAYOUT", THEME_TEXT_DIM);
     c->y += 34;
     static const char *const labels[2] = { "English (US)", "Turkish (Q)" };
@@ -703,6 +969,10 @@ static void draw(struct ui *ui)
         y += 42;
     }
     struct rect area = { SIDE_W, 0, s->w - SIDE_W, s->h };
+    if (cur_page == PG_TIME && ui->wheel && ui_hover(ui, tz_hit)) {     /* the zone list scrolls itself */
+        tz_scroll -= ui->wheel * 48;
+        ui->wheel = 0;
+    }
     ui_scroll_area(ui, 9000, area, content_h, &scroll);
     struct surface clip = *s;
     clip.clip = rect_intersect(s->clip, area);

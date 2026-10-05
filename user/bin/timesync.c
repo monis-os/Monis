@@ -9,6 +9,8 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <monis.h>
+#include <monis/tz.h>
+#include <http.h>
 
 #define NTP_UNIX_DELTA 2208988800ULL
 #define RESYNC_MS      (6ULL * 3600 * 1000)
@@ -92,23 +94,144 @@ static int sync_once(void)
     return -1;
 }
 
+/* ---- automatic time zone (WP-224) ----------------------------------------- */
+
+static void note(const char *fmt, const char *a)
+{
+    char m[120];
+    snprintf(m, sizeof m, fmt, a ? a : "");
+    tz_call(TZ_NOTE, (long)m, 0);
+}
+
+static bool auto_enabled(void)
+{
+    char v[8];
+    return !(settings_get("tzauto", v, sizeof v) == 0 && v[0] == '0');
+}
+
+/* trims a plain-text body down to one candidate zone name */
+static bool plain_zone(const struct http_response *r, char *out)
+{
+    if (r->status != 200 || !r->body || r->len == 0 || r->len > 60)
+        return false;
+    size_t n = 0;
+    for (size_t i = 0; i < r->len && n < TZ_NAME_MAX - 1; i++)
+        if (r->body[i] > ' ')
+            out[n++] = r->body[i];
+    out[n] = 0;
+    return tz_name_ok(out);
+}
+
+static bool json_zone(const struct http_response *r, char *out)
+{
+    if (r->status != 200 || !r->body)
+        return false;
+    const char *p = strstr(r->body, "\"timezone\"");
+    if (!p)
+        return false;
+    p += 10;
+    while (*p == ' ' || *p == ':')
+        p++;
+    if (*p++ != '"')
+        return false;
+    size_t n = 0;
+    while (*p && *p != '"' && n < TZ_NAME_MAX - 1)
+        out[n++] = *p++;
+    out[n] = 0;
+    return tz_name_ok(out);
+}
+
+/* One detection pass. Order: DHCP option 101, ipapi.co, worldtimeapi.org.
+ * Returns true when an answer was obtained (applied or equal), false to try again later. */
+static bool detect_zone(const struct netinfo *ni)
+{
+    char name[TZ_NAME_MAX];
+    int how = 0;
+    bool got = false;
+    if (ni->tzname[0] && tz_name_ok(ni->tzname)) {
+        snprintf(name, sizeof name, "%s", ni->tzname);
+        how = TZ_BY_DHCP;
+        got = true;
+    }
+    for (int k = 0; !got && k < 2; k++) {
+        struct http_response r;
+        memset(&r, 0, sizeof r);
+        const char *url = k == 0 ? "https://ipapi.co/timezone" : "https://worldtimeapi.org/api/ip";
+        int rc = http_get(url, &r, 4096);
+        if (rc == 0 && (k == 0 ? plain_zone(&r, name) : json_zone(&r, name))) {
+            how = k == 0 ? TZ_BY_IPAPI : TZ_BY_WORLDTIME;
+            got = true;
+        } else {
+            note("tzdetect: %s failed", k == 0 ? "ipapi.co" : "worldtimeapi.org");
+        }
+        http_free(&r);
+    }
+    if (!got)
+        return false;
+    char cur[TZ_NAME_MAX];
+    tz_get_name(cur, sizeof cur);
+    if (!strcmp(cur, name)) {
+        note("tzdetect: zone %s unchanged", name);
+        return true;
+    }
+    if (tz_apply(name, how) < 0) {
+        note("tzdetect: unknown zone %s ignored", name);
+        return true;
+    }
+    const char *city = strrchr(name, '/');
+    char disp[TZ_NAME_MAX], msg[80];
+    snprintf(disp, sizeof disp, "%s", city ? city + 1 : name);
+    for (char *c = disp; *c; c++)
+        if (*c == '_')
+            *c = ' ';
+    struct win_notify wn;
+    memset(&wn, 0, sizeof wn);
+    snprintf(wn.title, sizeof wn.title, "Date and time");
+    snprintf(msg, sizeof msg, "Time zone set to %s (detected automatically)", disp);
+    snprintf(wn.body, sizeof wn.body, "%s", msg);
+    sys_win_ctl(0, WINCTL_NOTIFY, (unsigned long)&wn);
+    return true;
+}
+
 int main(void)
 {
     srand((unsigned)uptime_ms());
     unsigned backoff = 5;
+    int64_t next_sync = 0, next_detect = 0;
+    uint64_t key = 0;               /* ip and gateway of the network the last detection was for */
+    bool synced_once = false, was_auto = true;
     for (;;) {
         struct netinfo ni;
         if (netinfo(&ni) < 0 || !(ni.flags & NET_CONFIGURED)) {
+            key = 0;                /* network gone: detect again when it returns */
             msleep(1000);
             continue;
         }
-        if (sync_once() == 0) {
-            backoff = 5;
-            msleep((unsigned)RESYNC_MS);
-        } else {
-            msleep(backoff * 1000);
-            if (backoff < 300)
-                backoff *= 2;
+        int64_t now = uptime_ms();
+        if (now >= next_sync) {
+            if (sync_once() == 0) {
+                backoff = 5;
+                synced_once = true;
+                next_sync = now + (int64_t)RESYNC_MS;
+            } else {
+                next_sync = now + (int64_t)backoff * 1000;
+                if (backoff < 300)
+                    backoff *= 2;
+            }
         }
+        bool au = auto_enabled();
+        if (au && !was_auto)
+            key = 0;                /* switched on in Settings: detect now */
+        was_auto = au;
+        uint64_t nk = (uint64_t)ni.ip << 32 | ni.gateway;
+        if (au && (synced_once || now > 60000) && now >= next_detect && nk != key) {
+            if (detect_zone(&ni)) {
+                key = nk;
+            } else {
+                next_detect = uptime_ms() + 30000;   /* every service failed: retry in 30 s */
+                note("tzdetect: no answer, retrying", NULL);
+            }
+        }
+        msleep(2000);
     }
 }

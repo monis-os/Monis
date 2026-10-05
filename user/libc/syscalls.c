@@ -72,7 +72,7 @@ int sysinfo(struct sysinfo *info)                 { return (int)check(SC1(SYS_SY
 int proclist(struct procinfo *buf, int max)       { return (int)check(SC2(SYS_PROCLIST, buf, max)); }
 int64_t gettime(struct rtc_time *tm)              { return SC1(SYS_GETTIME, tm); }
 int settime(int64_t epoch, uint32_t ntp_ip)       { return (int)check(SC2(SYS_SETTIME, epoch, ntp_ip)); }
-int64_t tz_call(int op, long arg)                 { return SC2(SYS_TZ, op, arg); }
+int64_t tz_call(int op, long arg, long n)         { return SC3(SYS_TZ, op, arg, n); }
 int64_t uptime_ms(void)                           { return SC0(SYS_UPTIME); }
 int power(int cmd)                                { return (int)check(SC1(SYS_POWER, cmd)); }
 int64_t klog_read(char *buf, uint64_t off, uint64_t n) { return check(SC3(SYS_KLOG, buf, off, n)); }

@@ -151,8 +151,9 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
                                    uint64_t interp_base, const char *execfn,
                                    char *const argv[], int argc, char *const cenvp[], int cenvc)
 {
-    char tzenv[48];
-    ksnprintf(tzenv, sizeof tzenv, "TZ=%s", tz_table[rtc_tz_get()].posix);
+    char tzenv[TZ_NAME_MAX + 8], tzn[TZ_NAME_MAX];
+    rtc_tz_name(tzn, sizeof tzn);
+    ksnprintf(tzenv, sizeof tzenv, "TZ=:%s", tzn);
     const char *const denvp[LINUX_NENV] = { "PATH=/linux/bin:/bin", "HOME=/home", "TERM=linux",
         "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/tmp/xdg", "GDK_BACKEND=wayland", "XDG_DATA_DIRS=/usr/share", "LANG=C.UTF-8",
         "GTK_CSD=0", "NO_AT_BRIDGE=1", "GSETTINGS_BACKEND=memory", "GTK_A11Y=none", tzenv };
