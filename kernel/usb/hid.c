@@ -381,6 +381,7 @@ int hid_attach(struct usb_dev *d, uint8_t iface, uint8_t sub, uint8_t proto, str
         }
         if (parsed) {
             h->kind = HK_POINTER;
+            usb_control(d, 0x21, 0x0B, 1, iface, NULL, 0);          /* SET_PROTOCOL(report): firmware may have left boot mode on */
             usb_control(d, 0x21, 0x0A, 0, iface, NULL, 0);
             kprintf("USB HID: %s pointer: x %s %u bits, y %s, wheel %s, %u buttons\n", d->path,
                     h->x.rel ? "relative" : "absolute", h->x.size, h->y.rel ? "relative" : "absolute",

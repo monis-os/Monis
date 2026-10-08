@@ -123,6 +123,7 @@ struct xhci {
     int nports, maxslots;
     uint8_t pmajor[256];                /* USB major version of each port (2 or 3) */
     uint8_t port_dev[256];              /* a device was enumerated on this root port */
+    uint64_t port_ts[256];              /* tick of our last reset of the port: its change events are ours */
     struct xring cmdr;
     struct xtrb *evr;
     uint64_t evr_phys;
@@ -343,11 +344,13 @@ static void poll_one(struct xhci *x)
             x->ev_deq = 0;
             x->ev_cycle ^= 1;
         }
+        if (n >= 4 * RING_N)
+            break;                                          /* a controller that never stops posting events */
     }
     if (n) {
         uint64_t erdp = x->evr_phys + (uint64_t)x->ev_deq * sizeof(struct xtrb);
         w64(x->rt, 0x38, erdp | (1u << 3));                 /* new dequeue pointer, clear Event Handler Busy */
-        w32(x->rt, 0x20, 1);                                /* clear Interrupt Pending */
+        w32(x->rt, 0x20, 3);                                /* clear Interrupt Pending */
     }
     __sync_lock_release(&x->evt_busy);
 }
@@ -890,6 +893,7 @@ static int port_reset(struct xhci *x, int p)
 int xhci_enumerate_port(struct xhci *x, int p)
 {
     int speed = port_reset(x, p);
+    x->port_ts[p] = timer_ticks();
     if (!speed)
         return -1;
     x->port_dev[p] = 1;
@@ -922,8 +926,8 @@ void xhci_deferred(void)
                 }
                 continue;
             }
-            if (x->port_dev[p] && !(v & (1u << 17)))
-                continue;                                   /* a change on a port we already own (link state) */
+            if (x->port_dev[p] && (!(v & (1u << 17)) || timer_ticks() - x->port_ts[p] < 3000))
+                continue;           /* a change on a port we own (link state, or a connect change caused by our own reset) */
             if (x->port_dev[p]) {
                 kprintf("xHCI %s: port %d: device replaced\n", x->name, p);
                 usb_remove_port(x, p);
@@ -1100,7 +1104,7 @@ static bool hc_setup(struct xhci *x)
     w32(x->rt, 0x28, 1);                                    /* ERSTSZ */
     w64(x->rt, 0x38, x->evr_phys);                          /* ERDP */
     w64(x->rt, 0x30, erst_phys);                            /* ERSTBA: last, it arms the ring */
-    w32(x->rt, 0x20, 1);                                    /* IMAN: clear pending, interrupts stay off */
+    w32(x->rt, 0x20, 3);                                    /* IMAN: clear pending, interrupts stay off */
     w32(x->op, OP_STS, r32(x->op, OP_STS));
 
     w32(x->op, OP_CMD, CMD_RUN);
