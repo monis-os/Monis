@@ -1387,7 +1387,7 @@ static void set_title(void)
     if (T != &tabs[active_tab])          /* a background tab: don't touch the window title */
         return;
     char t[200];
-    snprintf(t, sizeof t, "%s%sMonis Browser", pg.title, pg.title[0] ? " - " : "");
+    snprintf(t, sizeof t, "%s%sLumOS Browser", pg.title, pg.title[0] ? " - " : "");
     win_set_title(&w, t);
 }
 
@@ -1415,7 +1415,7 @@ static void show(const char *url, char *body, size_t len, const char *type, int 
     } else {
         char *doc = malloc(1024);
         if (doc) {
-            snprintf(doc, 1024, "<h2>Monis can't show this kind of file yet</h2><p>Type: %s<br>Size: %lu bytes</p>",
+            snprintf(doc, 1024, "<h2>LumOS can't show this kind of file yet</h2><p>Type: %s<br>Size: %lu bytes</p>",
                      type, (unsigned long)len);
             pg.doc = html_parse(doc, strlen(doc));
             pg.src = doc;
@@ -1465,7 +1465,7 @@ static void show_error(const char *url, int err)
     escape(html, sizeof html, url);
     strcat(html, "\">Try again</a> &nbsp; &middot; &nbsp; <a href=\"about:home\">Start page</a></p>");
     if (err == TLS_E_VERSION || err == TLS_E_UNSUPPORTED || (err <= TLS_E_ALERT && err > TLS_E_ALERT - 256))
-        strcat(html, "<p>This site needs a TLS version or cipher Monis does not support yet. Many sites also work over plain http://.</p>");
+        strcat(html, "<p>This site needs a TLS version or cipher LumOS does not support yet. Many sites also work over plain http://.</p>");
     strcat(html, "</body></html>");
     show_html(url, html);
     copy(pg.info, "Error", sizeof pg.info);
@@ -2472,10 +2472,10 @@ static void draw_home(struct rect view)
     int cx = view.x + view.w / 2;
     int ty = view.y + (view.h > 520 ? 70 : 28);
     const struct image *logo = &icons[ICON_LOGO][ICON_48];
-    int wmw = text_width(&font_large, "Monis");
+    int wmw = text_width(&font_large, "LumOS");
     int lx = cx - (logo->w + 14 + wmw) / 2;
     gfx_image(&c, lx, ty, logo, 255);
-    text_draw(&c, lx + logo->w + 14, ty + (logo->h - font_large.line_h) / 2, &font_large, "Monis", 0x1F2328);
+    text_draw(&c, lx + logo->w + 14, ty + (logo->h - font_large.line_h) / 2, &font_large, "LumOS", 0x1F2328);
 
     int sw = view.w - 80;
     sw = sw > 560 ? 560 : sw < 260 ? 260 : sw;
@@ -2604,7 +2604,7 @@ static void frame(void)
 
 int main(int argc, char **argv)
 {
-    if (win_open(&w, "Monis Browser", 980, 640, ICON_BROWSER, WIN_RESIZABLE) < 0)
+    if (win_open(&w, "LumOS Browser", 980, 640, ICON_BROWSER, WIN_RESIZABLE) < 0)
         return 1;
     ui.win = &w;
     tab_init(&tabs[0]);

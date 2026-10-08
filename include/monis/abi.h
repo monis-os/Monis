@@ -363,7 +363,9 @@ struct audio_sreq {
 };
 /* system sound ids (AUDIO_PLAY) */
 enum { SND_STARTUP, SND_UNLOCK, SND_LOCK, SND_NOTIFY, SND_ERROR, SND_TICK, SND_TRASH, SND_USB_IN,
-       SND_USB_OUT, SND_WIFI, SND_SHOT, SND_LOWBAT, SND_COUNT };
+       SND_USB_OUT, SND_WIFI, SND_SHOT, SND_LOWBAT,
+       SND_BOOT_CHIME, SND_BOOT_WHOOSH,       /* WP-232: the LumOS boot sequence (replaces SND_STARTUP at boot) */
+       SND_COUNT };
 
 /* Wi-Fi (SYS_WIFI) */
 #define WIFI_STATUS     1   /* arg: struct wifi_status *                         */

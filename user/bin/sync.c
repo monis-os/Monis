@@ -9,7 +9,7 @@ int main(int argc, char **argv)
     int verbose = argc > 1 && !strcmp(argv[1], "-v");
     if (monis_sync() < 0) {
         if (errno == ENODEV)
-            fprintf(stderr, "sync: no Monis data partition; files are kept in memory only\n");
+            fprintf(stderr, "sync: no LumOS data partition; files are kept in memory only\n");
         else
             fprintf(stderr, "sync: %s\n", strerror(errno));
         return 1;

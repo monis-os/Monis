@@ -1,4 +1,4 @@
-Welcome to the Monis text editor!
+Welcome to the LumOS text editor!
 
 Move around with the arrow keys, Home/End and PgUp/PgDn.
 Type to insert text, Backspace and Delete remove it.
@@ -8,6 +8,6 @@ Type to insert text, Backspace and Delete remove it.
   Ctrl+F  find          Ctrl+G  go to a line
 
 Ideas for things to write down:
-  - what to build next in Monis
+  - what to build next in LumOS
   - a shopping list
   - a poem about page tables

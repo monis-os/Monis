@@ -2,22 +2,43 @@
 #include "types.h"
 
 struct ehci;
+struct xhci;
 struct usb_ep;
 
+/* One USB device, on either host controller type (exactly one of hc / xhc is set). */
 struct usb_dev {
-    struct ehci *hc;
-    uint8_t addr;
+    struct ehci *hc;            /* EHCI controller, or NULL */
+    struct xhci *xhc;           /* WP-233: xHCI controller, or NULL */
+    struct usb_dev *parent;     /* the hub it hangs off (xHCI only), NULL on a root port */
+    uint8_t addr;               /* EHCI: the USB address */
     uint8_t depth;              /* 0 = on a root port */
+    uint8_t slot;               /* xHCI slot id */
+    uint8_t speed;              /* xHCI speed id: 1 full, 2 low, 3 high, 4 super, 5 super+ */
+    uint8_t rootport;           /* xHCI root port number (1-based) */
+    uint8_t parent_port;        /* port on the parent hub (1-based) */
+    uint8_t nports;             /* hub: number of downstream ports */
     uint16_t mps0;
     struct usb_ep *ep0;
     uint16_t vendor, product;
     uint8_t dev_class;
+    uint32_t route;             /* xHCI route string */
+    bool present;               /* slot of the device table is in use */
+    bool gone;                  /* unplugged: every transfer fails at once */
+    bool is_hub;
+    bool dma64;                 /* the controller can DMA above 4 GiB */
+    char driver[16];
+    char name[40];
+    char ctl[16];               /* "xhci 00:14.0" */
+    char path[24];              /* "3" or "3.2" (root port . hub ports) */
 };
 
 #define USB_OK       0
 #define USB_ERROR   (-1)
 #define USB_STALL   (-2)
 #define USB_TIMEOUT (-3)
+
+#define USB_EP_BULK 2
+#define USB_EP_INT  3
 
 /* ehci.c: USB 2.0 host controllers (polling, asynchronous schedule only) */
 void ehci_init_all(void);
@@ -28,14 +49,57 @@ void ehci_ep_reset_toggle(struct usb_ep *ep);
 int ehci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index,
                  void *data, uint16_t len);
 int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len);   /* WP-226: chained qTDs, up to ~1 MiB */
+const char *ehci_name(struct ehci *h);
 
-/* usb.c: enumeration and hubs */
+/* xhci.c: USB 3 host controllers (WP-233). Polled event ring, one sync transfer at a time. */
+void xhci_init_all(void);
+void xhci_poll(void);                   /* from the timer tick: drain the event ring */
+void xhci_deferred(void);               /* from the idle loop / return to user: hot plug, recovery */
+bool xhci_work_pending(void);
+int xhci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index,
+                 void *data, uint16_t len);
+int xhci_bulk(struct usb_dev *d, struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len);
+struct usb_ep *xhci_ep_open(struct usb_dev *d, uint8_t epaddr, uint8_t type, uint16_t mps, uint8_t interval,
+                            uint8_t burst);
+void xhci_ep_reset(struct usb_dev *d, struct usb_ep *ep);
+int xhci_int_start(struct usb_dev *d, struct usb_ep *ep, void *ctx, uint8_t len);
+int xhci_update_hub(struct usb_dev *d, int nports, int ttt, bool mtt);
+int xhci_enumerate_port(struct xhci *x, int port);
+int xhci_alloc_device(struct usb_dev *d);       /* Enable Slot + Address Device for a prepared d */
+int xhci_fix_ep0(struct usb_dev *d, uint16_t mps);
+void xhci_free_device(struct usb_dev *d);
+
+/* usb.c: enumeration, hubs, the table behind /proc/usb */
 int usb_enumerate(struct ehci *h, int depth);
+int usb_enumerate_xhci(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed, uint8_t rootport);
 int usb_device_count(void);
+void usb_publish(void);                         /* rewrite /proc/usb */
+void usb_remove_port(struct xhci *x, int rootport);
+void usb_deferred(void);                        /* hot plug work; call from a context that may spin */
+void usb_poll(void);                            /* timer tick: events, then HID reports */
+struct usb_dev *usb_dev_new(void);
+const char *usb_speed_name(uint8_t speed);
+void xhci_name_to(struct xhci *x, char *buf, size_t n);
+
+/* Host controller abstraction used by the class drivers */
+int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index,
+                void *data, uint16_t len);
+int usb_bulk(struct usb_dev *d, struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len);
+struct usb_ep *usb_ep_open(struct usb_dev *d, uint8_t epaddr, uint8_t type, uint16_t mps, uint8_t interval,
+                           uint8_t burst);
+void usb_ep_clear_halt(struct usb_dev *d, struct usb_ep *ep, uint8_t epaddr);   /* CLEAR_FEATURE + host-side reset */
 
 /* msd.c: USB mass storage (bulk-only transport, SCSI) */
-int msd_attach(struct usb_dev *d, uint8_t iface, uint8_t ep_in, uint16_t mps_in,
-               uint8_t ep_out, uint16_t mps_out);
+int msd_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_in, uint8_t ep_in_addr,
+               struct usb_ep *ep_out, uint8_t ep_out_addr);
+void msd_detach(struct usb_dev *d);
 extern bool usb_legacy_path;               /* WP-226: `usbslow` boot option = the old 16 KiB bounce-copy behaviour, for comparison */
 int usb_stat_text(char *buf, size_t cap);      /* WP-226: /proc/usbstat */
 void usb_stat_log(const char *when);
+
+/* hid.c: boot keyboards, mice and report-protocol pointers (xHCI) */
+int hid_attach(struct usb_dev *d, uint8_t iface, uint8_t sub, uint8_t proto, struct usb_ep *ep, uint8_t ep_addr,
+               uint8_t mps, const uint8_t *hid_desc, bool *used_ep);
+void hid_detach(struct usb_dev *d);
+void hid_input(void *ctx, const uint8_t *data, int len);       /* from the xHCI event handler */
+void hid_drain(void);                                          /* timer tick */

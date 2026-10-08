@@ -169,7 +169,7 @@ gdt64_ptr:
     dw gdt64_end - gdt64 - 1
     dd gdt64
 msg_no64:
-    db "Monis needs a 64-bit (x86_64) CPU. System halted.", 0
+    db "LumOS needs a 64-bit (x86_64) CPU. System halted.", 0
 
 section .boot.bss nobits alloc write noexec
 align 4096

@@ -209,6 +209,36 @@ def main():
         elif op == 'up':
             monitor('mouse_button 0')
             time.sleep(0.08)
+        elif op == 'bootshots':              # bootshots <prefix> <ms,ms,...> (WP-232): freeze the VM when the
+            import re                        # boot sequence reaches each time (BOOTSEQ e=N on the serial log)
+            prefix, _, times = arg.partition(' ')
+            slog = os.path.join(outdir, 'serial.log')
+
+            def last_e():
+                try:
+                    with open(slog, 'rb') as sf:
+                        sf.seek(0, 2)
+                        sf.seek(max(0, sf.tell() - 400))
+                        found = re.findall(rb'BOOTSEQ e=(\d+)', sf.read())
+                    return int(found[-1]) if found else -1
+                except OSError:
+                    return -1
+            for T in [int(x) for x in times.split(',')]:
+                t_end = time.time() + 240
+                while time.time() < t_end and last_e() < T:
+                    time.sleep(0.002)
+                monitor('stop')
+                got = last_e()
+                ppm = os.path.join(outdir, '%s_%04d.ppm' % (prefix, T))
+                for _ in range(5):
+                    monitor('screendump ' + ppm)
+                    time.sleep(0.5)
+                    if os.path.exists(ppm) and os.path.getsize(ppm) > 1000:
+                        break
+                ppm_to_png(ppm, os.path.join(outdir, '%s_%04d_e%04d.png' % (prefix, T, got)))
+                os.remove(ppm)
+                print('bootshot', T, 'e=', got)
+                monitor('cont')
         elif op == 'shot':
             ppm = os.path.join(outdir, arg + '.ppm')
             sz2 = -1

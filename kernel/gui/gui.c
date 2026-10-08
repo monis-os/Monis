@@ -133,6 +133,7 @@ struct app_def {
     bool gui;                        /* opens its own window */
     bool pinned;                     /* shown on the rail even when not running */
     uint32_t accent;                 /* docs/design/rail.md #1 per-app accent */
+    const struct image *cimg;        /* WP-232: colour icon (4 slots) or NULL for the line glyph */
 };
 
 static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run time for unknown Wayland app ids */
@@ -150,6 +151,24 @@ static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run ti
     [APP_2048]     = { "2048",           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
     [APP_LINUX]    = { "Linux app",      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
+
+static const struct image *app_icon_find(const char *id)
+{
+    for (int i = 0; i < app_icons_n; i++)
+        if (!strcmp(app_icons[i].id, id))
+            return app_icons[i].img;
+    return NULL;
+}
+
+/* a colour icon when the app has one (Firefox, Linux apps with a hicolor icon), else its line glyph */
+static void draw_app_glyph(struct surface *s, int app, int x, int y, int slot, uint32_t tint, int alpha)
+{
+    const struct image *c = app >= 0 && app < APP_ALL ? apps[app].cimg : NULL;
+    if (c && c[slot].px)
+        gfx_image(s, x, y, &c[slot], alpha);
+    else
+        gfx_image_tint(s, x, y, &icons[apps[app].icon][slot], tint, alpha);
+}
 
 static struct gwin wins[MAXWIN];
 static int zorder[MAXWIN];
@@ -894,7 +913,8 @@ static int app_for_id(const char *id)
         if (!app_in_use(APP_DYN + k)) {
             strlcpy(dyn_id[k], id, sizeof dyn_id[k]);
             pretty_appid(dyn_name[k], sizeof dyn_name[k], id);
-            apps[APP_DYN + k] = (struct app_def){ dyn_name[k], NULL, NULL, NULL, ICON_APP, false, false, 0x94A3B8 };
+            apps[APP_DYN + k] = (struct app_def){ dyn_name[k], NULL, NULL, NULL, ICON_APP, false, false, 0x94A3B8, NULL };
+            apps[APP_DYN + k].cimg = app_icon_find(id);
             return APP_DYN + k;
         }
     return APP_LINUX;
@@ -1243,7 +1263,7 @@ static void message_screen(const char *line1, const char *line2)
     struct surface *s = back;
     s->clip = (struct rect){ 0, 0, W, H };
     gfx_fill(s, 0, 0, W, H, THEME_BG_BASE);
-    gfx_image(s, W / 2 - 20, H / 2 - 90, &icons[ICON_LOGO][ICON_48], 255);
+    gfx_lumos_logo(s, W * 4, (H / 2 - 68) * 8, 64 * 8, LOGO_ICON_Q8, NULL, 0, 255);
     text_draw_center(s, (struct rect){ 0, H / 2 - 20, W, 30 }, &font_large, line1, TEXT_HI);
     if (line2)
         text_draw_center(s, (struct rect){ 0, H / 2 + 16, W, 20 }, &font_ui, line2, TEXT_DIM);
@@ -1673,7 +1693,10 @@ static void draw_alttab(struct surface *s)
             gfx_rrect_outline(s, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, ACCENT, a);
         }
         int ty = r.y + th + 12;
-        gfx_image_tint(s, r.x + 10, ty - 1, &icons[w->icon][ICON_16], sel ? ACCENT : TEXT_DIM, a);
+        if (w->app >= 0 && w->app < APP_ALL && apps[w->app].cimg)
+            draw_app_glyph(s, w->app, r.x + 10, ty - 1, ICON_16, ACCENT, a);
+        else
+            gfx_image_tint(s, r.x + 10, ty - 1, &icons[w->icon][ICON_16], sel ? ACCENT : TEXT_DIM, a);
         text_draw_title_utf8(s, r.x + 32, ty, r.w - 44, &font_ui, w->title, sel ? TEXT_HI : TEXT);
     }
 }
@@ -1790,12 +1813,15 @@ static void build_wallpaper(void)
     wallpaper_render(wallpaper, W, H, wallpaper_preset);
 }
 
+#define LOCK_LOGO 48                         /* lock-screen logo box, px */
+static int lock_logo_cy(void) { return H - 92; }
+
 /* Lock screen (docs/design/rail.md #5): bg.base with the wallpaper glow,
- * Inter 72 Light clock centred, the date below, a small amber orbit mark +
- * "MONIS" caps at the bottom. Any key/click fades the desktop in (240ms,
+ * Inter 72 Light clock centred, the date below, the LumOS icon +
+ * "LumOS" caps at the bottom. Any key/click fades the desktop in (240ms,
  * driven by gui_mouse/gui_app_key clearing `locked`; see draw_lock_screen's
  * caller in compose()). */
-static void draw_lock_screen(struct surface *s)
+static void draw_lock_screen(struct surface *s, bool with_logo)
 {
     for (int y = 0; y < H; y++)
         memcpy(&s->px[(size_t)y * s->stride], &wallpaper[(size_t)y * W], (size_t)W * 4);
@@ -1811,12 +1837,214 @@ static void draw_lock_screen(struct surface *s)
     text_draw_center(s, (struct rect){ 0, cy, W, font_clock.line_h }, &font_clock, hm, TEXT_HI);
     text_draw_center(s, (struct rect){ 0, cy + font_clock.line_h + 6, W, 20 }, &font_ui, date, TEXT_DIM);
 
-    int by = H - 64;
-    const char *mark = "MONIS";
-    int mw = text_width(&font_caps, mark);
-    int mx0 = W / 2 - (mw + 26) / 2;
-    gfx_image_tint(s, mx0, by - 2, &icons[ICON_LOGO][ICON_40], ACCENT, 255);
-    text_draw(s, mx0 + 26, by + 2, &font_caps, mark, TEXT_DIM);
+    /* the LumOS icon (maroon + white, WP-232) with its name below; the boot sequence flies the
+     * logo to exactly this slot, so it is left out while the sequence still owns the logo */
+    if (with_logo)
+        gfx_lumos_logo(s, W * 4, lock_logo_cy() * 8, LOCK_LOGO * 8, LOGO_ICON_Q8, NULL, 0, 255);
+    text_draw_center(s, (struct rect){ 0, lock_logo_cy() + LOCK_LOGO / 2 + 10, W, font_caps.line_h }, &font_caps,
+                     "LumOS", TEXT_DIM);
+}
+
+/* ---- WP-232: the LumOS boot sequence ----
+ * Reproduces docs/design/lumos-boot-prototype.html (owner-approved). Times in ms from t0, the
+ * start of chime note 0 (the prototype's setTimeout timeline is offset 350 ms from its audio t0,
+ * so these are relative to the audio and the offset cancels):
+ *   0 / 451 / 902 / 1353  notes C5 E5 G5 C6; dots k, k+4, k+8 pop in (scale 0 -> 1, 400 ms,
+ *                         cubic-bezier(.3,1.7,.5,1))
+ *   2553 (1353+1200)      all dots fade out over 700 ms (ease)
+ *   3153 (1353+1800)      fly: the "desktop" (lock screen) fades in 900 ms (ease); the logo moves in
+ *                         a straight line to its slot and shrinks over 900 ms,
+ *                         cubic-bezier(.6,0,.2,1), core scale 1 -> 2.4; boot_whoosh.wav starts;
+ *                         red trail + wind streaks for 1150 ms (breeze 0.39)
+ * boot_chime.wav starts at t0, boot_whoosh.wav at the fly step (scripts/bootsound/render.py).
+ * Pure black background, full logo core (maroon + white) centred, box = 160/300 of the screen height. */
+#define BOOT_NOTE_MS   451
+#define BOOT_POP_MS    400
+#define BOOT_FADE_AT   (3 * BOOT_NOTE_MS + 1200)
+#define BOOT_FADE_MS   700
+#define BOOT_FLY_AT    (3 * BOOT_NOTE_MS + 1800)
+#define BOOT_FLY_MS    900
+#define BOOT_BREEZE_MS 1150
+#define BOOT_END       (BOOT_FLY_AT + BOOT_BREEZE_MS)
+#define BOOT_AUDIO_WAIT_MS 1500
+#define BOOT_NPART     10                     /* round(26 * 0.39) */
+#define Q16 65536
+
+static struct {
+    int state;                                /* 0 off, 1 waiting for audio, 2 running */
+    bool painted;                             /* gui_bootscreen drew the black + core frame */
+    bool whoosh, desk_ready;
+    uint64_t wait_t0, t0, last;
+    struct surface bg;                        /* the lock screen (without its logo), faded in at the fly */
+    int pdx[BOOT_NPART], pdy[BOOT_NPART], pvx[BOOT_NPART], pvy[BOOT_NPART];   /* stage px, Q8 */
+} boot;
+
+/* CSS cubic-bezier(x1,y1,x2,y2) timing function, Q16 in and out (y may overshoot): solve x(t) = x, return y(t). */
+static int32_t bez_q16(int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t x)
+{
+    if (x <= 0)
+        return 0;
+    if (x >= Q16)
+        return Q16;
+    int64_t lo = 0, hi = Q16, t = Q16 / 2;
+    for (int i = 0; i < 20; i++) {
+        t = (lo + hi) / 2;
+        int64_t u = Q16 - t, a = u * u >> 16, b = a * t >> 16, c = t * t >> 16, d = u * c >> 16, e = c * t >> 16;
+        int64_t bx = ((3 * b * x1 + 3 * d * x2) >> 16) + e;
+        if (bx < x)
+            lo = t;
+        else
+            hi = t;
+    }
+    int64_t u = Q16 - t, a = u * u >> 16, b = a * t >> 16, c = t * t >> 16, d = u * c >> 16, e = c * t >> 16;
+    return (int32_t)(((3 * b * y1 + 3 * d * y2) >> 16) + e);
+}
+
+static int32_t ease_q16(int32_t x) { return bez_q16(16384, 6554, 16384, Q16, x); }          /* CSS ease */
+static int32_t pop_q16(int32_t x) { return bez_q16(19661, 111411, 32768, Q16, x); }         /* (.3,1.7,.5,1) */
+static int32_t fly_q16(int32_t x) { return bez_q16(39322, 0, 13107, Q16, x); }              /* (.6,0,.2,1) */
+static int32_t frac_q16(int64_t ms, int64_t dur) { return ms <= 0 ? 0 : ms >= dur ? Q16 : (int32_t)(ms * Q16 / dur); }
+
+
+static void lock_bg_fade(struct surface *d, int a256)
+{
+    for (int y = 0; y < H; y++) {
+        uint32_t *dst = &d->px[(size_t)y * d->stride], *src = &boot.bg.px[(size_t)y * boot.bg.stride];
+        if (a256 >= 256) {
+            memcpy(dst, src, (size_t)W * 4);
+            continue;
+        }
+        for (int x = 0; x < W; x++) {
+            uint32_t c = src[x];
+            dst[x] = (((c & 0xFF00FF) * (uint32_t)a256 >> 8) & 0xFF00FF) | (((c & 0x00FF00) * (uint32_t)a256 >> 8) & 0x00FF00);
+        }
+    }
+}
+
+static void boot_draw(int e)
+{
+    struct surface *s = back;
+    s->clip = (struct rect){ 0, 0, W, H };
+    int64_t b0 = (int64_t)H * 160 / 300 * 8, b1 = LOCK_LOGO * 8;
+    int64_t c0x = (int64_t)W * 4, c0y = (int64_t)H * 4, c1y = (int64_t)lock_logo_cy() * 8;
+    int fe = e - BOOT_FLY_AT;
+    int dots[12];
+    for (int i = 0; i < 12; i++)
+        dots[i] = (int)((int64_t)pop_q16(frac_q16(e - (i % 4) * BOOT_NOTE_MS, BOOT_POP_MS)) * 256 >> 16);
+    int dot_alpha = 255 - (int)((int64_t)ease_q16(frac_q16(e - BOOT_FADE_AT, BOOT_FADE_MS)) * 255 >> 16);
+    if (dot_alpha < 0)
+        dot_alpha = 0;
+    if (fe < 0) {                                           /* chime phase: black + logo only */
+        int half = (int)(b0 / 16) + 4;
+        struct rect r = rect_intersect((struct rect){ W / 2 - half, H / 2 - half, 2 * half, 2 * half }, s->clip);
+        gfx_fill(s, r.x, r.y, r.w, r.h, 0x000000);
+        s->clip = r;
+        gfx_lumos_logo(s, (int)c0x, (int)c0y, (int)b0, 256, dots, dot_alpha, 255);
+        s->clip = (struct rect){ 0, 0, W, H };
+        fb_blit(r);
+        return;
+    }
+    /* fly phase */
+    int p = fly_q16(frac_q16(fe, BOOT_FLY_MS));
+    int a256 = (int)((int64_t)ease_q16(frac_q16(fe, BOOT_FLY_MS)) * 256 >> 16);
+    if (boot.bg.px)
+        lock_bg_fade(s, a256);
+    else
+        gfx_fill(s, 0, 0, W, H, 0x000000);
+    /* breeze: frames of the prototype's 60 Hz rAF loop, evaluated analytically */
+    if (fe < BOOT_BREEZE_MS) {
+        int f = fe * 60 / 1000;
+        int64_t kq = (int64_t)H * 256 / 300;                /* stage px -> screen px, Q8 */
+        int64_t l = Q16;
+        for (int j = 0; j <= f; j++)
+            l = l * 62587 >> 16;                            /* 0.955 per frame */
+        int alpha = (int)(l * 34808 / 1000 / Q16);          /* 255 * .35 * .39 * life */
+        int lw8 = (int)(kq * 8 >> 8);
+        for (int i = 0; i < BOOT_NPART; i++) {
+            int64_t x = boot.pdx[i] + (int64_t)boot.pvx[i] * (f + 1), y = boot.pdy[i] + (int64_t)boot.pvy[i] * (f + 1);
+            int64_t xe = x - (int64_t)boot.pvx[i] * 6, ye = y - (int64_t)boot.pvy[i] * 6;
+            gfx_capsule8(s, (int)(c0x + (x * kq >> 13)), (int)(c0y + (y * kq >> 13)),
+                         (int)(c0x + (xe * kq >> 13)), (int)(c0y + (ye * kq >> 13)), lw8 < 8 ? 8 : lw8, 0xFFEBE1, alpha);
+        }
+        int j0 = f > 11 ? f - 11 : 0, n = f - j0 + 1;
+        int64_t tx[12], ty[12], tr[12];
+        for (int j = j0; j <= f; j++) {
+            int pj = fly_q16(frac_q16((int64_t)j * 1000 / 60, BOOT_FLY_MS));
+            int64_t sz = b0 + ((b1 - b0) * pj >> 16);
+            int cq = 256 + (int)((int64_t)(LOGO_ICON_Q8 - 256) * pj >> 16);
+            tx[j - j0] = c0x;
+            ty[j - j0] = c0y + ((c1y - c0y) * pj >> 16);
+            tr[j - j0] = 38 * sz * cq / (200 * 256);        /* maroon radius, 1/8 px */
+        }
+        for (int i = 1; i < n; i++) {
+            int w8 = (int)(tr[i - 1] * 3 / 2 * i / n);
+            int al = (int)(24862 * i / n / 1000);
+            gfx_capsule8(s, (int)tx[i - 1], (int)ty[i - 1], (int)tx[i], (int)ty[i], w8 < 8 ? 8 : w8, 0xA81010, al);
+        }
+    }
+    int64_t sz = b0 + ((b1 - b0) * p >> 16);
+    int cq = 256 + (int)((int64_t)(LOGO_ICON_Q8 - 256) * p >> 16);
+    gfx_lumos_logo(s, (int)c0x, (int)(c0y + ((c1y - c0y) * p >> 16)), (int)sz, cq, dots, dot_alpha, 255);
+    fb_blit((struct rect){ 0, 0, W, H });
+}
+
+static void boot_start(uint64_t now)
+{
+    boot.state = 2;
+    serial_write("BOOTSEQ start\n", 14);
+    boot.t0 = now;
+    boot.last = 0;
+    boot.whoosh = false;
+    uint32_t seed = 0x4C554D4F;                               /* breeze particles: fixed seed */
+#define RND() (seed = seed * 1664525u + 1013904223u, (int)(seed >> 16) & 0xFFFF)
+    for (int i = 0; i < BOOT_NPART; i++) {
+        boot.pdx[i] = (RND() - 32768) * 90 / 256;             /* (r - .5) * 90 stage px, Q8 */
+        boot.pdy[i] = (RND() - 32768) * 90 / 256;
+        boot.pvx[i] = -(384 + RND() * 768 / 65536);           /* -(1.5 + r*3) stage px per frame, Q8 */
+        boot.pvy[i] = -(205 + RND() * 410 / 65536);           /* -(.8 + r*1.6) */
+    }
+#undef RND
+    uint32_t *px = kmalloc((size_t)W * H * 4);
+    if (px) {
+        boot.bg = (struct surface){ px, W, H, W, { 0, 0, W, H } };
+        draw_lock_screen(&boot.bg, false);
+    } else {
+        boot.bg.px = NULL;
+    }
+    boot.desk_ready = true;
+    audio_sound(SND_BOOT_CHIME);
+}
+
+/* Called from gui_tick every millisecond while the boot sequence is active. */
+static void boot_step(uint64_t now)
+{
+    if (boot.state == 1) {
+        if (!audio_boot_ready() && now - boot.wait_t0 < BOOT_AUDIO_WAIT_MS)
+            return;
+        boot_start(now);
+    }
+    if (boot.last && now - boot.last < FRAME_MS)
+        return;
+    boot.last = now;
+    int e = (int)(now - boot.t0);
+    if (!boot.desk_ready && e > BOOT_FADE_AT) {               /* desktop late: keep the full ring of dots */
+        boot.t0 = now - BOOT_FADE_AT;
+        e = BOOT_FADE_AT;
+    }
+    if (e >= BOOT_FLY_AT && !boot.whoosh) {
+        boot.whoosh = true;
+        audio_sound(SND_BOOT_WHOOSH);
+    }
+    if (e >= BOOT_END) {
+        boot.state = 0;
+        kfree(boot.bg.px);
+        boot.bg.px = NULL;
+        add_damage((struct rect){ 0, 0, W, H });              /* the real lock screen takes over: same pixels */
+        return;
+    }
+    boot_draw(e);
+    char tr[24];                                              /* serial trace for scripts/qemu_drive.py bootshots */
+    serial_write(tr, (size_t)ksnprintf(tr, sizeof tr, "BOOTSEQ e=%d\n", e));
 }
 
 static void shadow_text(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c)
@@ -1855,7 +2083,7 @@ static void draw_icons(struct surface *s)
             gfx_rrect(s, r.x, r.y, r.w, r.h, 8, ACCENT, 70);
         else if (hv)
             gfx_rrect(s, r.x, r.y, r.w, r.h, 8, 0xFFFFFF, 30);
-        gfx_image(s, r.x + (r.w - 48) / 2, r.y + 6, &icons[apps[i].icon][ICON_48], 255);
+        draw_app_glyph(s, i, r.x + (r.w - 28) / 2, r.y + 6, ICON_48, 0xFFFFFF, 255);
         draw_icon_label(s, r, r.y + 56, apps[i].name);
     }
 }
@@ -2044,8 +2272,7 @@ static void draw_rail(struct surface *s)
     bool mark_hv = hot.kind == T_RAIL_MARK;
     if (mark_hv || cmdbar_open)
         gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, RAIL_ICON_R, RAISED_BG, cmdbar_open ? 220 : 140);
-    gfx_image_tint(s, mr.x + (mr.w - RAIL_MARK) / 2, mr.y + (mr.h - RAIL_MARK) / 2, &icons[ICON_LOGO][ICON_48],
-                   ACCENT, 255);
+    gfx_lumos_logo(s, (mr.x + mr.w / 2) * 8, (mr.y + mr.h / 2) * 8, RAIL_MARK * 8, LOGO_ICON_Q8, NULL, 0, 255);
 
     int list[APP_ALL];
     int n = rail_apps(list);
@@ -2063,7 +2290,7 @@ static void draw_rail(struct surface *s)
         if (hv || win_focused)
             gfx_rrect(s, r.x, r.y, r.w, r.h, RAIL_ICON_R, RAISED_BG, win_focused ? 220 : 140);
         uint32_t tint = win_focused ? apps[app].accent : (hv ? TEXT_HI : TEXT_DIM);
-        gfx_image_tint(s, r.x + (r.w - 24) / 2, r.y + (r.h - 24) / 2, &icons[apps[app].icon][ICON_40], tint, 255);
+        draw_app_glyph(s, app, r.x + (r.w - 24) / 2, r.y + (r.h - 24) / 2, ICON_40, tint, 255);
         if (running)
             gfx_fill(s, 0, r.y + (r.h - RAIL_RUN_H) / 2, RAIL_RUN_W, RAIL_RUN_H, ACCENT);
         if (hv && timer_ticks() - rail_hover_t0 >= HOVER_LABEL_MS)
@@ -2436,7 +2663,7 @@ static void draw_cmdbar(struct surface *s)
         if (blink_on)
             gfx_fill(s, c.x + 37 + tw, ty + 1, 1, font_ui.line_h - 1, TEXT_HI);
     } else {
-        text_draw(s, c.x + 36, ty, &font_ui, "Ask Monis or run anything...", TEXT_FAINT);
+        text_draw(s, c.x + 36, ty, &font_ui, "Ask LumOS or run anything...", TEXT_FAINT);
     }
     for (int k = 0; k < nresults; k++) {
         struct rect r = cmdbar_row_rect(k);
@@ -2451,7 +2678,10 @@ static void draw_cmdbar(struct surface *s)
                    res->kind == RES_SETTINGS ? ICON_SETTINGS :
                    res->kind == RES_RUN ? ICON_TERMINAL :
                    res->kind == RES_SEARCH ? ICON_SEARCH : ICON_CALC;
-        gfx_image_tint(s, r.x + 12, r.y + (r.h - 20) / 2, &icons[icon][ICON_32], TEXT_DIM, 255);
+        if (res->kind == RES_APP)
+            draw_app_glyph(s, res->app, r.x + 12, r.y + (r.h - 20) / 2, ICON_32, TEXT_DIM, 255);
+        else
+            gfx_image_tint(s, r.x + 12, r.y + (r.h - 20) / 2, &icons[icon][ICON_32], TEXT_DIM, 255);
         text_draw(s, r.x + 44, r.y + (r.h - font_ui.line_h) / 2, &font_ui, res->text, TEXT_HI);
         if (res->sub[0]) {
             int sw = text_width(&font_ui_bold, res->sub);
@@ -2477,11 +2707,13 @@ static void compose(struct rect r)
 {
     back->clip = r;
     if (locked) {
+        if (boot.state)
+            return;                     /* WP-232: the boot sequence paints its own frames */
         /* draw_lock_screen repaints everything; a partial clip (a stale damage rect
          * from the frame that was in flight when Lock was pressed) left the right
          * part of the lock screen without its dim layer and clock. */
         back->clip = (struct rect){ 0, 0, W, H };
-        draw_lock_screen(back);
+        draw_lock_screen(back, true);
         back->clip = (struct rect){ 0, 0, W, H };
         fb_blit((struct rect){ 0, 0, W, H });
         return;
@@ -2890,6 +3122,12 @@ static void rclick(void)
     }
 }
 
+/* WP-233: a tablet reports where the pointer is, not how far it moved. */
+void gui_mouse_abs(int x, int y, uint8_t buttons)
+{
+    gui_mouse(clampi(x, 0, W - 1) - mx, clampi(y, 0, H - 1) - my, buttons);
+}
+
 void gui_mouse(int dx, int dy, uint8_t buttons)
 {
     if (!active)
@@ -2897,6 +3135,8 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
     bool down = buttons & 1, was_down = mbuttons & 1;
     bool rdown = buttons & 2, was_rdown = mbuttons & 2;
     bool mdown = buttons & 4, was_mdown = mbuttons & 4;
+    if (locked && boot.state)
+        return;                                 /* WP-232: input waits for the boot sequence */
     if (locked) {
         mbuttons = buttons;
         if (down && !was_down) {
@@ -2984,6 +3224,10 @@ void gui_tick(void)
         add_damage(locked ? (struct rect){ 0, 0, W, H } : rail_status_rect());
         if (show_clock && !locked)
             add_damage(clock_rect());
+    }
+    if (locked && boot.state) {
+        boot_step(now);
+        return;
     }
     if (locked) {
         if (damaged) {
@@ -3100,43 +3344,22 @@ void gui_tick(void)
     need_render = false;
 }
 
-/* WP-216: the Rail boot screen, shown from the moment the framebuffer is up until the lock
- * screen: graphite background, "MONIS" in caps (Inter, letter-spaced) and a thin amber
- * progress line. permille 0..1000; the first call paints everything, later calls only the line. */
-#define BOOT_BAR_W 240
+/* WP-232: the first frame of the LumOS boot sequence, shown from the moment the framebuffer is up:
+ * pure black with the full logo core (maroon + white) centred, box = 160/300 of the screen height.
+ * The timeline itself (chime, dots, fly) starts in gui_init() once audio is ready. permille is
+ * ignored; the call is kept so the boot code can report progress without drawing anything. */
 void gui_bootscreen(int permille)
 {
-    static bool painted;
-    bool first = !painted;
+    (void)permille;
     struct surface *b = fb_backbuffer();
-    if (!b || active)
+    if (!b || active || boot.painted)
         return;
-    int bw = b->w, bh = b->h;
-    int bx = bw / 2 - BOOT_BAR_W / 2, by = bh / 2 + 44;
-    if (!painted) {
-        painted = true;
-        gfx_fill(b, 0, 0, bw, bh, THEME_BG_BASE);
-        const char *word = "MONIS";
-        const int track = 10;
-        int tw = 0;
-        char ch[2] = { 0, 0 };
-        for (int i = 0; word[i]; i++) {
-            ch[0] = word[i];
-            tw += text_width(&font_section, ch) + (word[i + 1] ? track : 0);
-        }
-        int x = bw / 2 - tw / 2, y = bh / 2 - font_section.line_h / 2 - 8;
-        for (int i = 0; word[i]; i++) {
-            ch[0] = word[i];
-            text_draw(b, x, y, &font_section, ch, THEME_TEXT_HI);
-            x += text_width(&font_section, ch) + track;
-        }
-        console_suspend();
-    }
-    permille = permille < 0 ? 0 : permille > 1000 ? 1000 : permille;
-    gfx_fill(b, bx, by, BOOT_BAR_W, 2, THEME_LINE);
-    if (permille)
-        gfx_fill(b, bx, by, BOOT_BAR_W * permille / 1000, 2, THEME_ACCENT);
-    fb_blit((struct rect){ 0, first ? 0 : by - 120, bw, first ? bh : 240 });
+    boot.painted = true;
+    gfx_fill(b, 0, 0, b->w, b->h, 0x000000);
+    int size8 = b->h * 160 / 300 * 8;
+    gfx_lumos_logo(b, b->w * 4, b->h * 4, size8, 256, NULL, 0, 255);
+    console_suspend();
+    fb_blit((struct rect){ 0, 0, b->w, b->h });
 }
 
 void gui_init(void)
@@ -3149,6 +3372,7 @@ void gui_init(void)
     wallpaper = kmalloc((size_t)W * H * 4);
     if (!wallpaper)
         return;
+    apps[APP_FIREFOX].cimg = app_icon_find("firefox");
     build_wallpaper();
     mx = rail_w() + 40;
     my = H / 2;
@@ -3160,6 +3384,10 @@ void gui_init(void)
     console_suspend();
     add_damage((struct rect){ 0, 0, W, H });
     audio_startup_arm();                            /* the startup sound, once saved settings applied */
+    if (boot.painted) {                             /* WP-232: the boot sequence runs on the lock screen */
+        boot.state = 1;
+        boot.wait_t0 = timer_ticks();
+    }
 }
 
 /* ---- windows of GUI programs ---- */
@@ -3419,6 +3647,8 @@ void gui_notify(const char *title, const char *body, uint32_t accent)
 
 void gui_app_key(int key, uint32_t mods)
 {
+    if (locked && boot.state)
+        return;
     if (locked) {
         if (key == '\n' || key == '\r' || key == ' ') {
             locked = false;

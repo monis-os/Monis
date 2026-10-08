@@ -31,7 +31,8 @@ void audio_get_info(struct audio_info *ai);
  * context except audio_sound_load(); sounds not loaded (no device) are skipped silently. */
 void audio_sound_load(void);          /* read the Rail .wav files (after the VFS is up) */
 void audio_sound(int snd);            /* SND_* (abi.h): plays if the system-sound switch is on */
-void audio_startup_arm(void);         /* the lock screen is up: play SND_STARTUP once settings applied */
+void audio_startup_arm(void);         /* the lock screen is up: the boot sequence waits for audio_boot_ready() */
+bool audio_boot_ready(void);          /* WP-232: settings applied (max 1.5 s) or no audio device */
 int audio_master(void);               /* 0..100 */
 void audio_set_master(int v);
 bool audio_muted(void);

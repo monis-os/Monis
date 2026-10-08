@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
     memcpy(km_buf, si.keymap, sizeof(si.keymap));
     trim(km_buf);
 
-    const char *host = (node_buf[0] != '\0') ? node_buf : "monis";
+    const char *host = (node_buf[0] != '\0') ? node_buf : "lumos";
     char user_host[48];
     snprintf(user_host, sizeof(user_host), "root@%s", host);
 
@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
     char info[12][128];
     snprintf(info[0], sizeof(info[0]), "\033[1m%s\033[0m", user_host);
     snprintf(info[1], sizeof(info[1]), "%s", dashes);
-    snprintf(info[2], sizeof(info[2]), "\033[1;36mOS:\033[0m Monis %s x86_64", rel);
+    snprintf(info[2], sizeof(info[2]), "\033[1;36mOS:\033[0m LumOS %s x86_64", rel);
     snprintf(info[3], sizeof(info[3]), "\033[1;36mKernel:\033[0m %s %s", rel, ver);
     snprintf(info[4], sizeof(info[4]), "\033[1;36mUptime:\033[0m %luh %lum %lus", h, m, s);
     snprintf(info[5], sizeof(info[5]), "\033[1;36mProcesses:\033[0m %d", nprocs);

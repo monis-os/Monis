@@ -63,7 +63,8 @@ static struct bank_snd bank[SND_COUNT];
 static bool startup_pending, cfg_done;
 static uint64_t startup_t0;
 static const char *const snd_names[SND_COUNT] = {
-    "startup", "unlock", "lock", "notify", "error", "tick", "trash", "usb_in", "usb_out", "wifi", "shot", "lowbat"
+    "startup", "unlock", "lock", "notify", "error", "tick", "trash", "usb_in", "usb_out", "wifi", "shot", "lowbat",
+    "boot_chime", "boot_whoosh"
 };
 
 static int32_t gain_q15(int v)
@@ -211,10 +212,8 @@ void audio_poll(void)
     if (!ops)
         return;
     uint64_t now = timer_ticks();
-    if (startup_pending && (cfg_done || now - startup_t0 > 3000)) {
-        startup_pending = false;
-        audio_sound(SND_STARTUP);
-    }
+    if (startup_pending && (cfg_done || now - startup_t0 > 1500))
+        startup_pending = false;                        /* WP-232: the GUI boot sequence plays the chime */
     if (running) {
         uint64_t pos = ops->position();
         if (pos > hw) {
@@ -704,4 +703,11 @@ void audio_get_info(struct audio_info *ai)
         ai->nstreams += streams[i].used;
     ai->buffered = running && mixed > hw ? (uint32_t)(mixed - hw) : 0;
     ai->played = hw;
+}
+
+/* WP-232: true once the saved sound settings are applied (or 1.5 s passed) or when there is no audio
+ * device at all; the boot sequence starts its timeline (and the chime) then. */
+bool audio_boot_ready(void)
+{
+    return !ops || !startup_pending;
 }

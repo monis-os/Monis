@@ -240,7 +240,7 @@ void persist_init(void)
 {
     if (!blk_find_partition(PART_TYPE, &part)) {
         if (blk_count())
-            boot_warn("Storage: no Monis data partition on the USB drive; /home stays in memory");
+            boot_warn("Storage: no LumOS data partition on the USB drive; /home stays in memory");
         else
             boot_warn("Storage: no USB drive found; /home stays in memory");
         return;
@@ -255,7 +255,7 @@ void persist_init(void)
     memcpy(&sb, sec, sizeof sb);
     if (memcmp(sb.magic, "MONISFS1", 8) || sb.version != 1 || sb.sector_size != 512 ||
         sb.total_sectors > part.sectors || sb.slot_sectors < 2 || 1 + 2 * sb.slot_sectors > sb.total_sectors) {
-        boot_warn("Storage: partition 0x7F is not formatted for Monis; not touching it");
+        boot_warn("Storage: partition 0x7F is not formatted for LumOS; not touching it");
         kfree(sec);
         return;
     }
