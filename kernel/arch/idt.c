@@ -262,7 +262,30 @@ void isr_dispatch(struct regs *r)
         ctx = BKL_CTX_SYSCALL(current && current->personality == PERS_LINUX, r->rax);
     else
         ctx = BKL_CTX_VECTOR(v);
-    bkl_enter(ctx);
+    if (v == 32) {
+        /* WP-247: the BSP tick never spins on the BKL. Busy lock: owe the tick work and go on; the next BSP entry
+         * that gets the lock (or the next tick) runs it once. Only after TICK_DEFER_MAX_MS, or when the tick
+         * interrupted the idle loop (nothing else to do there), it waits as before. */
+        if (!bkl_trylock(ctx)) {
+            uint64_t now = timer_ticks();
+            if (!tick_work_pending) {
+                tick_pend_since = now;
+                __atomic_store_n(&tick_work_pending, 1, __ATOMIC_RELEASE);
+            }
+            if ((r->cs & 3) == 3 && now - tick_pend_since < TICK_DEFER_MAX_MS) {
+                st_tick_deferred++;
+                return;
+            }
+            st_tick_forced++;
+            bkl_enter(ctx);
+        }
+    } else {
+        bkl_enter(ctx);
+    }
+    if (tick_work_pending && v != 32 && this_cpu()->id == 0 && this_cpu()->bkl_depth == 1) {
+        __atomic_store_n(&tick_work_pending, 0, __ATOMIC_RELEASE);
+        sched_tick(r);                                 /* the owed tick work, once */
+    }
     isr_dispatch_locked(r);
     bkl_exit();
 }

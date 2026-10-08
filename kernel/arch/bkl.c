@@ -33,7 +33,9 @@ static int bkl_cur_site;
 struct bkl_site { uint64_t ctx, count, spin, hold; };
 static struct bkl_site sites[NSITES];
 static uint64_t st_acq, st_contended, st_spin, st_spin_max, st_hold, st_hold_max;
-static uint64_t st_shootdowns, st_shoot_cycles, st_shoot_ipis, st_kicks, st_deferred_frames;
+static uint64_t st_shootdowns, st_shoot_cycles, st_shoot_ipis, st_kicks, st_deferred_frames, st_try_fail;
+static uint64_t st_hist[7];
+uint64_t st_tick_deferred, st_tick_forced, tick_pend_since;      /* WP-247: BSP ticks that found the BKL busy / had to wait after all */
 
 static int site_for(uint64_t ctx)
 {
@@ -105,6 +107,27 @@ bool bkl_held(void)
     return bkl_owner == this_cpu()->id;
 }
 
+/* The lock was just granted to this CPU: owner, statistics (t0 = start of the wait, t1 = grant). */
+static void bkl_acquired(struct cpu *c, uint64_t ctx, uint64_t t0, uint64_t t1, bool contended)
+{
+    bkl_owner = c->id;
+    bkl_owner_ctx = ctx;
+    bkl_t_acq = t1;
+    c->bkl_depth = 1;
+
+    uint64_t spin = t1 - t0;
+    st_acq++;
+    if (contended)
+        st_contended++;
+    st_spin += spin;
+    if (spin > st_spin_max)
+        st_spin_max = spin;
+    int si = site_for(ctx);
+    sites[si].count++;
+    sites[si].spin += spin;
+    bkl_cur_site = si;
+}
+
 void bkl_enter(uint64_t ctx)
 {
     struct cpu *c = this_cpu();
@@ -124,23 +147,26 @@ void bkl_enter(uint64_t ctx)
         if (limit && (++spins & 0x3FF) == 0 && rdtsc() - t0 > limit && !in_panic)
             bkl_watchdog(c, rdtsc() - t0);
     }
-    uint64_t t1 = rdtsc();
-    bkl_owner = c->id;
-    bkl_owner_ctx = ctx;
-    bkl_t_acq = t1;
-    c->bkl_depth = 1;
+    bkl_acquired(c, ctx, t0, rdtsc(), contended);
+}
 
-    uint64_t spin = t1 - t0;
-    st_acq++;
-    if (contended)
-        st_contended++;
-    st_spin += spin;
-    if (spin > st_spin_max)
-        st_spin_max = spin;
-    int si = site_for(ctx);
-    sites[si].count++;
-    sites[si].spin += spin;
-    bkl_cur_site = si;
+/* WP-247: take the lock only if nobody holds or waits for it (the BSP tick must never spin). */
+bool bkl_trylock(uint64_t ctx)
+{
+    struct cpu *c = this_cpu();
+    if (bkl_owner == c->id) {
+        c->bkl_depth++;
+        return true;
+    }
+    uint32_t s = __atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE);
+    uint32_t expect = s;
+    uint64_t t0 = rdtsc();
+    if (!__atomic_compare_exchange_n(&bkl_next, &expect, s + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        st_try_fail++;
+        return false;
+    }
+    bkl_acquired(c, ctx, t0, rdtsc(), false);
+    return true;
 }
 
 void bkl_exit(void)
@@ -155,6 +181,11 @@ void bkl_exit(void)
     st_hold += hold;
     if (hold > st_hold_max)
         st_hold_max = hold;
+    {   /* WP-247: hold-time histogram: <10us <100us <1ms <10ms <100ms <1s >=1s */
+        uint64_t us = hold / (cpu.tsc_mhz ? cpu.tsc_mhz : 1);
+        int b = us < 10 ? 0 : us < 100 ? 1 : us < 1000 ? 2 : us < 10000 ? 3 : us < 100000 ? 4 : us < 1000000 ? 5 : 6;
+        st_hist[b]++;
+    }
     sites[bkl_cur_site].hold += hold;
     bkl_owner = -1;
     __atomic_store_n(&bkl_serving, bkl_serving + 1, __ATOMIC_RELEASE);
@@ -170,6 +201,13 @@ int bkl_stats_text(char *buf, size_t n)
         (unsigned long)(st_spin_max / mhz), (unsigned long)(st_hold / mhz), (unsigned long)(st_hold_max / mhz),
         (unsigned long)st_shootdowns, (unsigned long)st_shoot_ipis, (unsigned long)(st_shoot_cycles / mhz),
         (unsigned long)st_deferred_frames, (unsigned long)st_kicks);
+    w += ksnprintf(buf + w, n - w,
+        "hold histogram: <10us %lu, <100us %lu, <1ms %lu, <10ms %lu, <100ms %lu, <1s %lu, >=1s %lu\n"
+        "tick: deferred %lu, forced to wait %lu; trylock failures %lu; vdso fast syscalls %lu\n",
+        (unsigned long)st_hist[0], (unsigned long)st_hist[1], (unsigned long)st_hist[2], (unsigned long)st_hist[3],
+        (unsigned long)st_hist[4], (unsigned long)st_hist[5], (unsigned long)st_hist[6],
+        (unsigned long)st_tick_deferred, (unsigned long)st_tick_forced, (unsigned long)st_try_fail,
+        (unsigned long)vdso_fast_calls);
     /* top 5 entry points by total spin time (the waiters) and by hold time (the holders) */
     for (int pass = 0; pass < 2; pass++) {
         w += ksnprintf(buf + w, n - w, pass ? "top holders (hold us / count):\n" : "top waiters (spin us / count):\n");

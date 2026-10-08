@@ -15,6 +15,7 @@ void pit_tick_early(void)
 static void pit_irq(struct regs *r)
 {
     /* WP-246: ticks++ and the PIC EOI happened in pit_tick_early(), before the BKL wait */
+    __atomic_store_n(&tick_work_pending, 0, __ATOMIC_RELEASE);   /* WP-247: this run pays any owed tick work */
     sched_tick(r);
 }
 

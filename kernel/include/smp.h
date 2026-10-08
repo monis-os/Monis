@@ -123,6 +123,9 @@ bool smp_tsc_skew_ok(void);           /* every started AP measured a TSC skew be
 extern uint64_t vdso_fast_calls;
 
 void smp_ipi(int cpu, uint8_t vector);
+bool bkl_trylock(uint64_t ctx);          /* WP-247: take the BKL only if it is free right now */
+extern uint64_t st_tick_deferred, st_tick_forced, tick_pend_since;
+#define TICK_DEFER_MAX_MS 10
 bool sched_kick(struct task *t);     /* t became runnable: kick at most ONE idle CPU (its last one if idle); true = no need_resched needed on the waker */
 extern volatile uint32_t sched_gen;   /* bumped when a READY task has no CPU told about it (idle CPUs compare before taking the BKL) */
 extern volatile uint32_t tick_work_pending;   /* the BSP tick found the BKL busy: the tick work is owed */

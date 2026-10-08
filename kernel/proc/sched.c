@@ -171,7 +171,8 @@ void sched_tick(struct regs *r)
     prof_tick_part(PT_USB, p2 - p1);
     prof_tick_part(PT_NET, p3 - p2);
     prof_tick_part(PT_AUDIO, p4 - p3);
-    prof_sample(r);
+    if (r)
+        prof_sample(r);                 /* r is NULL for tick work run late from the idle loop (WP-247) */
     if (now - last_status >= 500) {
         last_status = now;
         tty_status_tick();
@@ -278,6 +279,10 @@ void idle_loop(void)
         c = this_cpu();
         c->idle_flag = 0;
         c->kicked = 0;
+        if (c->id == 0 && tick_work_pending) {      /* WP-247: owed BSP tick work */
+            __atomic_store_n(&tick_work_pending, 0, __ATOMIC_RELEASE);
+            sched_tick(NULL);
+        }
         if (c->id == 0) {
             uint64_t iw = rdtsc() - i0, iq = prof_irq_total() - q0;
             prof_idle(iw > iq ? iw - iq : 0);
