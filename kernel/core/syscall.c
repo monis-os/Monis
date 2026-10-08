@@ -496,7 +496,7 @@ SYSCALL(sys_uname)
         return -EFAULT;
     struct utsname *u = (struct utsname *)a1;
     memset(u, 0, sizeof *u);
-    strlcpy(u->sysname, "Monis", sizeof u->sysname);
+    strlcpy(u->sysname, "LumOS", sizeof u->sysname);
     strlcpy(u->nodename, "monis", sizeof u->nodename);
     strlcpy(u->release, MONIS_VERSION, sizeof u->release);
     strlcpy(u->version, "#1 " __DATE__ " " __TIME__, sizeof u->version);

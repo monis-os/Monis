@@ -2436,7 +2436,7 @@ static void draw_cmdbar(struct surface *s)
         if (blink_on)
             gfx_fill(s, c.x + 37 + tw, ty + 1, 1, font_ui.line_h - 1, TEXT_HI);
     } else {
-        text_draw(s, c.x + 36, ty, &font_ui, "Ask Monis or run anything...", TEXT_FAINT);
+        text_draw(s, c.x + 36, ty, &font_ui, "Ask LumOS or run anything...", TEXT_FAINT);
     }
     for (int k = 0; k < nresults; k++) {
         struct rect r = cmdbar_row_rect(k);

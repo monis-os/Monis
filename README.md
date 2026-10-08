@@ -1,6 +1,6 @@
-# Monis
+# LumOS
 
-Monis is a small Unix-like operating system for 64-bit PCs, written from scratch in C and
+LumOS is a small Unix-like operating system for 64-bit PCs, written from scratch in C and
 assembly. It boots with GRUB (Multiboot2) into a graphical desktop, runs a higher-half 64-bit
 kernel with paging and preemptive multitasking, and saves your files on the USB stick it
 boots from.
@@ -31,21 +31,21 @@ make run                          # boots the USB image in QEMU (as an emulated 
 make test                         # boots the self-test headless, prints PASS/FAIL
 ```
 
-## Putting Monis on a USB stick (ASUS K52JC or any BIOS PC)
+## Putting LumOS on a USB stick (ASUS K52JC or any BIOS PC)
 
 1. Build it, then use **build/monis-usb.img** (not the .iso: the .img has the data partition
    where your files are saved).
 2. On Windows, open **Rufus**, pick the stick, select `monis-usb.img` and press START.
    If Rufus asks, choose **DD image mode**. balenaEtcher also works. **This erases the stick.**
 3. Windows may then say "You need to format the disk". Press **Cancel**: those partitions
-   belong to Monis and formatting them would erase it.
+   belong to LumOS and formatting them would erase it.
 4. Plug the stick into the laptop, power on and press **Esc** on the ASUS logo to get the boot
    menu, then pick the USB stick. (Other PCs: F12, F8 or F11. Legacy/CSM boot must be allowed.)
-5. In the GRUB menu choose **Monis (desktop)**, or **Monis (desktop, Turkish Q keyboard)**.
+5. In the GRUB menu choose **LumOS (desktop)**, or **LumOS (desktop, Turkish Q keyboard)**.
 
 ### Using the desktop
 
-- Click a desktop icon or open the **Monis** menu (bottom left) to start programs.
+- Click a desktop icon or open the **LumOS** menu (bottom left) to start programs.
   Every program runs in its own terminal window.
 - Drag windows by their title bar, close them with the red button.
 - Keyboard only: **Windows key** or **Ctrl+Esc** opens the menu (arrows + Enter),
@@ -55,23 +55,23 @@ make test                         # boots the self-test headless, prints PASS/FA
 ### Your files
 
 Everything in **/home** is saved on the USB stick: automatically every 30 seconds when
-something changed, when you run `sync`, and when you restart or power off from Monis.
+something changed, when you run `sync`, and when you restart or power off from LumOS.
 It is restored at the next boot. Files elsewhere (like /tmp) live in memory only.
-Monis only ever writes inside its own data partition (type 0x7F with a MonisFS signature);
+LumOS only ever writes inside its own data partition (type 0x7F with a MonisFS signature);
 it never touches the laptop's hard disk.
 
 ### If something goes wrong
 
-- **Black screen after choosing Monis:** pick **Monis (text mode)** in the GRUB menu.
+- **Black screen after choosing LumOS:** pick **LumOS (text mode)** in the GRUB menu.
 - **Touchpad does nothing:** use the keyboard shortcuts above.
 - **"Storage: no USB drive found"** in the boot log: plug the stick into another USB port
-  (Monis needs a USB 2.0 port); your files then stay in memory for that session.
+  (LumOS needs a USB 2.0 port); your files then stay in memory for that session.
 - **A red "KERNEL PANIC" screen:** take a photo of it, press R to reboot.
 
 ## Trying it on the ASUS K52JC
 
 Flash **build/monis-usb.img** onto a USB stick with Rufus in **DD image mode** — see
-"Putting Monis on a USB stick" above for the full steps. Boot the laptop, press **Esc** on
+"Putting LumOS on a USB stick" above for the full steps. Boot the laptop, press **Esc** on
 the ASUS logo for the boot menu, and pick the USB stick.
 
 Things to try:

@@ -772,7 +772,7 @@ void http_free(struct http_response *r)
 const char *http_strerror(int err)
 {
     switch (err) {
-    case HTTP_E_URL: return "not a web address Monis can open";
+    case HTTP_E_URL: return "not a web address LumOS can open";
     case HTTP_E_RESPONSE: return "the server sent an invalid response";
     case HTTP_E_REDIRECTS: return "too many redirects";
     case HTTP_E_TOOBIG: return "the page is too large";

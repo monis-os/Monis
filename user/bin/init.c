@@ -114,7 +114,7 @@ int main(void)
     }
 
     for (;;) {
-        printf("\x1b[1;36mWelcome to Monis!\x1b[0m\n");
+        printf("\x1b[1;36mWelcome to LumOS!\x1b[0m\n");
         cat("/etc/motd");
         char *args[] = { "/bin/sh", NULL };
         int st = run(args);

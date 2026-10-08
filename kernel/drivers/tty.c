@@ -342,7 +342,7 @@ void tty_status_tick(void)
     int width = MIN(console_cols(), 160);
 
     int n = ksnprintf(left, sizeof left,
-                      " Monis %s \xb3 %d tasks \xb3 %lu/%lu MiB free \xb3 up %lu:%02lu:%02lu \xb3 %s%s",
+                      " LumOS %s \xb3 %d tasks \xb3 %lu/%lu MiB free \xb3 up %lu:%02lu:%02lu \xb3 %s%s",
                       MONIS_VERSION, task_count(), (unsigned long)free_mb, (unsigned long)total_mb,
                       (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60), (unsigned long)(up % 60),
                       keyboard_get_keymap() == KEYMAP_TR ? "TR" : "US",

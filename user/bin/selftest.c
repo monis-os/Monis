@@ -1251,13 +1251,13 @@ static void test_uname(void) {
     struct utsname uts;
     memset(&uts, 0, sizeof(uts));
     if (uname(&uts) != 0) {
-        test_fail("uname sysname == Monis", "uname() failed");
-    } else if (strcmp(uts.sysname, "Monis") != 0) {
+        test_fail("uname sysname == LumOS", "uname() failed");
+    } else if (strcmp(uts.sysname, "LumOS") != 0) {
         char detail[64];
-        snprintf(detail, sizeof(detail), "sysname is '%s', expected 'Monis'", uts.sysname);
-        test_fail("uname sysname == Monis", detail);
+        snprintf(detail, sizeof(detail), "sysname is '%s', expected 'LumOS'", uts.sysname);
+        test_fail("uname sysname == LumOS", detail);
     } else {
-        test_pass("uname sysname == Monis");
+        test_pass("uname sysname == LumOS");
     }
 }
 

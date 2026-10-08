@@ -285,7 +285,7 @@ static void page_system(struct cc *c)
         text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Storage", THEME_TEXT_HI);
         char line[128];
         snprintf(line, sizeof line, "%s   |   %s", si.device[0] ? si.device : "USB drive",
-                 si.state ? "Monis partition ready" : "No Monis partition");
+                 si.state ? "LumOS partition ready" : "No LumOS partition");
         text_draw_fit(c->s, r.x + 20, r.y + 34, r.w - 200, &font_ui, line, THEME_TEXT_DIM);
         struct rect b = { r.x + 20, r.y + 62, r.w - 40, 10 };
         bar(c, b, (int)(si.used_bytes / 1024), (int)(si.partition_bytes / 1024));
@@ -343,7 +343,7 @@ static void page_sound(struct cc *c)
     static bool dragged;
     struct rect r = card(c, 68, "Output device", have ? ai.codec : "No audio device was found", 0);
     (void)r;
-    r = card(c, 68, "Volume", "Master volume for everything Monis plays", 330);
+    r = card(c, 68, "Volume", "Master volume for everything LumOS plays", 330);
     float v = (float)ai.volume / 100.0f;
     struct rect sl = ctrl(r, 220, 20);
     sl.x -= 50;
@@ -946,7 +946,7 @@ static void page_about(struct cc *c)
     struct rect r = card_box(c, 110);
     const struct image *logo = &icons[ICON_LOGO][ICON_48];
     gfx_image_tint(c->s, r.x + 28, r.y + (r.h - logo->h) / 2, logo, THEME_ACCENT, 255);
-    text_draw(c->s, r.x + 80, r.y + 26, &font_large, "Monis", THEME_TEXT_HI);
+    text_draw(c->s, r.x + 80, r.y + 26, &font_large, "LumOS", THEME_TEXT_HI);
     struct utsname u;
     char line[160];
     if (uname(&u) >= 0) {
@@ -958,7 +958,7 @@ static void page_about(struct cc *c)
     sysinfo(&info);
     struct { const char *k; char v[128]; } rows[5];
     int n = 0;
-    rows[n].k = "Monis version";
+    rows[n].k = "LumOS version";
     snprintf(rows[n++].v, sizeof rows[0].v, "%s", uname(&u) >= 0 ? u.release : "-");
     rows[n].k = "Kernel build";
     snprintf(rows[n++].v, sizeof rows[0].v, "%s %s", uname(&u) >= 0 ? u.sysname : "-", uname(&u) >= 0 ? u.version : "");
@@ -982,7 +982,7 @@ static void page_about(struct cc *c)
     }
 
     /* Hardware: the PCI devices found at boot (/proc/pci, WP-212) */
-    struct rect hc = card(c, 68, "Hardware", show_hw ? "Devices found on the PCI bus" : "See the devices Monis found at boot", 130);
+    struct rect hc = card(c, 68, "Hardware", show_hw ? "Devices found on the PCI bus" : "See the devices LumOS found at boot", 130);
     if (ui_button(c->ui, 7001, ctrl(hc, 110, 34), show_hw ? "Hide" : "Show devices", false))
         show_hw = !show_hw;
     if (!show_hw)
