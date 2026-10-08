@@ -2890,6 +2890,12 @@ static void rclick(void)
     }
 }
 
+/* WP-233: a tablet reports where the pointer is, not how far it moved. */
+void gui_mouse_abs(int x, int y, uint8_t buttons)
+{
+    gui_mouse(clampi(x, 0, W - 1) - mx, clampi(y, 0, H - 1) - my, buttons);
+}
+
 void gui_mouse(int dx, int dy, uint8_t buttons)
 {
     if (!active)
