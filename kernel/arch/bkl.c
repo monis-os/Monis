@@ -16,6 +16,7 @@
 #include "hw.h"
 #include "drivers.h"
 #include "arch.h"
+#include "multiboot2.h"
 
 extern int ncpu_slots;                 /* smp.c: cpus[0..n) have been used */
 extern bool in_panic;
@@ -28,7 +29,7 @@ static uint64_t bkl_t_acq;
 static int bkl_cur_site;
 
 /* ---- statistics (written only by the lock holder) ---- */
-#define NSITES 64
+#define NSITES 256
 struct bkl_site { uint64_t ctx, count, spin, hold; };
 static struct bkl_site sites[NSITES];
 static uint64_t st_acq, st_contended, st_spin, st_spin_max, st_hold, st_hold_max;
@@ -57,9 +58,23 @@ static void raw_print(const char *s)
     __atomic_store_n(&raw_lock, 0, __ATOMIC_RELEASE);
 }
 
+static uint64_t watch_ms = 2000;       /* bklwatch=<ms> overrides; always on */
+
+void bkl_options(void)
+{
+    char v[12];
+    if (cmdline_get("bklwatch", v, sizeof v)) {
+        uint64_t n = 0;
+        for (const char *s = v; *s >= '0' && *s <= '9'; s++)
+            n = n * 10 + (uint64_t)(*s - '0');
+        if (n >= 100)
+            watch_ms = n;
+    }
+}
+
 static uint64_t watchdog_cycles(void)
 {
-    return cpu.tsc_mhz ? (uint64_t)cpu.tsc_mhz * 2000000ULL : 0;
+    return cpu.tsc_mhz ? (uint64_t)cpu.tsc_mhz * 1000ULL * watch_ms : 0;
 }
 
 static void ctx_text(uint64_t ctx, char *out, size_t n)
@@ -82,7 +97,7 @@ static NORETURN void bkl_watchdog(struct cpu *c, uint64_t waited)
               c->id, (unsigned long)(waited / ((uint64_t)cpu.tsc_mhz * 1000)), owner, ctx,
               (owner >= 0 && cpus[owner].cur) ? cpus[owner].cur->pid : -1);
     raw_print(buf);
-    panic("BKL watchdog: CPU %d waited more than 2 s; held by CPU %d (%s)", c->id, owner, ctx);
+    panic("BKL watchdog: CPU %d waited more than %lu ms; held by CPU %d (%s)", c->id, (unsigned long)watch_ms, owner, ctx);
 }
 
 bool bkl_held(void)
@@ -292,6 +307,7 @@ void sched_kick(void)
     for (int i = 0; i < ncpu_slots; i++) {
         if (i != me && cpus[i].online && cpus[i].idle_flag) {
             cpus[i].idle_flag = 0;          /* the next wakeup goes to another idle CPU */
+            __atomic_store_n(&cpus[i].kicked, 1, __ATOMIC_RELEASE);
             st_kicks++;
             smp_ipi(i, RESCHED_VECTOR);
             return;

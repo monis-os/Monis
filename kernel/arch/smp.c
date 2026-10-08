@@ -353,6 +353,7 @@ void smp_init(void)
 {
     struct cpu *bsp = &cpus[0];
     bsp->online = 1;
+    bkl_options();
     madt_parse();
     if (cmdline_has("nosmp")) {
         boot_ok("SMP: disabled by the nosmp boot option, 1 CPU");

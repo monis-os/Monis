@@ -46,6 +46,7 @@ struct cpu {
     volatile uint32_t idle_flag;      /* 1 while this CPU sits in hlt without the BKL (kick target)     */
     volatile uint32_t flush_pending;  /* TLB shootdown requested by the BKL holder                      */
     volatile uint32_t resched_ipis;   /* reschedule IPIs received (statistics)                          */
+    volatile uint32_t kicked;         /* a wakeup is waiting for this idle CPU (set by sched_kick) */
 };
 
 #define CPU_OFF_SELF        0
@@ -104,6 +105,7 @@ void bkl_exit(void);                  /* leave one level; the last one syncs TLB
 bool bkl_held(void);                  /* does this CPU hold the lock? */
 int  bkl_stats_text(char *buf, size_t n);
 extern volatile uint32_t smp_go;      /* set by the BSP when the scheduler may run on the APs */
+void bkl_options(void);               /* bklwatch=<ms> boot option */
 
 void smp_ipi(int cpu, uint8_t vector);
 void sched_kick(void);                /* a task became runnable: wake one idle CPU with the reschedule IPI */

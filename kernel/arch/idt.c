@@ -237,6 +237,21 @@ void isr_dispatch(struct regs *r)
         lapic_eoi();
         return;
     }
+    if (v == LAPIC_TIMER_VECTOR && (r->cs & 3) == 3 && current && current->pid != 0) {
+        /* An AP tick in user mode: charge the task and look at the slice without the BKL (per-CPU data and
+         * a statistics counter only). Only an expired slice or a requested reschedule enters the kernel. */
+        struct cpu *c = this_cpu();
+        lapic_timer_irq();
+        current->cpu_ticks++;
+        lapic_eoi();
+        if (!c->need_resched && timer_ticks() - c->slice_start < TIME_SLICE_MS)
+            return;
+        bkl_enter(BKL_CTX_VECTOR(v));
+        c->need_resched = true;
+        sched_user_return(r);
+        bkl_exit();
+        return;
+    }
     if (v == 32)
         pit_tick_early();                              /* the clock and the PIC must not wait for the BKL */
 

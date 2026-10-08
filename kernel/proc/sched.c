@@ -255,12 +255,20 @@ void idle_loop(void)
         uint64_t i0 = rdtsc(), q0 = c->id == 0 ? prof_irq_total() : 0;
         c->idle_flag = 1;
         bkl_exit();
-        sti();
-        hlt();
-        cli();
+        for (;;) {
+            sti();
+            hlt();
+            cli();
+            /* An AP that was woken by its own timer tick has nothing to do: go back to sleep without
+             * touching the BKL. Only a kick (new runnable task) or a flagged reschedule is worth the lock.
+             * The BSP always looks: it also runs the idle-time chores and takes the device interrupts. */
+            if (c->id == 0 || __atomic_load_n(&c->kicked, __ATOMIC_ACQUIRE) || need_resched)
+                break;
+        }
         bkl_enter(BKL_CTX_IDLE);
         c = this_cpu();
         c->idle_flag = 0;
+        c->kicked = 0;
         if (c->id == 0) {
             uint64_t iw = rdtsc() - i0, iq = prof_irq_total() - q0;
             prof_idle(iw > iq ? iw - iq : 0);
