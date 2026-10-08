@@ -133,5 +133,22 @@ VFS, net, GUI, audio, USB), measuring contention with the profiler from WP-242 t
 | S2 | BKL, per-task depth, APs run user tasks, TLB shootdown, reschedule IPI, Linux layer reports N CPUs, panic NMI stop | selftest SMP stress (parallel CPU-bound processes scale, threads + futex, pipes across CPUs, mmap/munmap storm from threads, fork/exec storm) passes 20x in a row on -smp 4 with -accel tcg,thread=multi; Firefox launch time measured on both laptops |
 | S3 | Split the BKL (pmm, heap, vmm/mm, run queues, futex/pipes, VFS, net, GUI thread, audio, USB), IOAPIC routing, device IRQs off the PIT tick | profiler shows < 10 % time spinning on locks during Firefox use; desktop stays smooth while Firefox loads |
 
+### S2 as built (WP-246)
+
+- BKL in `kernel/arch/bkl.c`: ticket lock, owner id, depth mirrored in `struct cpu` and saved per task
+  (`task->bkl_depth`, swapped in schedule()). `isr_dispatch` is a wrapper: lock-free vectors first (NMI/#DF/#MC panic,
+  0xF0 reschedule, 0xF1 TLB flush, spurious, idle-AP and user-mode AP ticks that do not end a slice), then
+  `bkl_enter / isr_dispatch_locked / bkl_exit`. New tasks start in `task_first_run` (owes one release). The PIT tick
+  counter and PIC EOI run before the BKL wait. Idle: `bkl_exit; sti; hlt; cli; bkl_enter`; APs re-take the lock only
+  when kicked (`sched_kick`, IPI 0xF0) or flagged. Watchdog 2 s (`bklwatch=<ms>` overrides): raw serial line, then panic.
+- Statistics in `/proc/perf` and `prof`: acquisitions, contended, spin, hold, top 5 waiters and holders by entry point.
+- TLB: `tlb_note(pml4)` records the other CPUs running that address space; frees are deferred (`pmm_free` ->
+  `tlb_defer_free`) and `tlb_sync()` (the last `bkl_exit`) sends IPI 0xF1 and waits for the acks before freeing.
+  A fault another CPU already resolved (or a stale-TLB fault after a permission upgrade) just retries.
+- NMI, #DF, #MC use `isr_common_paranoid` (GS chosen from the MSR, not the frame CS).
+- Linux layer: `smp_cpus_for_tasks()` = online CPUs (affinity, /proc/cpuinfo, /sys/devices/system/cpu/*, getcpu).
+- Limits: device IRQs and the tick workload stay on the BSP and wait while an AP holds the BKL (a long USB bulk read on
+  an AP stalls the compositor); mprotect(PROT_NONE) does not revoke present pages (pre-existing).
+
 Each stage: own branch/worktree, review of the actual diff by the brain, QEMU first, then one stick test per
 laptop with a `dmesg | grep -i -e smp -e apic -e cpu` photo.

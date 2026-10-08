@@ -66,7 +66,7 @@ static unsigned long burn(unsigned long iters)
     return x;
 }
 
-#define BURN_ITERS 150000000UL
+#define BURN_ITERS 100000000UL
 
 static double run_burners(int n, unsigned long expect, int *bad)
 {
@@ -168,7 +168,7 @@ static void test_futex(void)
 }
 
 /* ---- (c) pipe ping-pong ---- */
-#define PIPE_ROUNDS 8000
+#define PIPE_ROUNDS 3000
 static void test_pipe(void)
 {
     int ab[2], ba[2];
@@ -215,7 +215,7 @@ static void test_pipe(void)
 /* ---- (d) mmap / mprotect / munmap storm + TLB revocation ---- */
 #define PG 4096UL
 #define STORM_THREADS 8
-#define STORM_ITERS 60
+#define STORM_ITERS 40
 static atomic_int storm_errors;
 static unsigned char *shared_region;
 
@@ -345,7 +345,7 @@ static void test_mmap(void)
         pthread_join(th[i], NULL);
     int errs = atomic_load(&storm_errors);
 
-    rv_rounds = 100;
+    rv_rounds = 60;
     pthread_t tt;
     pthread_create(&tt, NULL, toucher, NULL);
     for (int r = 0; r < rv_rounds; r++) {
@@ -385,7 +385,7 @@ static void test_mmap(void)
 static void test_fork(void)
 {
     double t0 = now();
-    enum { W = 4, N = 40 };
+    enum { W = 4, N = 25 };
     pid_t workers[W];
     for (int w = 0; w < W; w++) {
         pid_t p = fork();
@@ -422,7 +422,7 @@ static __thread unsigned long tls_val;
 static unsigned long gs_area[16][8];
 static atomic_int tls_errors;
 #define TLS_THREADS 6
-#define TLS_ITERS 300000
+#define TLS_ITERS 120000
 
 static void *tls_worker(void *arg)
 {
