@@ -816,7 +816,7 @@ static void output_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
     struct wl_resource *r = wl_resource_create(c, &wl_output_interface, imin((int)v, 3), id);
     if (!r) { wl_client_post_no_memory(c); return; }
     wl_resource_set_implementation(r, &output_impl, NULL, NULL);
-    wl_output_send_geometry(r, 0, 0, S.sw * 254 / 960, S.sh * 254 / 960, WL_OUTPUT_SUBPIXEL_UNKNOWN, "Monis", "Display", WL_OUTPUT_TRANSFORM_NORMAL);
+    wl_output_send_geometry(r, 0, 0, S.sw * 254 / 960, S.sh * 254 / 960, WL_OUTPUT_SUBPIXEL_UNKNOWN, "LumOS", "Display", WL_OUTPUT_TRANSFORM_NORMAL);
     wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, S.sw, S.sh, 60000);
     if (wl_resource_get_version(r) >= 2) { wl_output_send_scale(r, 1); wl_output_send_done(r); }
 }

@@ -233,7 +233,7 @@ static int gen_perf(char *b, size_t cap, const struct pdata *d)
         if (tp[k].lx)
             W("  %-14s %9lu %7lu max %lu\n", lxname(tp[k].nr), (unsigned long)us(s->cyc), (unsigned long)s->n, (unsigned long)us(s->max));
         else
-            W("  monis#%-7u %9lu %7lu max %lu\n", tp[k].nr, (unsigned long)us(s->cyc), (unsigned long)s->n, (unsigned long)us(s->max));
+            W("  lumos#%-7u %9lu %7lu max %lu\n", tp[k].nr, (unsigned long)us(s->cyc), (unsigned long)s->n, (unsigned long)us(s->max));
     }
     if (n < (int)cap - 1200)
         n += bkl_stats_text(b + n, cap - (size_t)n);      /* WP-246: BKL contention, the input of stage 3 */

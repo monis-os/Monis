@@ -500,7 +500,7 @@ SYSCALL(sys_uname)
     struct utsname *u = (struct utsname *)a1;
     memset(u, 0, sizeof *u);
     strlcpy(u->sysname, "LumOS", sizeof u->sysname);
-    strlcpy(u->nodename, "monis", sizeof u->nodename);
+    strlcpy(u->nodename, "lumos", sizeof u->nodename);
     strlcpy(u->release, MONIS_VERSION, sizeof u->release);
     strlcpy(u->version, "#1 " __DATE__ " " __TIME__, sizeof u->version);
     strlcpy(u->machine, "x86_64", sizeof u->machine);

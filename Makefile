@@ -608,10 +608,10 @@ $(BIOS_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @sed -e '/payload/d' boot/grub.cfg > $(B)/iso-bios/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-bios > $(B)/grub-mkrescue-bios.log 2>&1 || (cat $(B)/grub-mkrescue-bios.log; exit 1)
 
-# WP-226: BIOS USB image that boots straight into the USB read benchmark (grub.cfg entry 5).
+# WP-226: BIOS USB image that boots straight into the USB read benchmark (grub.cfg entry 7).
 BENCH_ISO := $(B)/monis-bench.iso
 BENCH_IMG := $(B)/monis-bench.img
-BENCH_ENTRY ?= set default=5
+BENCH_ENTRY ?= set default=7
 $(BENCH_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @echo "  ISO     $@"
 > @rm -rf $(B)/iso-bench && mkdir -p $(B)/iso-bench/boot/grub
@@ -629,7 +629,7 @@ $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @rm -rf $(B)/iso-test && mkdir -p $(B)/iso-test/boot/grub
 > @objcopy --strip-debug $(B)/monis.elf $(B)/iso-test/boot/monis.elf
 > @cp $(B)/initrd-test.tar $(B)/iso-test/boot/initrd.tar
-> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' -e 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(TEST_CMDLINE)|' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
+> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=5/' -e 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(TEST_CMDLINE)|' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
 
 $(USB_IMG): $(BIOS_ISO) $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkusbimg.py
@@ -681,7 +681,7 @@ $(B)/BOOTX64.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) boot/grub-efi.cfg sc
 > @bash scripts/mkstandalone_efi.sh $@ boot/grub-efi.cfg $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR) $(PAYLOAD)
 
 $(EFI_TEST_CFG): boot/grub-efi.cfg
-> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' $< > $@
+> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=5/' $< > $@
 
 $(B)/BOOTX64-test.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) $(EFI_TEST_CFG) scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
 > @echo "  EFI     $@"

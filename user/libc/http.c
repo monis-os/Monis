@@ -13,7 +13,7 @@
 #include <time.h>
 
 /* "Mobile" gets the lighter mobile pages, which read better without CSS */
-#define USER_AGENT "Mozilla/5.0 (Monis x86_64; Mobile) MonisBrowser/0.1"
+#define USER_AGENT "Mozilla/5.0 (LumOS x86_64; Mobile) LumOSBrowser/0.1"
 
 static void copy(char *dst, const char *src, size_t n)
 {

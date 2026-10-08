@@ -45,7 +45,7 @@ int main(int argc, char **argv)
     gtk_menu_shell_append(GTK_MENU_SHELL(bar), file);
     gtk_box_pack_start(GTK_BOX(vbox), bar, FALSE, FALSE, 0);
 
-    GtkWidget *label = gtk_label_new("Hello from GTK3 on Monis");
+    GtkWidget *label = gtk_label_new("Hello from GTK3 on LumOS");
     gtk_box_pack_start(GTK_BOX(vbox), label, TRUE, TRUE, 0);
     GtkWidget *entry = gtk_entry_new();
     g_signal_connect(entry, "changed", G_CALLBACK(on_changed), label);
