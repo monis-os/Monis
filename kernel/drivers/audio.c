@@ -63,7 +63,7 @@ static struct bank_snd bank[SND_COUNT];
 static bool startup_pending, cfg_done;
 static bool warm_hold;              /* WP-238: keep the stream running on silence until the boot sequence is over */
 static uint64_t warm_t0;
-#define WARM_SETTLE_B  (7200u * 4u) /* 150 ms of silence flowing: the amplifier ramp has finished */
+#define WARM_SETTLE_B  (14400u * 4u) /* 300 ms of keep-alive noise flowing: the speaker amp is awake */
 #define WARM_MAX_MS    30000u
 static uint64_t startup_t0;
 static const char *const snd_names[SND_COUNT] = {
@@ -188,6 +188,16 @@ static void mix_to(uint64_t target)                     /* absolute DMA byte pos
         if (!n)
             break;
         mix_chunk(tmp, n);
+        if (warm_hold) {
+            /* Laptop speaker amps (Tulpar ALC274) sleep on pure digital silence and swallow the first note
+             * while waking up: keep them awake with inaudible +-4 LSB noise (about -78 dBFS). */
+            static uint32_t seed = 0x4C554D4Fu;
+            for (uint32_t i = 0; i < n * 2; i++) {
+                seed = seed * 1664525u + 1013904223u;
+                int v = tmp[i] + (int)((seed >> 24) % 9u) - 4;
+                tmp[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+            }
+        }
         uint32_t pos = (uint32_t)(mixed % ops->ring_size);
         uint32_t bytes = n * 4;
         uint32_t first = MIN(bytes, ops->ring_size - pos);
