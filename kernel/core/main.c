@@ -5,6 +5,7 @@
 #include "pci.h"
 #include "mm.h"
 #include "sched.h"
+#include "prof.h"
 #include "fs.h"
 #include "drivers.h"
 #include "multiboot2.h"
@@ -245,6 +246,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     tty_init();
     sti();
     cpu_calibrate_tsc();
+    prof_init();
     cli();
     boot_ok("Scheduler: preemptive, %d ms time slices, TSC at %u MHz", TIME_SLICE_MS, cpu.tsc_mhz);
 

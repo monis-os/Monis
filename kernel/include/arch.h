@@ -14,6 +14,16 @@ static inline void cli(void) { __asm__ volatile("cli" ::: "memory"); }
 static inline void sti(void) { __asm__ volatile("sti" ::: "memory"); }
 static inline void hlt(void) { __asm__ volatile("hlt" ::: "memory"); }
 static inline void cpu_relax(void) { __asm__ volatile("pause" ::: "memory"); }
+/* WP-242: the kernel runs with interrupts off, so a driver spinning on hardware froze the desktop (the
+ * compositor, mouse and input polling all run from the timer tick, and ticks were lost). Call this from
+ * spin-wait loops that hold no state the interrupt handlers touch: it lets pending IRQs run, then masks again. */
+static inline void irq_window(void)
+{
+    uint64_t f;
+    __asm__ volatile("pushfq; pop %0" : "=r"(f));
+    if (!(f & 0x200))
+        __asm__ volatile("sti; nop; nop; nop; cli" ::: "memory");
+}
 
 static inline uint64_t read_cr0(void) { uint64_t v; __asm__ volatile("mov %%cr0, %0" : "=r"(v)); return v; }
 static inline uint64_t read_cr2(void) { uint64_t v; __asm__ volatile("mov %%cr2, %0" : "=r"(v)); return v; }

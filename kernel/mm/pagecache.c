@@ -8,8 +8,9 @@
 #include "fs.h"
 #include "lib.h"
 #include "usb.h"
+#include "prof.h"
 
-#define PC_BUCKETS 8192
+#define PC_BUCKETS 65536          /* WP-242: was 8192; Firefox caches ~90k pages, chains got ~11 long */
 
 struct pc_entry {
     struct inode *ino;
@@ -63,6 +64,11 @@ static uint64_t pc_find(struct inode *ino, uint64_t idx)
         if (e->ino == ino && e->idx == idx)
             return e->frame;
     return 0;
+}
+
+uint64_t pagecache_peek(struct inode *ino, uint64_t idx)
+{
+    return pc_find(ino, idx);
 }
 
 /* Inserts a new cache page for (ino, idx) filled with len bytes of src (zero-padded). */
@@ -148,6 +154,7 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
         uint64_t n = 1;
         while (n < win && n * PAGE_SIZE < avail && !pc_find(ino, idx + n))
             n++;
+        uint64_t fill0 = rdtsc();
         uint64_t *frames = kmalloc((size_t)n * sizeof(uint64_t));
         if (!frames)
             return 0;
@@ -193,6 +200,7 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
         kfree(frames);
         ino->ra_next = idx + n;
         ino->ra_win = (uint32_t)win;
+        prof_named(PN_PCFILL, rdtsc() - fill0, n);
         return first;
     }
     size_t len = 0;

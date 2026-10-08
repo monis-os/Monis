@@ -96,6 +96,7 @@ struct task {
     int kill_code;
     bool exit_signaled;          /* WP-200: exit_code holds sig|0x80(core), not a raw status */
     uint64_t cpu_ticks;
+    uint64_t blocked_cyc;        /* WP-242: TSC cycles spent sleeping (profiler accounting) */
     uint64_t start_tick;
 
     /* ---- signals (WP-200, Stage 4), PERS_LINUX only ---- */

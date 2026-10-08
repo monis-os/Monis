@@ -165,6 +165,9 @@ static bool build_tree(const struct pl_hdr *h)
     kfree(blob);
     boot_ok("Payload: %u files, %lu MiB, read from %s (not unpacked)", nfiles,
             (unsigned long)(bytes >> 20), src.from_module ? "a boot module" : "the boot stick");
+    kprintf("payload source: %s\n", src.from_module
+            ? "GRUB module held in RAM (reads are memory copies, no USB traffic)"
+            : "type 0x7E partition on the USB stick (reads are USB mass-storage bulk transfers, direct DMA into page frames)");
     return true;
 }
 

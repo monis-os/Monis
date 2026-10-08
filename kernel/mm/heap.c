@@ -1,6 +1,8 @@
 /* Kernel heap: first-fit free list over a region that grows page by page. */
 #include "mm.h"
 #include "lib.h"
+#include "arch.h"
+#include "prof.h"
 
 #define HEAP_MAGIC 0x4D6F6E69u               /* "Moni" */
 #define MIN_SPLIT  64
@@ -12,7 +14,36 @@ struct block {
     struct block *prev, *next;               /* address order */
 };
 
-static struct block *head, *tail;
+/* WP-242: free blocks are kept on their own doubly linked list (links live in the free payload, which is
+ * at least 16 bytes), so kmalloc no longer walks every live block: the old first-fit scan over the
+ * address-ordered list made each allocation O(live blocks), i.e. quadratic while the page cache and
+ * process tables grow (Firefox launch: 90k cache entries). */
+struct flink { struct block *fnext, *fprev; };
+static struct block *fhead, *head, *tail;
+bool heap_tune_old;                          /* /proc/tune.kmold: scan the whole block list (the old behaviour) */
+
+static inline struct flink *fl(struct block *b) { return (struct flink *)(b + 1); }
+
+static void fl_insert(struct block *b)
+{
+    struct flink *l = fl(b);
+    l->fprev = NULL;
+    l->fnext = fhead;
+    if (fhead)
+        fl(fhead)->fprev = b;
+    fhead = b;
+}
+
+static void fl_remove(struct block *b)
+{
+    struct flink *l = fl(b);
+    if (l->fprev)
+        fl(l->fprev)->fnext = l->fnext;
+    else
+        fhead = l->fnext;
+    if (l->fnext)
+        fl(l->fnext)->fprev = l->fprev;
+}
 static uint64_t heap_end = KHEAP_BASE;
 static uint64_t used_bytes;
 
@@ -49,11 +80,13 @@ static void split(struct block *b, uint64_t n)
         tail = nb;
     b->next = nb;
     b->size = n;
+    fl_insert(nb);
 }
 
 static void absorb_next(struct block *b)
 {
     struct block *n = b->next;
+    /* the caller has already taken n off the free list */
     b->size += sizeof(struct block) + n->size;
     b->next = n->next;
     if (n->next)
@@ -69,10 +102,18 @@ void *kmalloc(size_t n)
         n = 1;
     n = ALIGN_UP(n, 16);
 
-    struct block *b;
-    for (b = head; b; b = b->next)
-        if (b->free && b->size >= n)
-            break;
+    uint64_t t0 = rdtsc();
+    struct block *b = NULL;
+    bool listed = true;
+    if (heap_tune_old) {
+        for (b = head; b; b = b->next)
+            if (b->free && b->size >= n)
+                break;
+    } else {
+        for (b = fhead; b; b = fl(b)->fnext)
+            if (b->size >= n)
+                break;
+    }
 
     if (!b) {
         uint64_t old_end = heap_end;
@@ -92,6 +133,7 @@ void *kmalloc(size_t n)
             b->free = 1;
             b->prev = tail;
             b->next = NULL;
+            listed = false;
             if (tail)
                 tail->next = b;
             else
@@ -102,9 +144,12 @@ void *kmalloc(size_t n)
         }
     }
 
+    if (listed)
+        fl_remove(b);
     split(b, n);
     b->free = 0;
     used_bytes += b->size;
+    prof_named(PN_KMALLOC, rdtsc() - t0, 0);
     return b + 1;
 }
 
@@ -125,10 +170,14 @@ void kfree(void *p)
         panic("kfree: invalid or double free of %p", p);
     b->free = 1;
     used_bytes -= b->size;
-    if (b->next && b->next->free)
+    if (b->next && b->next->free) {
+        fl_remove(b->next);
         absorb_next(b);
+    }
     if (b->prev && b->prev->free)
-        absorb_next(b->prev);
+        absorb_next(b->prev);               /* b melts into prev, which is already listed */
+    else
+        fl_insert(b);
 }
 
 void *krealloc(void *p, size_t n)

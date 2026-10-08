@@ -293,6 +293,26 @@ bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec)
                 page_unref(fr);
                 return false;
             }
+            /* WP-242: fault-around. A 16-page aligned window of this mapping that is already in the page
+             * cache is mapped in one go (same read-only/COW flags), so sequential code and data of a big
+             * library (libxul) cost one fault per 64 KiB instead of one per 4 KiB. */
+            uint64_t wbase = fidx & ~15ULL;
+            for (uint64_t k = 0; k < 16; k++) {
+                uint64_t fi = wbase + k;
+                if (fi == fidx)
+                    continue;
+                uint64_t va2 = page + (fi - fidx) * PAGE_SIZE;
+                if (fi < fidx && va2 > page)
+                    continue;                           /* wrapped below zero */
+                if (va2 < v->start || va2 >= v->end || vmm_query(t->mm->pml4, va2) & PTE_P)
+                    continue;
+                uint64_t f2 = pagecache_peek(v->ino, fi);
+                if (!f2)
+                    continue;
+                page_ref(f2);
+                if (vmm_map(t->mm->pml4, va2, f2, cb) < 0)
+                    page_unref(f2);
+            }
             return true;
         }
     }

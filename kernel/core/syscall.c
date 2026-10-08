@@ -1,5 +1,6 @@
 /* System call table: int 0x80, number in rax, arguments in rdi, rsi, rdx, r10, r8. */
 #include "sched.h"
+#include "prof.h"
 #include "fs.h"
 #include "mm.h"
 #include "lib.h"
@@ -76,6 +77,7 @@ SYSCALL(sys_open)
     int err = copy_path(path, a1);
     if (err)
         return err;
+    prof_proc_refresh(path);
     struct file *f = vfs_open(path, (int)a2, &err);
     if (!f)
         return err;

@@ -316,6 +316,7 @@ static int run_bulk(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint
             return USB_TIMEOUT;
         }
         cpu_relax();
+        irq_window();                                   /* WP-242: keep the compositor and input alive during bulk reads */
     }
     (void)last;
 }

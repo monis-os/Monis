@@ -5,6 +5,7 @@
  * shared state (bounce pages, command page, qTDs) is guarded by a lock instead of switching
  * interrupts off for the whole transfer, so the timer, audio and input keep running. */
 #include "usb.h"
+#include "prof.h"
 #include "blk.h"
 #include "hw.h"
 #include "mm.h"
@@ -242,6 +243,7 @@ static int msd_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
     struct msd *m = ctx;
     uint8_t *out = buf;
     int r = 0;
+    uint64_t pf0 = rdtsc(), pfb = count;
     msd_lock();
     while (count && !r) {
         uint32_t n = MIN(count, m->max_sectors);
@@ -254,6 +256,7 @@ static int msd_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
         count -= n;
     }
     msd_unlock();
+    prof_named(PN_USBREAD, rdtsc() - pf0, pfb / 2);
     return r;
 }
 
@@ -263,6 +266,7 @@ static int msd_read_pages(void *ctx, uint64_t lba, const uint64_t *frames, size_
 {
     struct msd *m = ctx;
     int r = 0;
+    uint64_t pf0 = rdtsc(), pfn = npages;
     msd_lock();
     while (npages && !r) {
         uint32_t pg = (uint32_t)MIN(npages, (size_t)(m->max_sectors / 8));
@@ -288,6 +292,7 @@ static int msd_read_pages(void *ctx, uint64_t lba, const uint64_t *frames, size_
         lba += n;
     }
     msd_unlock();
+    prof_named(PN_USBREAD, rdtsc() - pf0, pfn * 4);
     return r;
 }
 

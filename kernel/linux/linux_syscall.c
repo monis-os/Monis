@@ -7,6 +7,7 @@
 #include "arch.h"
 #include "lib.h"
 #include "sched.h"
+#include "prof.h"
 #include "unix.h"
 #include "fs.h"
 #include "mm.h"
@@ -104,6 +105,7 @@ struct inode *lx_lookup_nf(const char *path, int *err)
 
 static struct file *lx_open1(const char *path, int flags, int *err)
 {
+    prof_proc_refresh(path);
     struct file *pf = lx_proc_open(path, flags, err);
     if (pf)
         return pf;

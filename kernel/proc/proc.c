@@ -1,5 +1,6 @@
 /* Processes: creation, fork, exec (ELF loader), exit, wait, kill, sbrk. */
 #include "sched.h"
+#include "prof.h"
 #include "mm.h"
 #include "fs.h"
 #include "lib.h"
@@ -861,6 +862,7 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
     wrmsr(0xC0000101, 0);
     strlcpy(current->name, base_name(path), sizeof current->name);
     strlcpy(current->exe, path, sizeof current->exe);
+    prof_exec(base_name(path), current->pid);
     if (strrchr(path, '/') && !strcmp(strrchr(path, '/') + 1, "firefox"))
         kprintf("EXEC: %s at %lu ms\n", path, (unsigned long)timer_ticks());   /* WP-226: time to first window */
     if (img.personality == PERS_LINUX && argc > 1)
