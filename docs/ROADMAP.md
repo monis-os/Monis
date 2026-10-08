@@ -40,6 +40,13 @@ compatibility layer (docs/design/linux-compat.md), main laptop = Monster Tulpar 
     "Monis Welcome" ideas (wallpaper, keyboard layout, Wi-Fi, user name) can be part of the same flow.
 12. Windows compatibility layer (WCL): Wine on the Linux layer, stages W0-W5, see docs/design/wcl.md.
 
+## V1 goal (owner, 2026-10-08): Minecraft Java Edition, latest version, playable and stable on the Tulpar
+
+Replaces God of War as the V1 target (God of War stays a long-term WCL goal). Path: SMP -> Linux layer
+hardening for the JVM (threads, signals/safepoints, mmap) -> Mesa (llvmpipe first, NVIDIA later) with
+OpenGL/EGL on monis-wayland -> pointer lock/relative pointer for camera control -> Linux app audio (ALSA,
+OpenAL) -> RTL8168 Ethernet on the Tulpar -> launcher (official or Prism) with Microsoft login.
+
 ## Owner milestones (2026-10-08, long term, in build order)
 
 Name is now **LumOS** (branding spec: owner-approved logo and boot chime, see memory/branding notes).
