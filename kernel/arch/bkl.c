@@ -86,6 +86,7 @@ static void ctx_text(uint64_t ctx, char *out, size_t n)
     case 2: ksnprintf(out, n, "vector 0x%lx", (unsigned long)(ctx & 0xFFFF)); break;
     case 3: ksnprintf(out, n, "idle wake"); break;
     case 4: ksnprintf(out, n, "boot"); break;
+    case 5: ksnprintf(out, n, "resume after usb wait"); break;
     default: ksnprintf(out, n, "?"); break;
     }
 }
@@ -148,6 +149,40 @@ void bkl_enter(uint64_t ctx)
             bkl_watchdog(c, rdtsc() - t0);
     }
     bkl_acquired(c, ctx, t0, rdtsc(), contended);
+}
+
+/* WP-247: let go of the lock completely (all nesting levels) while this CPU only polls hardware, and take it back
+ * afterwards. Returns the saved nesting depth, or 0 when this CPU did not hold the lock (nothing to give back).
+ * Callers must touch no BKL-protected state between bkl_drop() and bkl_retake(), and must revalidate anything
+ * they read before the drop. */
+uint32_t bkl_drop(void)
+{
+    struct cpu *c = this_cpu();
+    if (bkl_owner != c->id)
+        return 0;
+    uint32_t d = c->bkl_depth;
+    c->bkl_depth = 1;
+    bkl_exit();
+    return d;
+}
+
+void bkl_retake(uint32_t depth)
+{
+    if (!depth)
+        return;
+    bkl_enter(BKL_CTX_RESUME);
+    this_cpu()->bkl_depth = depth;
+}
+
+void bkl_pause(void)
+{
+    uint32_t d = bkl_drop();
+    for (int i = 0; i < 200; i++) {
+        cpu_relax();
+        tlb_flush_if_pending();
+    }
+    irq_window();
+    bkl_retake(d);
 }
 
 /* WP-247: take the lock only if nobody holds or waits for it (the BSP tick must never spin). */

@@ -283,8 +283,20 @@ bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec)
     if (PAGECACHE_ON && (v->flags & VMA_FILE) && v->ino && !write &&
         !((v->flags & VMA_SHARED) && (v->prot & VMA_PROT_WRITE))) {
         uint64_t fidx = (v->off + (page - v->start)) / PAGE_SIZE;
-        uint64_t fr = pagecache_get(v->ino, fidx);
+        /* WP-247: pagecache_get() can give the BKL up while the medium is read (USB waits, the device lock), so
+         * other CPUs may have run munmap/mprotect/mmap on this address space or mapped this very page meanwhile.
+         * Remember what the decision above was based on and re-check all of it afterwards. */
+        struct inode *v_ino = v->ino;
+        uint64_t v_start = v->start, v_end = v->end, v_off = v->off;
+        uint32_t v_prot = v->prot, v_flags = v->flags;
+        uint64_t fr = pagecache_get(v_ino, fidx);
         if (fr) {
+            struct vma *v2 = vma_find(t, va);
+            if (v2 != v || v2->ino != v_ino || v2->start != v_start || v2->end != v_end || v2->off != v_off ||
+                v2->prot != v_prot || v2->flags != v_flags)
+                return true;                    /* the mapping changed under us: take the fault again */
+            if (vmm_query(t->mm->pml4, page) & PTE_P)
+                return true;                    /* another thread of this process mapped the page meanwhile */
             uint64_t cb = PTE_U | PTE_COW;
             if (!(v->prot & VMA_PROT_EXEC))
                 cb |= nx;
@@ -328,7 +340,17 @@ bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec)
             uint64_t n = v->ino->size - file_off;
             if (n > PAGE_SIZE)
                 n = PAGE_SIZE;
-            inode_read_at(v->ino, file_off, P2V(pa), n);
+            /* WP-247: the read may yield the BKL (page cache fill from the medium): re-validate afterwards */
+            struct inode *v_ino = v->ino;
+            uint64_t v_start = v->start, v_end = v->end, v_off = v->off;
+            uint32_t v_prot = v->prot, v_flags = v->flags;
+            inode_read_at(v_ino, file_off, P2V(pa), n);
+            struct vma *v2 = vma_find(t, va);
+            if (v2 != v || v2->ino != v_ino || v2->start != v_start || v2->end != v_end || v2->off != v_off ||
+                v2->prot != v_prot || v2->flags != v_flags || (vmm_query(t->mm->pml4, page) & PTE_P)) {
+                pmm_free(pa);
+                return true;                    /* changed or already resolved meanwhile: retake the fault */
+            }
         }
         /* tail (and everything past EOF) stays zero, courtesy of pmm_alloc_zero */
     }

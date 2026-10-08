@@ -9,6 +9,7 @@
 #include "lib.h"
 #include "usb.h"
 #include "prof.h"
+#include "sched.h"
 
 #define PC_BUCKETS 65536          /* WP-242: was 8192; Firefox caches ~90k pages, chains got ~11 long */
 
@@ -132,12 +133,51 @@ static uint64_t pc_add_frame(struct inode *ino, uint64_t idx, uint64_t pa)
 /* Returns the physical frame caching page `idx` of `ino` (zero-padded past EOF),
  * or 0 when out of memory or the medium failed. The cache keeps its own reference; callers
  * page_ref the frame for each PTE they map. */
+/* WP-247: reads from the medium are slow, and the Big Kernel Lock is dropped while the controller is polled (and
+ * the task may sleep on the device lock). The window being read is registered here first: a second fault on any
+ * page of it sleeps until the read is done instead of starting a duplicate read (and a duplicate cache entry). */
+#define PC_IO_MAX 32
+static struct { struct inode *ino; uint64_t start, n; } pcio[PC_IO_MAX];
+static char pc_io_chan;
+
+static bool pc_io_busy(struct inode *ino, uint64_t idx)
+{
+    for (int i = 0; i < PC_IO_MAX; i++)
+        if (pcio[i].ino == ino && idx >= pcio[i].start && idx < pcio[i].start + pcio[i].n)
+            return true;
+    return false;
+}
+
+static int pc_io_begin(struct inode *ino, uint64_t start, uint64_t n)
+{
+    for (int i = 0; i < PC_IO_MAX; i++)
+        if (!pcio[i].ino) {
+            pcio[i].ino = ino;
+            pcio[i].start = start;
+            pcio[i].n = n;
+            return i;
+        }
+    return -1;
+}
+
+static void pc_io_end(int slot)
+{
+    pcio[slot].ino = NULL;
+    wakeup(&pc_io_chan);
+}
+
 uint64_t pagecache_get(struct inode *ino, uint64_t idx)
 {
-    uint64_t fr = pc_find(ino, idx);
-    if (fr) {
-        pc_hits++;
-        return fr;
+    uint64_t fr;
+    for (;;) {
+        fr = pc_find(ino, idx);
+        if (fr) {
+            pc_hits++;
+            return fr;
+        }
+        if (!pc_io_busy(ino, idx) || !current || current->pid == 0 || current->killed)
+            break;
+        sleep_on(&pc_io_chan);                 /* someone else is reading this page: wait for them, then look again */
     }
     uint64_t off = idx * PAGE_SIZE;
     if (ino->lz) {
@@ -152,7 +192,7 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
             win = MIN(win, 16u);
         uint64_t avail = ino->size - off;
         uint64_t n = 1;
-        while (n < win && n * PAGE_SIZE < avail && !pc_find(ino, idx + n))
+        while (n < win && n * PAGE_SIZE < avail && !pc_find(ino, idx + n) && !pc_io_busy(ino, idx + n))
             n++;
         uint64_t fill0 = rdtsc();
         uint64_t *frames = kmalloc((size_t)n * sizeof(uint64_t));
@@ -172,6 +212,16 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
             return 0;
         }
         n = got;
+        int io = pc_io_begin(ino, idx, n);
+        if (io < 0) {                                    /* every slot busy: wait for one and start over */
+            for (uint64_t k = 0; k < n; k++)
+                pmm_free(frames[k]);
+            kfree(frames);
+            if (current && current->pid != 0 && !current->killed)
+                sleep_on(&pc_io_chan);
+            return pagecache_get(ino, idx);
+        }
+        vfs_iref(ino);                                   /* the file must outlive a munmap/unlink during the read */
         uint64_t nfull = MIN(n, avail / PAGE_SIZE);      /* whole pages that lie inside the file */
         int rc = 0;
         if (nfull && ino->lz->read_pages && !((ino->lz_off + off) & 511)) {
@@ -185,19 +235,31 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
             memset(P2V(frames[nfull]), 0, PAGE_SIZE);
             rc = ino->lz->read(ino->lz, ino->lz_off + off + nfull * PAGE_SIZE, P2V(frames[nfull]), (size_t)tail);
         }
+        /* The read may have yielded the BKL: other tasks ran. The window is still ours (registered above). */
         if (rc < 0) {
             for (uint64_t k = 0; k < n; k++)
                 pmm_free(frames[k]);
             kfree(frames);
+            pc_io_end(io);
+            vfs_iput(ino);
             return 0;
         }
         uint64_t first = 0;
         for (uint64_t k = 0; k < n; k++) {
-            uint64_t f = pc_add_frame(ino, idx + k, frames[k]);
+            uint64_t f = pc_find(ino, idx + k);          /* defensive: never two cache entries for one page */
+            if (f) {
+                pmm_free(frames[k]);
+                if (k == 0)
+                    first = f;
+                continue;
+            }
+            f = pc_add_frame(ino, idx + k, frames[k]);
             if (k == 0)
                 first = f;
         }
         kfree(frames);
+        pc_io_end(io);
+        vfs_iput(ino);
         ino->ra_next = idx + n;
         ino->ra_win = (uint32_t)win;
         prof_named(PN_PCFILL, rdtsc() - fill0, n);

@@ -7,6 +7,7 @@
 #include "mm.h"
 #include "lib.h"
 #include "arch.h"
+#include "smp.h"
 
 #define MAX_HC      4
 #define NQH         42          /* 96-byte queue heads in one page */
@@ -293,15 +294,40 @@ static int run_bulk(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint
     __sync_synchronize();
 
     uint64_t end = tsc_now_us() + timeout_us;
-    for (;;) {
-        __sync_synchronize();
-        uint32_t tok = q->token;
-        if (tok & TOK_HALTED) {
+    {
+        /* WP-247: poll the queue head WITHOUT the Big Kernel Lock (hardware-written memory and the clock only),
+         * then act on the outcome with the lock back. */
+        uint32_t depth = bkl_drop();
+        uint32_t tok;
+        int state = 0;                          /* 0 running, 1 halted, 2 done, 3 timed out */
+        for (;;) {
+            __sync_synchronize();
+            tok = q->token;
+            if (tok & TOK_HALTED) {
+                state = 1;
+                break;
+            }
+            if (!(tok & TOK_ACTIVE) && (q->next & PTR_T) && !(first->token & TOK_ACTIVE)) {
+                state = 2;                      /* idle: the chain is done, or ended on a short packet */
+                break;
+            }
+            if (tsc_now_us() > end) {
+                state = 3;
+                break;
+            }
+            cpu_relax();
+            tlb_flush_if_pending();
+            irq_window();                       /* WP-242: keep the compositor and input alive during bulk reads */
+        }
+        bkl_retake(depth);
+        if (state == 1) {
             q->next = PTR_T;
             return (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
         }
-        if (!(tok & TOK_ACTIVE) && (q->next & PTR_T) && !(first->token & TOK_ACTIVE))
-            return USB_OK;                     /* idle: the chain is done, or ended on a short packet */
+        if (state == 2)
+            return USB_OK;
+    }
+    for (;;) {
         if (tsc_now_us() > end) {
             /* A transfer that never finishes: stop the controller for good, and wait for it to
              * halt so that it cannot touch the buffers (page-cache pages) any more. */

@@ -374,10 +374,10 @@ bool xhci_work_pending(void)
 static void lock(struct xhci *x)
 {
     while (__sync_lock_test_and_set(&x->xfer_busy, 1)) {
-        if (current)
+        if (current && current->pid != 0)
             sleep_ms(1);
         else
-            cpu_relax();
+            bkl_pause();                  /* WP-247: idle/boot context cannot sleep; let a waiter that dropped the BKL finish */
     }
 }
 
@@ -453,6 +453,13 @@ static void ep_abort(struct xhci *x, int slot, struct xep *ep)
          (CMD_SET_DEQ << 10) | ((uint32_t)ep->dci << 16) | ((uint32_t)slot << 24), NULL);
 }
 
+/* Is the next event slot of the event ring already written by the controller? (read only) */
+static bool ev_pending(struct xhci *x)
+{
+    volatile struct xtrb *e = &x->evr[x->ev_deq];
+    return (e->d3 & 1) == x->ev_cycle;
+}
+
 static int wait_cur(struct xhci *x, struct usb_dev *d, struct xep *ep, uint64_t timeout_us, const char *what)
 {
     uint64_t end = tsc_now_us() + timeout_us;
@@ -466,8 +473,19 @@ static int wait_cur(struct xhci *x, struct usb_dev *d, struct xep *ep, uint64_t 
             ep_abort(x, d->slot, ep);
             return USB_TIMEOUT;
         }
-        cpu_relax();
-        irq_window();                                   /* WP-242: keep the compositor and input alive during bulk reads */
+        if (x->cur.done)
+            break;
+        /* WP-247: wait for the next event WITHOUT the Big Kernel Lock. The loop only reads the completion flag,
+         * the head of the event ring (hardware-written memory) and the clock; everything that changes controller
+         * state (poll_one, abort) runs after the lock is back. The transfer stays ours through xfer_busy, other
+         * transfers sleep in lock(); the BSP tick may drain the event ring meanwhile and set cur.done for us. */
+        uint32_t depth = bkl_drop();
+        while (!x->cur.done && !d->gone && !ev_pending(x) && tsc_now_us() <= end) {
+            cpu_relax();
+            tlb_flush_if_pending();
+            irq_window();                               /* WP-242: keep the compositor and input alive during bulk reads */
+        }
+        bkl_retake(depth);
     }
     return USB_OK;
 }

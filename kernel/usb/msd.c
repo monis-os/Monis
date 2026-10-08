@@ -73,10 +73,10 @@ static volatile int msd_busy;
 static void msd_lock(void)
 {
     while (__sync_lock_test_and_set(&msd_busy, 1)) {
-        if (current)
+        if (current && current->pid != 0)
             sleep_ms(1);
         else
-            cpu_relax();
+            bkl_pause();                  /* WP-247: idle/boot context cannot sleep; let a waiter that dropped the BKL finish */
     }
 }
 

@@ -100,6 +100,7 @@ void lapic_eoi(void);
 #define BKL_CTX_VECTOR(v)       ((2ULL << 56) | (v))
 #define BKL_CTX_IDLE            (3ULL << 56)
 #define BKL_CTX_BOOT            (4ULL << 56)
+#define BKL_CTX_RESUME          (5ULL << 56)    /* WP-247: re-entry after a hardware wait without the lock */
 
 void bkl_enter(uint64_t ctx);         /* take the lock, or deepen the nesting if this CPU already holds it */
 void bkl_exit(void);                  /* leave one level; the last one syncs TLB shootdowns and unlocks */
@@ -124,6 +125,9 @@ extern uint64_t vdso_fast_calls;
 
 void smp_ipi(int cpu, uint8_t vector);
 bool bkl_trylock(uint64_t ctx);          /* WP-247: take the BKL only if it is free right now */
+uint32_t bkl_drop(void);              /* WP-247: give the BKL back for a pure hardware wait; returns the depth to restore */
+void bkl_retake(uint32_t depth);
+void bkl_pause(void);                 /* WP-247: for contexts that cannot sleep: give the BKL away for a moment, then take it back */
 extern uint64_t st_tick_deferred, st_tick_forced, tick_pend_since;
 #define TICK_DEFER_MAX_MS 10
 bool sched_kick(struct task *t);     /* t became runnable: kick at most ONE idle CPU (its last one if idle); true = no need_resched needed on the waker */
