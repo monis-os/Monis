@@ -102,4 +102,5 @@ int hid_attach(struct usb_dev *d, uint8_t iface, uint8_t sub, uint8_t proto, str
                uint8_t mps, const uint8_t *hid_desc, bool *used_ep);
 void hid_detach(struct usb_dev *d);
 void hid_input(void *ctx, const uint8_t *data, int len);       /* from the xHCI event handler */
+int hid_panic_poll(void);                                      /* panic screen: poll, returns r / d / 0 */
 void hid_drain(void);                                          /* timer tick */

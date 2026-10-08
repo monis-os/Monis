@@ -160,6 +160,18 @@ def main():
         op, _, arg = line.partition(' ')
         if op == 'wait':
             time.sleep(float(arg))
+        elif op == 'waitlog':                # waitlog <text> [timeout_s]: wait until <text> shows in serial.log
+            text, _, tmo = arg.rpartition(' ')
+            if not tmo.isdigit():
+                text, tmo = arg, '240'
+            t_end = time.time() + int(tmo)
+            while time.time() < t_end:
+                try:
+                    if text.encode() in open(os.path.join(outdir, 'serial.log'), 'rb').read():
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.5)
         elif op == 'type':
             for ch in arg:
                 press(key_for(ch))

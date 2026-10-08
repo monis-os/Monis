@@ -303,6 +303,35 @@ static bool parse_pointer(struct hid *h, const uint8_t *d, int len)
 
 /* ---- drain / repeat / attach ---- */
 
+/* The panic screen, interrupts off: poll the controllers and look at keyboard reports only.
+ * Returns 'r' or 'd' when that key was newly pressed, else 0. Takes no lock (xhci_poll only
+ * try-locks the event ring) and touches nothing but the report queue. */
+int hid_panic_poll(void)
+{
+    int key = 0;
+    xhci_poll();
+    while (qtail != qhead) {
+        unsigned i = qtail % QN;
+        struct hid *h = q[i].h;
+        const uint8_t *r = q[i].data;
+        int len = q[i].len;
+        qtail++;
+        if (!h || !h->active || h->kind != HK_KBD || len < 8)
+            continue;
+        for (int k = 2; k < 8; k++) {
+            if (r[k] != 0x15 && r[k] != 0x07)
+                continue;
+            bool was = false;
+            for (int j = 2; j < 8; j++)
+                was |= h->prev[j] == r[k];
+            if (!was)
+                key = r[k] == 0x15 ? 'r' : 'd';
+        }
+        memcpy(h->prev, r, 8);
+    }
+    return key;
+}
+
 void hid_drain(void)
 {
     while (qtail != qhead) {
