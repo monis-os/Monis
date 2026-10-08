@@ -51,6 +51,7 @@ Name is now **LumOS** (branding spec: owner-approved logo and boot chime, see me
 | 1 | Tulpar touchpad: Intel LPSS I2C (8086:06E8) + I2C-HID (UNIW0001) | not USB, needs its own I2C driver |
 | 1 | Tulpar sound: ALC274 codec (10EC:0274, subsys 1D05:1088) on HDA 8086:06C8 | K52JC sound confirmed working on real hardware 2026-10-07 |
 | 1 | Tulpar wired network: RTL8168 (10EC:8168) | gives the Tulpar internet long before AX201 |
+| 1 | Turkish: Unicode keyboard path (ğ ş ı İ ç ö ü), Turkish Q layout (+ F), Turkish UI language (translation catalog, Settings > Language), also for Linux apps (XKB layout tr, LANG=tr_TR.UTF-8) | detection: keyboards do not report their layout, so suggest from the detected country (time zone / geolocation TR) with a toast, offer it in the setup screen, and a "press the key left of Enter" test to tell Q from F; UEFI PlatformLang when available |
 | 2 | SMP: all CPU cores (LAPIC/IOAPIC, AP startup, per-CPU data, scheduler and kernel locks) | biggest speed-up; WCL stage W0 |
 | 3 | Storage: AHCI (K52JC HDD) and NVMe (Tulpar SSD), read-only first | |
 | 3 | Live mode + setup screen (installer) | boot from stick without installing; install only with explicit confirmation; dual-boot safe |
