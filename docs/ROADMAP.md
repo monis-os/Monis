@@ -40,6 +40,27 @@ compatibility layer (docs/design/linux-compat.md), main laptop = Monster Tulpar 
     "Monis Welcome" ideas (wallpaper, keyboard layout, Wi-Fi, user name) can be part of the same flow.
 12. Windows compatibility layer (WCL): Wine on the Linux layer, stages W0-W5, see docs/design/wcl.md.
 
+## Owner milestones (2026-10-08, long term, in build order)
+
+Name is now **LumOS** (branding spec: owner-approved logo and boot chime, see memory/branding notes).
+
+| Phase | Milestone | Notes |
+|---|---|---|
+| 1 | Branding pass | LumOS name in all visible text, logo on rail/boot/lock/About, exact boot sequence (chime WAV rendered from the approved prototype), real app logos (Firefox's own icon, etc.) |
+| 1 | Tulpar input: USB 3 (xHCI 8086:06ED) + USB HID keyboard/mouse/storage | fixes "only the built-in keyboard works on the Tulpar" |
+| 1 | Tulpar touchpad: Intel LPSS I2C (8086:06E8) + I2C-HID (UNIW0001) | not USB, needs its own I2C driver |
+| 1 | Tulpar sound: ALC274 codec (10EC:0274, subsys 1D05:1088) on HDA 8086:06C8 | K52JC sound confirmed working on real hardware 2026-10-07 |
+| 1 | Tulpar wired network: RTL8168 (10EC:8168) | gives the Tulpar internet long before AX201 |
+| 2 | SMP: all CPU cores (LAPIC/IOAPIC, AP startup, per-CPU data, scheduler and kernel locks) | biggest speed-up; WCL stage W0 |
+| 3 | Storage: AHCI (K52JC HDD) and NVMe (Tulpar SSD), read-only first | |
+| 3 | Live mode + setup screen (installer) | boot from stick without installing; install only with explicit confirmation; dual-boot safe |
+| 4 | Better Linux compatibility layer (LCL) | gaps found by Wine and the app store |
+| 4 | App store for Linux apps (Debian packages into the sysroot) | |
+| 4 | Wine/Proton shipped next to Firefox; WCL stages W1-W3 | docs/design/wcl.md |
+| 5 | Intel AX201 Wi-Fi (iwlwifi-style, firmware based) | much bigger than AR9285 |
+| 6 | NVIDIA open kernel module port + Mesa/Vulkan bridge | hardest item |
+| 6 | WCL beta: DXVK/VKD3D games on the Tulpar | target God of War 2018 |
+
 ## Ideas (to evaluate)
 - "Monis Store"-style app catalog that installs Debian packages into the Linux sysroot.
 - Command bar plugins: unit/currency conversion, file search across /home, recent files, settings
