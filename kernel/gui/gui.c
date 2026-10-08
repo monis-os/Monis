@@ -1815,6 +1815,9 @@ static void build_wallpaper(void)
 
 #define LOCK_LOGO 48                         /* lock-screen logo box, px */
 static int lock_logo_cy(void) { return H - 92; }
+static void draw_icons(struct surface *s);
+static void draw_rail(struct surface *s);
+static bool boot_hide_logo;                   /* the boot sequence still owns the rail logo */
 
 /* Lock screen (docs/design/rail.md #5): bg.base with the wallpaper glow,
  * Inter 72 Light clock centred, the date below, the LumOS icon +
@@ -1925,8 +1928,10 @@ static void boot_draw(int e)
 {
     struct surface *s = back;
     s->clip = (struct rect){ 0, 0, W, H };
-    int64_t b0 = (int64_t)H * 160 / 300 * 8, b1 = LOCK_LOGO * 8;
-    int64_t c0x = (int64_t)W * 4, c0y = (int64_t)H * 4, c1y = (int64_t)lock_logo_cy() * 8;
+    int64_t b0 = (int64_t)H * 160 / 300 * 8, b1 = RAIL_MARK * 8;       /* end: the static rail icon */
+    struct rect mr = rail_mark_rect();
+    int64_t c0x = (int64_t)W * 4, c0y = (int64_t)H * 4;
+    int64_t c1x = (int64_t)(mr.x + mr.w / 2) * 8, c1y = (int64_t)(mr.y + mr.h / 2) * 8;
     int fe = e - BOOT_FLY_AT;
     int dots[12];
     for (int i = 0; i < 12; i++)
@@ -1972,7 +1977,7 @@ static void boot_draw(int e)
             int pj = fly_q16(frac_q16((int64_t)j * 1000 / 60, BOOT_FLY_MS));
             int64_t sz = b0 + ((b1 - b0) * pj >> 16);
             int cq = 256 + (int)((int64_t)(LOGO_ICON_Q8 - 256) * pj >> 16);
-            tx[j - j0] = c0x;
+            tx[j - j0] = c0x + ((c1x - c0x) * pj >> 16);
             ty[j - j0] = c0y + ((c1y - c0y) * pj >> 16);
             tr[j - j0] = 38 * sz * cq / (200 * 256);        /* maroon radius, 1/8 px */
         }
@@ -1984,7 +1989,7 @@ static void boot_draw(int e)
     }
     int64_t sz = b0 + ((b1 - b0) * p >> 16);
     int cq = 256 + (int)((int64_t)(LOGO_ICON_Q8 - 256) * p >> 16);
-    gfx_lumos_logo(s, (int)c0x, (int)(c0y + ((c1y - c0y) * p >> 16)), (int)sz, cq, dots, dot_alpha, 255);
+    gfx_lumos_logo(s, (int)(c0x + ((c1x - c0x) * p >> 16)), (int)(c0y + ((c1y - c0y) * p >> 16)), (int)sz, cq, dots, dot_alpha, 255);
     fb_blit((struct rect){ 0, 0, W, H });
 }
 
@@ -2007,7 +2012,12 @@ static void boot_start(uint64_t now)
     uint32_t *px = kmalloc((size_t)W * H * 4);
     if (px) {
         boot.bg = (struct surface){ px, W, H, W, { 0, 0, W, H } };
-        draw_lock_screen(&boot.bg, false);
+        memcpy(boot.bg.px, wallpaper, (size_t)W * H * 4);       /* the desktop: wallpaper, icons, clock, rail */
+        boot_hide_logo = true;
+        draw_icons(&boot.bg);
+        draw_clock_widget(&boot.bg);
+        draw_rail(&boot.bg);
+        boot_hide_logo = false;
     } else {
         boot.bg.px = NULL;
     }
@@ -2272,7 +2282,8 @@ static void draw_rail(struct surface *s)
     bool mark_hv = hot.kind == T_RAIL_MARK;
     if (mark_hv || cmdbar_open)
         gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, RAIL_ICON_R, RAISED_BG, cmdbar_open ? 220 : 140);
-    gfx_lumos_logo(s, (mr.x + mr.w / 2) * 8, (mr.y + mr.h / 2) * 8, RAIL_MARK * 8, LOGO_ICON_Q8, NULL, 0, 255);
+    if (!boot_hide_logo)
+        gfx_lumos_logo(s, (mr.x + mr.w / 2) * 8, (mr.y + mr.h / 2) * 8, RAIL_MARK * 8, LOGO_ICON_Q8, NULL, 0, 255);
 
     int list[APP_ALL];
     int n = rail_apps(list);
@@ -2706,9 +2717,9 @@ static struct rect cursor_rect(void)
 static void compose(struct rect r)
 {
     back->clip = r;
+    if (boot.state)
+        return;                         /* WP-232: the boot sequence paints its own frames */
     if (locked) {
-        if (boot.state)
-            return;                     /* WP-232: the boot sequence paints its own frames */
         /* draw_lock_screen repaints everything; a partial clip (a stale damage rect
          * from the frame that was in flight when Lock was pressed) left the right
          * part of the lock screen without its dim layer and clock. */
@@ -3135,7 +3146,7 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
     bool down = buttons & 1, was_down = mbuttons & 1;
     bool rdown = buttons & 2, was_rdown = mbuttons & 2;
     bool mdown = buttons & 4, was_mdown = mbuttons & 4;
-    if (locked && boot.state)
+    if (boot.state)
         return;                                 /* WP-232: input waits for the boot sequence */
     if (locked) {
         mbuttons = buttons;
@@ -3225,7 +3236,7 @@ void gui_tick(void)
         if (show_clock && !locked)
             add_damage(clock_rect());
     }
-    if (locked && boot.state) {
+    if (boot.state) {
         boot_step(now);
         return;
     }
@@ -3380,7 +3391,7 @@ void gui_init(void)
     hot.kind = T_NONE;
     cmdbar_refresh();
     active = true;
-    locked = true;
+    locked = false;                                 /* WP-232: boot straight to the desktop; Lock still shows the lock screen */
     console_suspend();
     add_damage((struct rect){ 0, 0, W, H });
     audio_startup_arm();                            /* the startup sound, once saved settings applied */
@@ -3647,7 +3658,7 @@ void gui_notify(const char *title, const char *body, uint32_t accent)
 
 void gui_app_key(int key, uint32_t mods)
 {
-    if (locked && boot.state)
+    if (boot.state)
         return;
     if (locked) {
         if (key == '\n' || key == '\r' || key == ' ') {
