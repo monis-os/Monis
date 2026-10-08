@@ -106,6 +106,12 @@ void gfx_rrect_ex(struct surface *s, int x, int y, int w, int h, int r, uint32_t
 void gfx_rrect_outline(struct surface *s, int x, int y, int w, int h, int r, uint32_t c, int alpha);
 void gfx_circle_aa(struct surface *s, int cx, int cy, int r, uint32_t c, int alpha);
 void gfx_line_aa(struct surface *s, int x0, int y0, int x1, int y1, uint32_t c, int alpha);
+/* WP-232: sub-pixel shapes (coordinates in 1/8 px) and the LumOS logo (200x200 viewBox) */
+void gfx_disc8(struct surface *s, int cx8, int cy8, int r8, uint32_t c, int alpha);
+void gfx_capsule8(struct surface *s, int x0, int y0, int x1, int y1, int w8, uint32_t c, int alpha);
+void gfx_lumos_logo(struct surface *s, int cx8, int cy8, int size8, int core_q8, const int *dot_q8,
+                    int dot_alpha, int alpha);
+#define LOGO_ICON_Q8 614                      /* core scale 2.4: the rail/icon version */
 void gfx_shadow(struct surface *s, int x, int y, int w, int h, int r, int size, int alpha);
 void gfx_image(struct surface *s, int x, int y, const struct image *img, int alpha);
 void gfx_image_tint(struct surface *s, int x, int y, const struct image *img, uint32_t tint, int alpha);

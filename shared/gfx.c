@@ -728,3 +728,69 @@ int gfx_text_shadow(struct surface *s, int x, int y, const char *str, uint32_t f
         gfx_char_t(s, x + 1 + (int)(p - str) * 8, y + 1, (uint8_t)*p, 0x000000, 1, 140);
     return gfx_text(s, x, y, str, fg);
 }
+
+/* ---- WP-232: LumOS logo and thick anti-aliased strokes (coordinates in 1/8 px) ---- */
+
+/* Filled disc, centre (cx8,cy8), radius r8, all in 1/8 px; pixel (px,py) covers [px*8,px*8+8). */
+void gfx_disc8(struct surface *s, int cx8, int cy8, int r8, uint32_t c, int alpha)
+{
+    if (r8 <= 0 || alpha <= 0)
+        return;
+    struct rect b = rect_intersect(s->clip, (struct rect){ ((cx8 - r8) >> 3) - 1, ((cy8 - r8) >> 3) - 1,
+                                                           ((2 * r8) >> 3) + 3, ((2 * r8) >> 3) + 3 });
+    for (int py = b.y; py < b.y + b.h; py++)
+        for (int px = b.x; px < b.x + b.w; px++)
+            cov_blend(&s->px[py * s->stride + px], c, alpha, disc_cov(px, py, cx8, cy8, r8));
+}
+
+/* Round-capped line of width w8 from (x0,y0) to (x1,y1); coverage from the distance to the segment. */
+void gfx_capsule8(struct surface *s, int x0, int y0, int x1, int y1, int w8, uint32_t c, int alpha)
+{
+    if (w8 <= 0 || alpha <= 0)
+        return;
+    int r8 = w8 / 2;
+    int bx0 = GMIN(x0, x1) - r8, bx1 = GMAX(x0, x1) + r8, by0 = GMIN(y0, y1) - r8, by1 = GMAX(y0, y1) + r8;
+    struct rect b = rect_intersect(s->clip, (struct rect){ (bx0 >> 3) - 1, (by0 >> 3) - 1,
+                                                           ((bx1 - bx0) >> 3) + 3, ((by1 - by0) >> 3) + 3 });
+    int64_t dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
+    int64_t in = r8 > 4 ? (int64_t)(r8 - 4) * (r8 - 4) : 0, out = (int64_t)(r8 + 4) * (r8 + 4);
+    for (int py = b.y; py < b.y + b.h; py++)
+        for (int px = b.x; px < b.x + b.w; px++) {
+            int64_t ax = (int64_t)px * 8 + 4 - x0, ay = (int64_t)py * 8 + 4 - y0, d2;
+            int64_t dot = ax * dx + ay * dy;
+            if (len2 == 0 || dot <= 0) {
+                d2 = ax * ax + ay * ay;
+            } else if (dot >= len2) {
+                int64_t ex = (int64_t)px * 8 + 4 - x1, ey = (int64_t)py * 8 + 4 - y1;
+                d2 = ex * ex + ey * ey;
+            } else {
+                int64_t cr = ax * dy - ay * dx;
+                d2 = cr * cr / len2;
+            }
+            if (d2 >= out)
+                continue;
+            int cov = d2 <= in ? 16 : (int)(16 * (out - d2) / (out - in));
+            cov_blend(&s->px[py * s->stride + px], c, alpha, cov);
+        }
+}
+
+/* The LumOS logo in a 200x200 viewBox of size8 (1/8 px) centred on (cx8,cy8): a maroon disc r=38
+ * (scaled by core_q8/256) with a white disc r=29 on top; optionally 12 dots r=10 (#A81010) on a
+ * ring of radius 70, clockwise from 12 o'clock, dot i scaled by dot_q8[i]/256 and drawn at
+ * dot_alpha. core_q8 = 614 (2.4) gives the rail/icon version. */
+void gfx_lumos_logo(struct surface *s, int cx8, int cy8, int size8, int core_q8, const int *dot_q8,
+                    int dot_alpha, int alpha)
+{
+    static const int16_t sn[12] = { 0, 8192, 14189, 16384, 14189, 8192, 0, -8192, -14189, -16384, -14189, -8192 };
+    static const int16_t cs[12] = { -16384, -14189, -8192, 0, 8192, 14189, 16384, 14189, 8192, 0, -8192, -14189 };
+    if (dot_q8)
+        for (int i = 0; i < 12; i++) {
+            if (dot_q8[i] <= 0)
+                continue;
+            int px = cx8 + (int)((int64_t)70 * size8 * sn[i] / (200 * 16384));
+            int py = cy8 + (int)((int64_t)70 * size8 * cs[i] / (200 * 16384));
+            gfx_disc8(s, px, py, (int)((int64_t)10 * size8 * dot_q8[i] / (200 * 256)), 0xA81010, dot_alpha * alpha / 255);
+        }
+    gfx_disc8(s, cx8, cy8, (int)((int64_t)38 * size8 * core_q8 / (200 * 256)), 0x7A1F2B, alpha);
+    gfx_disc8(s, cx8, cy8, (int)((int64_t)29 * size8 * core_q8 / (200 * 256)), 0xFFFFFF, alpha);
+}
