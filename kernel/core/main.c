@@ -251,6 +251,8 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     pci_scan();
     usb_legacy_path = cmdline_has("usbslow");
     ehci_init_all();
+    xhci_init_all();                    /* WP-233 */
+    usb_publish();
     persist_init();
     gui_bootscreen(650);
     if (payload_mount()) {
