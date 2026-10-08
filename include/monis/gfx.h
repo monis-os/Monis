@@ -69,6 +69,10 @@ enum { CURSOR_ARROW, CURSOR_RESIZE_H, CURSOR_RESIZE_V, CURSOR_RESIZE_NWSE, CURSO
 #define CORNER_ALL 15
 
 extern const struct image icons[ICON_COUNT][4];  /* indexed by ICON_48/ICON_40/ICON_32/ICON_16 */
+/* WP-232: colour app icons (28/24/20/16 like icons[]) looked up by Wayland app id */
+struct app_icon { const char *id; struct image img[4]; };
+extern const struct app_icon app_icons[];
+extern const int app_icons_n;
 extern const struct image cursors[CURSOR_COUNT];
 extern const struct image cursor_wait_frames[8];   /* spinner animation, 8 frames */
 extern const struct font font_ui, font_ui_bold, font_title, font_large, font_mono;

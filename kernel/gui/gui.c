@@ -133,6 +133,7 @@ struct app_def {
     bool gui;                        /* opens its own window */
     bool pinned;                     /* shown on the rail even when not running */
     uint32_t accent;                 /* docs/design/rail.md #1 per-app accent */
+    const struct image *cimg;        /* WP-232: colour icon (4 slots) or NULL for the line glyph */
 };
 
 static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run time for unknown Wayland app ids */
@@ -150,6 +151,24 @@ static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run ti
     [APP_2048]     = { "2048",           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
     [APP_LINUX]    = { "Linux app",      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
+
+static const struct image *app_icon_find(const char *id)
+{
+    for (int i = 0; i < app_icons_n; i++)
+        if (!strcmp(app_icons[i].id, id))
+            return app_icons[i].img;
+    return NULL;
+}
+
+/* a colour icon when the app has one (Firefox, Linux apps with a hicolor icon), else its line glyph */
+static void draw_app_glyph(struct surface *s, int app, int x, int y, int slot, uint32_t tint, int alpha)
+{
+    const struct image *c = app >= 0 && app < APP_ALL ? apps[app].cimg : NULL;
+    if (c && c[slot].px)
+        gfx_image(s, x, y, &c[slot], alpha);
+    else
+        gfx_image_tint(s, x, y, &icons[apps[app].icon][slot], tint, alpha);
+}
 
 static struct gwin wins[MAXWIN];
 static int zorder[MAXWIN];
@@ -894,7 +913,8 @@ static int app_for_id(const char *id)
         if (!app_in_use(APP_DYN + k)) {
             strlcpy(dyn_id[k], id, sizeof dyn_id[k]);
             pretty_appid(dyn_name[k], sizeof dyn_name[k], id);
-            apps[APP_DYN + k] = (struct app_def){ dyn_name[k], NULL, NULL, NULL, ICON_APP, false, false, 0x94A3B8 };
+            apps[APP_DYN + k] = (struct app_def){ dyn_name[k], NULL, NULL, NULL, ICON_APP, false, false, 0x94A3B8, NULL };
+            apps[APP_DYN + k].cimg = app_icon_find(id);
             return APP_DYN + k;
         }
     return APP_LINUX;
@@ -1673,7 +1693,10 @@ static void draw_alttab(struct surface *s)
             gfx_rrect_outline(s, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, ACCENT, a);
         }
         int ty = r.y + th + 12;
-        gfx_image_tint(s, r.x + 10, ty - 1, &icons[w->icon][ICON_16], sel ? ACCENT : TEXT_DIM, a);
+        if (w->app >= 0 && w->app < APP_ALL && apps[w->app].cimg)
+            draw_app_glyph(s, w->app, r.x + 10, ty - 1, ICON_16, ACCENT, a);
+        else
+            gfx_image_tint(s, r.x + 10, ty - 1, &icons[w->icon][ICON_16], sel ? ACCENT : TEXT_DIM, a);
         text_draw_title_utf8(s, r.x + 32, ty, r.w - 44, &font_ui, w->title, sel ? TEXT_HI : TEXT);
     }
 }
@@ -2060,7 +2083,7 @@ static void draw_icons(struct surface *s)
             gfx_rrect(s, r.x, r.y, r.w, r.h, 8, ACCENT, 70);
         else if (hv)
             gfx_rrect(s, r.x, r.y, r.w, r.h, 8, 0xFFFFFF, 30);
-        gfx_image(s, r.x + (r.w - 48) / 2, r.y + 6, &icons[apps[i].icon][ICON_48], 255);
+        draw_app_glyph(s, i, r.x + (r.w - 28) / 2, r.y + 6, ICON_48, 0xFFFFFF, 255);
         draw_icon_label(s, r, r.y + 56, apps[i].name);
     }
 }
@@ -2267,7 +2290,7 @@ static void draw_rail(struct surface *s)
         if (hv || win_focused)
             gfx_rrect(s, r.x, r.y, r.w, r.h, RAIL_ICON_R, RAISED_BG, win_focused ? 220 : 140);
         uint32_t tint = win_focused ? apps[app].accent : (hv ? TEXT_HI : TEXT_DIM);
-        gfx_image_tint(s, r.x + (r.w - 24) / 2, r.y + (r.h - 24) / 2, &icons[apps[app].icon][ICON_40], tint, 255);
+        draw_app_glyph(s, app, r.x + (r.w - 24) / 2, r.y + (r.h - 24) / 2, ICON_40, tint, 255);
         if (running)
             gfx_fill(s, 0, r.y + (r.h - RAIL_RUN_H) / 2, RAIL_RUN_W, RAIL_RUN_H, ACCENT);
         if (hv && timer_ticks() - rail_hover_t0 >= HOVER_LABEL_MS)
@@ -2655,7 +2678,10 @@ static void draw_cmdbar(struct surface *s)
                    res->kind == RES_SETTINGS ? ICON_SETTINGS :
                    res->kind == RES_RUN ? ICON_TERMINAL :
                    res->kind == RES_SEARCH ? ICON_SEARCH : ICON_CALC;
-        gfx_image_tint(s, r.x + 12, r.y + (r.h - 20) / 2, &icons[icon][ICON_32], TEXT_DIM, 255);
+        if (res->kind == RES_APP)
+            draw_app_glyph(s, res->app, r.x + 12, r.y + (r.h - 20) / 2, ICON_32, TEXT_DIM, 255);
+        else
+            gfx_image_tint(s, r.x + 12, r.y + (r.h - 20) / 2, &icons[icon][ICON_32], TEXT_DIM, 255);
         text_draw(s, r.x + 44, r.y + (r.h - font_ui.line_h) / 2, &font_ui, res->text, TEXT_HI);
         if (res->sub[0]) {
             int sw = text_width(&font_ui_bold, res->sub);
@@ -3340,6 +3366,7 @@ void gui_init(void)
     wallpaper = kmalloc((size_t)W * H * 4);
     if (!wallpaper)
         return;
+    apps[APP_FIREFOX].cimg = app_icon_find("firefox");
     build_wallpaper();
     mx = rail_w() + 40;
     my = H / 2;

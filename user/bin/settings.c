@@ -944,14 +944,17 @@ static void page_access(struct cc *c)
 static void page_about(struct cc *c)
 {
     struct rect r = card_box(c, 110);
-    const struct image *logo = &icons[ICON_LOGO][ICON_48];
-    gfx_image_tint(c->s, r.x + 28, r.y + (r.h - logo->h) / 2, logo, THEME_ACCENT, 255);
-    text_draw(c->s, r.x + 80, r.y + 26, &font_large, "LumOS", THEME_TEXT_HI);
+    /* WP-232: the full LumOS logo (core + 12 dots) */
+    int dots[12];
+    for (int i = 0; i < 12; i++)
+        dots[i] = 256;
+    gfx_lumos_logo(c->s, (r.x + 28 + 36) * 8, (r.y + r.h / 2) * 8, 72 * 8, 256, dots, 255, 255);
+    text_draw(c->s, r.x + 116, r.y + 26, &font_large, "LumOS", THEME_TEXT_HI);
     struct utsname u;
     char line[160];
     if (uname(&u) >= 0) {
         snprintf(line, sizeof line, "Version %s", u.release);
-        text_draw(c->s, r.x + 80, r.y + 66, &font_ui, line, THEME_TEXT_DIM);
+        text_draw(c->s, r.x + 116, r.y + 66, &font_ui, line, THEME_TEXT_DIM);
     }
     struct sysinfo info;
     memset(&info, 0, sizeof info);

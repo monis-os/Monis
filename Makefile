@@ -469,7 +469,7 @@ $(GEN)/webfonts.c: scripts/gen_fonts.py
 > @echo "  GEN     $@"
 > @python3 $< web $@ > /dev/null
 
-$(GEN)/icons.c: scripts/gen_icons.py
+$(GEN)/icons.c: scripts/gen_icons.py $(wildcard third_party/firefox-esr/browser/chrome/icons/default/default128.png)
 > @mkdir -p $(@D)
 > @echo "  GEN     $@"
 > @python3 $< $@ $(GEN)/icons_preview.png > /dev/null

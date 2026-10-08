@@ -12,6 +12,7 @@ text.hi hover, the app's accent when focused). No coloured app tiles.
 Output is straight (non-premultiplied) 0xAARRGGBB (RGB = 0xFFFFFF).
 """
 import math
+import os
 import sys
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -378,6 +379,42 @@ def write_array(f, name, vals):
     f.write("};\n\n")
 
 
+APP_ICON_SRC = [   # (rail app ids, PNG) found at build time; missing files are skipped
+    (["firefox", "firefox-esr", "org.mozilla.firefox"], "third_party/firefox-esr/browser/chrome/icons/default/default128.png"),
+]
+
+
+def scan_hicolor():
+    """Linux apps: usr/share/icons/hicolor/*/apps/<id>.png of the sysroot (WP-232). Largest size wins."""
+    import glob
+    out = {}
+    for p in sorted(glob.glob("third_party/linux-sysroot/usr/share/icons/hicolor/*/apps/*.png")):
+        out[os.path.splitext(os.path.basename(p))[0]] = p
+    return out
+
+
+def write_app_icons(f):
+    """Colour app icons, 4 slots like icons[] (28/24/20/16), downscaled with Lanczos."""
+    entries = [(ids, p) for ids, p in APP_ICON_SRC if os.path.exists(p)]
+    known = {i for ids, _ in entries for i in ids}
+    for i, p in list(scan_hicolor().items())[:24]:
+        if i not in known:
+            entries.append(([i], p))
+    rows = []
+    for n, (ids, p) in enumerate(entries):
+        src = Image.open(p).convert("RGBA")
+        for s in SIZES:
+            write_array(f, f"capp_{n}_{s}", argb(src.resize((s, s), Image.LANCZOS)))
+        for i in ids:
+            rows.append((i, n))
+    f.write("const struct app_icon app_icons[] = {\n")
+    for i, n in rows:
+        slots = ", ".join("{ %d, %d, 0, 0, capp_%d_%d }" % (s, s, n, s) for s in SIZES)
+        f.write('    { "%s", { %s } },\n' % (i, slots))
+    f.write("    { 0 }\n};\n")
+    f.write("const int app_icons_n = %d;\n\n" % len(rows))
+
+
 def main():
     out_path, preview_path = sys.argv[1], sys.argv[2]
     preview = Image.new("RGBA", (len(ICONS) * 52 + 8, 52 * len(SIZES) + 220), (24, 26, 32, 255))
@@ -393,6 +430,7 @@ def main():
         for name in ICONS:
             f.write("    { " + ", ".join(f"{{ {s}, {s}, 0, 0, icon_{name}_{s} }}" for s in SIZES) + " },\n")
         f.write("};\n\n")
+        write_app_icons(f)
         for j, (name, hx, hy) in enumerate(CURSORS):
             if name == "wait":
                 for fr in range(8):

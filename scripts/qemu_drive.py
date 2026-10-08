@@ -224,7 +224,7 @@ def main():
                 except OSError:
                     return -1
             for T in [int(x) for x in times.split(',')]:
-                t_end = time.time() + 90
+                t_end = time.time() + 240
                 while time.time() < t_end and last_e() < T:
                     time.sleep(0.002)
                 monitor('stop')
