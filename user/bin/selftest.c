@@ -1382,6 +1382,47 @@ static void test_linux_gs_tls(void) {
     }
 }
 
+/* WP-246: SMP stage 2 stress (third_party/linux-bin/smpstress.c). One selftest entry per sub-test; the
+ * program's own "SMPSTRESS ..." lines (speedup, counts) go to the log. */
+static int run_prog_arg(const char *path, const char *arg, int timeout_ms) {
+    pid_t p = fork();
+    if (p < 0)
+        return -1;
+    if (p == 0) {
+        char *argv[] = { (char *)path, (char *)arg, NULL };
+        execv(path, argv);
+        _exit(127);
+    }
+    int s = 0;
+    pid_t w = wait_timeout(p, &s, timeout_ms);
+    if (w != p) {
+        kill(p, SIGKILL);
+        return -2;
+    }
+    return WEXITSTATUS(s);
+}
+
+static void test_smp_stress(void) {
+    static const struct { const char *arg, *name; int ms; } t[] = {
+        { "cpu",   "SMP stress: parallel CPU-bound processes", 60000 },
+        { "futex", "SMP stress: 8 threads, mutex and condvar contention", 90000 },
+        { "pipe",  "SMP stress: pipe ping-pong between processes", 60000 },
+        { "mmap",  "SMP stress: mmap/mprotect/munmap storm and TLB revocation", 90000 },
+        { "fork",  "SMP stress: fork/exec/wait storm", 90000 },
+        { "tls",   "SMP stress: per-thread FS/GS under migration", 60000 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int r = run_prog_arg("/linux/bin/smpstress", t[i].arg, t[i].ms);
+        if (r == 0) {
+            test_pass(t[i].name);
+        } else {
+            char d[48];
+            snprintf(d, sizeof d, "smpstress %s exit status %d", t[i].arg, r);
+            test_fail(t[i].name, d);
+        }
+    }
+}
+
 /* /proc/smp: every online CPU is listed and the APs' LAPIC tick counters advance. */
 static unsigned long smp_ticks_of(const char *text, int cpu) {
     const char *p = strstr(text, "lapic_ticks");
@@ -1480,6 +1521,7 @@ int main(int argc, char **argv) {
     test_open_enoent();
     test_smp();
     test_linux_gs_tls();
+    test_smp_stress();
 
     if (g_fail == 0) {
         printf("SELFTEST: ALL PASSED\n");
