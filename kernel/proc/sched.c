@@ -11,12 +11,13 @@
 #include "usb.h"
 #include "fs.h"
 
-struct task *current;
+
 struct task *task_list;
 
 static struct task idle_task;
-static bool need_resched;
-static uint64_t slice_start;
+/* WP-244: the scheduler globals that are per CPU live in struct cpu; the BSP is cpus[0]. */
+#define need_resched (this_cpu()->need_resched)
+#define slice_start  (this_cpu()->slice_start)
 static uint64_t last_status;
 static char sleep_chan;               /* wait channel for timed sleeps */
 char poll_chan;                       /* wait channel of poll/select/epoll waiters (WP-203) */
@@ -29,6 +30,7 @@ void sched_init(void)
     strlcpy(idle_task.name, "kernel", sizeof idle_task.name);
     idle_task.state = TASK_RUNNING;
     memcpy(idle_task.fpu, fpu_default_state, sizeof idle_task.fpu);
+    this_cpu()->idle = &idle_task;
     current = &idle_task;
     task_list = &idle_task;
 }
@@ -90,8 +92,8 @@ void schedule(void)
     fpu_restore(next->fpu);
     prev->fs_base = rdmsr(0xC0000100);   /* MSR_FS_BASE: user thread pointer */
     wrmsr(0xC0000100, next->fs_base);
-    prev->gs_base = rdmsr(0xC0000101);
-    wrmsr(0xC0000101, next->gs_base);
+    prev->gs_base = rdmsr(0xC0000102);   /* MSR_KERNEL_GS_BASE: the user GS base while in the kernel (swapgs) */
+    wrmsr(0xC0000102, next->gs_base);
     context_switch(&prev->ksp, next->ksp);
 }
 
@@ -117,6 +119,7 @@ void sched_tick(struct regs *r)
     if (now - last_status >= 500) {
         last_status = now;
         tty_status_tick();
+        smp_publish();                  /* WP-244: /proc/smp tick counters */
     }
 }
 

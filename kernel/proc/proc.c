@@ -858,7 +858,7 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
                                            * the next context switch, since we're still `current` */
     wrmsr(0xC0000100, 0);
     current->gs_base = 0;
-    wrmsr(0xC0000101, 0);
+    wrmsr(0xC0000102, 0);                /* user GS base lives in KERNEL_GS_BASE (WP-244) */
     strlcpy(current->name, base_name(path), sizeof current->name);
     strlcpy(current->exe, path, sizeof current->exe);
     if (strrchr(path, '/') && !strcmp(strrchr(path, '/') + 1, "firefox"))

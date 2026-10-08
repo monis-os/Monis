@@ -168,16 +168,13 @@ static struct file *proc_gen(const char *path, const char *rest)
     if (!buf)
         return NULL;
     int w = -1;
-    if (!strcmp(path, "/proc/cpuinfo"))
-        w = ksnprintf(buf, 2048,
-                      "processor\t: 0\nvendor_id\t: %s\ncpu family\t: %u\nmodel\t\t: %u\nmodel name\t: %s\n"
-                      "stepping\t: %u\ncpu MHz\t\t: %u.000\ncache size\t: 4096 KB\nphysical id\t: 0\nsiblings\t: 1\n"
-                      "core id\t\t: 0\ncpu cores\t: 1\napicid\t\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\n"
-                      "flags\t\t: fpu tsc msr pae cx8 apic cmov mmx fxsr sse sse2 syscall nx lm\n"
-                      "bogomips\t: %u.00\nclflush size\t: 64\ncache_alignment\t: 64\n"
-                      "address sizes\t: 40 bits physical, 48 bits virtual\n\n",
-                      cpu.vendor, cpu.family, cpu.model, cpu.brand, cpu.stepping, cpu.tsc_mhz, cpu.tsc_mhz * 2);
-    else if (!strcmp(path, "/proc/usbstat"))
+    if (!strcmp(path, "/proc/cpuinfo")) {
+        kfree(buf);                     /* WP-244: one block per online CPU, so it needs more room */
+        buf = kmalloc(16384);
+        if (!buf)
+            return NULL;
+        w = smp_cpuinfo_text(buf, 16384, true);
+    } else if (!strcmp(path, "/proc/usbstat"))
         w = usb_stat_text(buf, 2048);
     else if (!strcmp(path, "/proc/meminfo")) {
         uint64_t tot = pmm_total_pages() * 4, fr = pmm_free_pages() * 4;

@@ -187,6 +187,7 @@ struct sysinfo {
     char     keymap[8];
     uint32_t flags;         /* SYSINFO_GUI while the desktop runs */
     uint32_t screen_w, screen_h;
+    uint32_t ncpus;         /* CPUs online (WP-244) */
 };
 
 #define SYSINFO_GUI   0x1

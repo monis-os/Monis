@@ -12,3 +12,4 @@ bool acpi_poweroff(void);
 bool acpi_reset(void);
 /* Number of enabled CPUs in the MADT, 0 if unknown. */
 int acpi_cpu_count(void);
+const void *acpi_madt_table(uint32_t *len);

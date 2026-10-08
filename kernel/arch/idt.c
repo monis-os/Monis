@@ -4,6 +4,7 @@
 #include "sched.h"
 #include "mm.h"
 #include "fs.h"
+#include "smp.h"
 
 struct idt_gate {
     uint16_t off_lo;
@@ -61,6 +62,12 @@ void idt_init(void)
     set_gate(8, isr_stub_table[8], 0x8E, 1);          /* double fault on its own stack */
     set_gate(0x80, isr_stub_table[0x80], 0xEE, 0);    /* system calls, DPL 3           */
 
+    idt_load();
+}
+
+/* The IDT is shared by every CPU; each one just loads it (WP-244). */
+void idt_load(void)
+{
     struct idt_ptr p = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile("lidt %0" :: "m"(p));
 }
@@ -168,7 +175,10 @@ void isr_dispatch(struct regs *r)
         pic_eoi(irq);
     } else if (v == 0x80) {
         syscall_dispatch(r);
-    }
+    } else if (v == LAPIC_TIMER_VECTOR) {
+        lapic_timer_irq();                            /* WP-244: per-CPU tick counter (no tasks on APs yet) */
+        lapic_eoi();
+    }                                                 /* 0xFF: LAPIC spurious, needs no EOI */
 out:
     if (from_user)
         sched_user_return(r);

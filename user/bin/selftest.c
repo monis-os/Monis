@@ -1338,6 +1338,118 @@ static void test_open_enoent(void) {
     }
 }
 
+/* WP-244: run a Linux program and return its exit status (-1 fork failed, -2 timeout). */
+static int run_prog(const char *path, int timeout_ms) {
+    pid_t p = fork();
+    if (p < 0)
+        return -1;
+    if (p == 0) {
+        char *argv[] = { (char *)path, NULL };
+        execv(path, argv);
+        _exit(127);
+    }
+    int s = 0;
+    pid_t w = wait_timeout(p, &s, timeout_ms);
+    if (w != p) {
+        kill(p, SIGKILL);
+        return -2;
+    }
+    return WEXITSTATUS(s);
+}
+
+static void test_linux_gs_tls(void) {
+    /* user GS now lives in KERNEL_GS_BASE (swapgs): arch_prctl GS/FS must still behave */
+    int r = run_prog("/linux/bin/gstest", 20000);
+    if (r == 0) {
+        test_pass("Linux GS/FS base (arch_prctl, swapgs, two processes)");
+    } else {
+        char d[48];
+        snprintf(d, sizeof d, "gstest exit status %d", r);
+        test_fail("Linux GS/FS base (arch_prctl, swapgs, two processes)", d);
+    }
+    static const char *const progs[] = { "/linux/bin/glibc-hello", "/linux/bin/threads", "/linux/bin/forkexec" };
+    for (int i = 0; i < 3; i++) {
+        r = run_prog(progs[i], 60000);
+        char name[64];
+        snprintf(name, sizeof name, "Linux TLS program %s", progs[i] + 11);
+        if (r == 0) {
+            test_pass(name);
+        } else {
+            char d[48];
+            snprintf(d, sizeof d, "exit status %d", r);
+            test_fail(name, d);
+        }
+    }
+}
+
+/* /proc/smp: every online CPU is listed and the APs' LAPIC tick counters advance. */
+static unsigned long smp_ticks_of(const char *text, int cpu) {
+    const char *p = strstr(text, "lapic_ticks");
+    if (!p)
+        return 0;
+    p = strchr(p, '\n');
+    while (p && *p == '\n') {
+        p++;
+        if (atoi(p) == cpu) {
+            const char *e = strchr(p, '\n');
+            if (!e)
+                e = p + strlen(p);
+            while (e > p && e[-1] != ' ')
+                e--;
+            return strtoul(e, NULL, 10);
+        }
+        p = strchr(p, '\n');
+    }
+    return 0;
+}
+
+static void test_smp(void) {
+    char t1[1024], t2[1024];
+    int fd = open("/proc/smp", O_RDONLY);
+    int n1 = fd >= 0 ? (int)read(fd, t1, sizeof t1 - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (n1 <= 0) {
+        test_fail("SMP /proc/smp", "cannot read /proc/smp");
+        return;
+    }
+    t1[n1] = 0;
+    int online = 0;
+    const char *o = strstr(t1, "online : ");
+    if (o)
+        online = atoi(o + 9);
+    if (online < 1) {
+        test_fail("SMP /proc/smp", "no 'online :' line");
+        return;
+    }
+    if (online == 1) {
+        test_pass("SMP /proc/smp (1 CPU)");
+        return;
+    }
+    msleep(1200);                       /* /proc/smp is refreshed every 500 ms */
+    fd = open("/proc/smp", O_RDONLY);
+    int n2 = fd >= 0 ? (int)read(fd, t2, sizeof t2 - 1) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (n2 <= 0) {
+        test_fail("SMP /proc/smp", "second read failed");
+        return;
+    }
+    t2[n2] = 0;
+    for (int c = 1; c < online; c++) {
+        unsigned long a = smp_ticks_of(t1, c), b = smp_ticks_of(t2, c);
+        if (b <= a) {
+            char d[64];
+            snprintf(d, sizeof d, "CPU %d LAPIC ticks %lu -> %lu", c, a, b);
+            test_fail("SMP /proc/smp (APs tick)", d);
+            return;
+        }
+    }
+    char name[48];
+    snprintf(name, sizeof name, "SMP /proc/smp (%d CPUs tick)", online);
+    test_pass(name);
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -1364,6 +1476,8 @@ int main(int argc, char **argv) {
     test_dev_null();
     test_dev_zero();
     test_open_enoent();
+    test_smp();
+    test_linux_gs_tls();
 
     if (g_fail == 0) {
         printf("SELFTEST: ALL PASSED\n");

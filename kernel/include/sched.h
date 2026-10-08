@@ -1,6 +1,7 @@
 #pragma once
 #include "types.h"
 #include "arch.h"
+#include "smp.h"
 
 #define KSTACK_SIZE      (16 * 1024)
 #define MAX_FDS          256
@@ -128,7 +129,8 @@ struct fs_info *fs_fork(struct fs_info *src);
 void fs_ref(struct fs_info *f);
 void fs_unref(struct fs_info *f);
 
-extern struct task *current;
+/* WP-244: `current` is per CPU (struct cpu.cur, reached through GS). */
+#define current (this_cpu()->cur)
 extern struct task *task_list;
 
 /* sched.c */

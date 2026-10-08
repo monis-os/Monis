@@ -858,10 +858,10 @@ void linux_syscall(struct regs *r)
             ret = 0;
         } else if (a1 == 0x1001) {                 /* ARCH_SET_GS */
             current->gs_base = a2;
-            wrmsr(0xC0000101, a2);
+            wrmsr(0xC0000102, a2);                   /* KERNEL_GS_BASE: the user GS base while in the kernel */
             ret = 0;
         } else if (a1 == 0x1004) {                 /* ARCH_GET_GS */
-            current->gs_base = rdmsr(0xC0000101);
+            current->gs_base = rdmsr(0xC0000102);
             ret = lok(a2, 8, true) ? (*(uint64_t *)a2 = current->gs_base, 0) : -EFAULT;
         } else if (a1 == LINUX_ARCH_GET_FS) {
             ret = lok(a2, 8, true) ? (*(uint64_t *)a2 = current->fs_base, 0) : -EFAULT;
@@ -1047,7 +1047,10 @@ void linux_syscall(struct regs *r)
         break;
     case LINUX_SYS_sched_getaffinity:
         if (!lok(a3, 8, true)) { ret = -EFAULT; break; }
-        *(uint64_t *)a3 = 1;    /* one CPU */
+        {
+            int ncpu = smp_cpus_for_tasks();   /* WP-244: one function; S2 makes it the online count */
+            *(uint64_t *)a3 = ncpu >= 64 ? ~0ULL : ((1ULL << ncpu) - 1);
+        }
         ret = 8;
         break;
     case LINUX_SYS_sched_setaffinity:

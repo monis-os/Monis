@@ -121,6 +121,7 @@ static uint8_t s_reset_val = 0;
 
 /* CPU count from MADT */
 static int s_cpu_count = 0;
+static const struct acpi_sdt_hdr *s_madt;
 
 /* Validate an ACPI checksum over len bytes */
 static bool checksum_valid(const void *ptr, size_t len) {
@@ -345,6 +346,7 @@ static void process_madt(const struct acpi_sdt_hdr *madt) {
         p += len;
     }
     s_cpu_count = count;
+    s_madt = madt;                    /* WP-244: kept for the SMP code (kernel/arch/smp.c) */
 }
 
 /* Process a discovered SDT table */
@@ -594,4 +596,13 @@ bool acpi_reset(void) {
 
 int acpi_cpu_count(void) {
     return s_cpu_count;
+}
+
+/* The MADT ("APIC" table) as found by acpi_init, or NULL (WP-244). Layout: 36-byte header, u32 LAPIC
+ * address, u32 flags, then variable-length interrupt controller structures. */
+const void *acpi_madt_table(uint32_t *len) {
+    if (s_madt && len) {
+        *len = s_madt->length;
+    }
+    return s_madt;
 }

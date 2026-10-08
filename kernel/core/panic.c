@@ -7,11 +7,12 @@
 #include "sched.h"
 #include "gfx.h"
 #include "usb.h"
+#include "smp.h"
 
 extern char _text_start[], _text_end[];
 extern char kernel_stack_bottom[], kernel_stack_top[];
 
-static bool in_panic;
+bool in_panic;                      /* read by the NMI stub in isr.asm (WP-244) */
 static bool egg_force;                /* hidden debug key: always show the ":)" variant */
 static bool to_serial, to_screen;
 static int line;
@@ -319,6 +320,7 @@ static NORETURN void panic_screen(struct regs *r, const char *msg)
         for (;;)
             hlt();
     in_panic = true;
+    smp_panic_stop();                  /* WP-244: NMI the other CPUs; their NMI stub halts them */
 
     /* the full dump goes to the serial port and the kernel log first, as it always did */
     serial_write("\n*** LUMOS KERNEL PANIC ***\n", 28);

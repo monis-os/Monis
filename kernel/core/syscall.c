@@ -343,6 +343,7 @@ SYSCALL(sys_sysinfo)
     si->kernel_heap = heap_used();
     si->nprocs = (uint32_t)task_count();
     si->cpu_mhz = cpu.tsc_mhz;
+    si->ncpus = (uint32_t)ncpus_online;
     strlcpy(si->cpu_vendor, cpu.vendor, sizeof si->cpu_vendor);
     strlcpy(si->cpu_brand, cpu.brand, sizeof si->cpu_brand);
     strlcpy(si->cmdline, bootinfo.cmdline, sizeof si->cmdline);

@@ -170,6 +170,7 @@ static void make_proc_files(void)
 
 void kmain(uint32_t magic, uint64_t mbi_phys)
 {
+    smp_early_init();                   /* WP-244: GS base = cpus[0] before anything reads `current` */
     boot_stamp("kernel entry");
     serial_init();
     if (magic == MB2_BOOTLOADER_MAGIC)
@@ -247,6 +248,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     cpu_calibrate_tsc();
     cli();
     boot_ok("Scheduler: preemptive, %d ms time slices, TSC at %u MHz", TIME_SLICE_MS, cpu.tsc_mhz);
+    smp_init();                         /* WP-244: MADT, LAPIC, start the other CPUs (idle only) */
 
     pci_scan();
     usb_legacy_path = cmdline_has("usbslow");

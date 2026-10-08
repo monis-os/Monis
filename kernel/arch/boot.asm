@@ -173,6 +173,8 @@ msg_no64:
 
 section .boot.bss nobits alloc write noexec
 align 4096
+global boot_pml4
+boot_pml4:                          ; WP-244: the AP trampoline starts CPUs on these tables
 pml4:       resb 4096
 pdpt_low:   resb 4096
 pdpt_high:  resb 4096

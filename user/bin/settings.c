@@ -959,7 +959,7 @@ static void page_about(struct cc *c)
     struct sysinfo info;
     memset(&info, 0, sizeof info);
     sysinfo(&info);
-    struct { const char *k; char v[128]; } rows[5];
+    struct { const char *k; char v[128]; } rows[6];
     int n = 0;
     rows[n].k = "LumOS version";
     snprintf(rows[n++].v, sizeof rows[0].v, "%s", uname(&u) >= 0 ? u.release : "-");
@@ -967,6 +967,8 @@ static void page_about(struct cc *c)
     snprintf(rows[n++].v, sizeof rows[0].v, "%s %s", uname(&u) >= 0 ? u.sysname : "-", uname(&u) >= 0 ? u.version : "");
     rows[n].k = "Processor";
     snprintf(rows[n++].v, sizeof rows[0].v, "%s", info.cpu_brand[0] ? info.cpu_brand : info.cpu_vendor);
+    rows[n].k = "Processors";
+    snprintf(rows[n++].v, sizeof rows[0].v, "%u online", info.ncpus ? info.ncpus : 1u);
     rows[n].k = "Memory";
     snprintf(rows[n++].v, sizeof rows[0].v, "%llu MB", (unsigned long long)(info.total_ram / (1024 * 1024)));
     rows[n].k = "Display";

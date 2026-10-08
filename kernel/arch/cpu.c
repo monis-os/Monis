@@ -1,6 +1,7 @@
 /* CPU identification and FPU/SSE enablement. */
 #include "arch.h"
 #include "lib.h"
+#include "smp.h"
 
 struct cpu_info cpu;
 uint8_t fpu_default_state[512] __attribute__((aligned(16)));
@@ -49,6 +50,14 @@ void cpu_init(void)
         strlcpy(cpu.brand, "Unknown x86_64 CPU", sizeof cpu.brand);
     }
 
+    cpu_setup_percpu();
+    fpu_save(fpu_default_state);
+}
+
+/* WP-244: the part of CPU setup every CPU runs for itself (the BSP from cpu_init, each AP from ap_main). */
+extern bool pat_init_cpu(void) __attribute__((weak));   /* fb.c (WP-242): IA32_PAT layout shared by all CPUs */
+void cpu_setup_percpu(void)
+{
     /* x87 + SSE: CR0.EM=0, CR0.TS=0, CR0.MP=1, CR0.NE=1; CR4.OSFXSR, CR4.OSXMMEXCPT */
     uint64_t cr0 = read_cr0();
     cr0 &= ~((1ULL << 2) | (1ULL << 3));
@@ -68,7 +77,9 @@ void cpu_init(void)
     }
     uint32_t mxcsr = 0x1F80;
     __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
-    fpu_save(fpu_default_state);
+    /* The BSP programs IA32_PAT in fb_init (WP-242); every AP must end up with the same layout. */
+    if (this_cpu()->id != 0 && pat_init_cpu)
+        pat_init_cpu();
 }
 
 /* Needs the PIT running and interrupts enabled. */
