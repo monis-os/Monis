@@ -87,6 +87,32 @@ uint64_t pci_bar(const struct pci_dev *d, int index)
     return addr;
 }
 
+uint64_t pci_bar_size(const struct pci_dev *d, int index)
+{
+    uint8_t off = (uint8_t)(0x10 + index * 4);
+    uint16_t cmd = pci_read16(d, 0x04);
+    uint32_t lo = pci_read32(d, off);
+    if (lo & 1)
+        return 0;
+    bool is64 = ((lo >> 1) & 3) == 2;
+    uint32_t hi = is64 ? pci_read32(d, (uint8_t)(off + 4)) : 0;
+    pci_write16(d, 0x04, (uint16_t)(cmd & ~0x0003));   /* no decoding while the BAR holds all-ones */
+    pci_write32(d, off, 0xFFFFFFFF);
+    uint32_t mlo = pci_read32(d, off);
+    uint32_t mhi = 0xFFFFFFFF;
+    if (is64) {
+        pci_write32(d, (uint8_t)(off + 4), 0xFFFFFFFF);
+        mhi = pci_read32(d, (uint8_t)(off + 4));
+        pci_write32(d, (uint8_t)(off + 4), hi);
+    }
+    pci_write32(d, off, lo);
+    pci_write16(d, 0x04, cmd);
+    uint64_t mask = ((uint64_t)mhi << 32) | (mlo & ~0xFull);
+    if (!(mask & 0xFFFFFFF0ull))
+        return 0;
+    return ~mask + 1;
+}
+
 void pci_enable_dma(const struct pci_dev *d)
 {
     uint16_t cmd = pci_read16(d, 0x04);

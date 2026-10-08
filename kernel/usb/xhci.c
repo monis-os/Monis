@@ -1008,11 +1008,17 @@ static bool hc_setup(struct xhci *x)
         kprintf("xHCI %s: BAR0 is not memory (%lx)\n", x->name, (unsigned long)bar);
         return false;
     }
-    x->cap = mmio_map(bar, 0x10000);
+    uint64_t barsz = pci_bar_size(&x->pci, 0);
+    if (barsz < 0x1000 || barsz > 0x100000) {
+        kprintf("xHCI %s: BAR0 size %lx looks wrong, using 64 KiB\n", x->name, (unsigned long)barsz);
+        barsz = 0x10000;
+    }
+    x->cap = mmio_map(bar, barsz);
     if (!x->cap) {
         kprintf("xHCI %s: cannot map BAR0 at %lx\n", x->name, (unsigned long)bar);
         return false;
     }
+    kprintf("xHCI %s: BAR0 %lx, %lu KiB\n", x->name, (unsigned long)bar, (unsigned long)(barsz >> 10));
     pci_enable_dma(&x->pci);
     uint32_t cl = r32(x->cap, 0);
     uint32_t hcs1 = r32(x->cap, CAP_HCSP1), hcs2 = r32(x->cap, CAP_HCSP2), hcc = r32(x->cap, CAP_HCC1);
@@ -1020,9 +1026,19 @@ static bool hc_setup(struct xhci *x)
         kprintf("xHCI %s: registers read back %08x, giving up\n", x->name, cl);
         return false;
     }
+    uint32_t dboff = r32(x->cap, CAP_DBOFF) & ~3u, rtsoff = r32(x->cap, CAP_RTSOFF) & ~0x1Fu;
+    uint64_t opend = (cl & 0xFF) + 0x400 + 0x10ull * (hcs1 >> 24);
+    uint64_t dbend = dboff + 4ull * ((hcs1 & 0xFF) + 1);
+    kprintf("xHCI %s: caplength %x, runtime at %x, doorbells at %x\n", x->name, cl & 0xFF, rtsoff, dboff);
+    /* Every register we touch must lie inside the mapping: a bad offset is a log line, not a panic. */
+    if (opend > barsz || (uint64_t)rtsoff + 0x40 > barsz || dbend > barsz) {
+        kprintf("xHCI %s: registers reach past the %lu KiB BAR, skipping this controller\n",
+                x->name, (unsigned long)(barsz >> 10));
+        return false;
+    }
     x->op = x->cap + (cl & 0xFF);
-    x->db = x->cap + (r32(x->cap, CAP_DBOFF) & ~3u);
-    x->rt = x->cap + (r32(x->cap, CAP_RTSOFF) & ~0x1Fu);
+    x->db = x->cap + dboff;
+    x->rt = x->cap + rtsoff;
     x->csz = (hcc & (1u << 2)) ? 64 : 32;
     x->ac64 = hcc & 1;
     x->nports = (int)(hcs1 >> 24);

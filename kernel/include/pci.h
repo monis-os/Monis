@@ -15,6 +15,7 @@ void pci_write16(const struct pci_dev *d, uint8_t off, uint16_t v);
 void pci_write8(const struct pci_dev *d, uint8_t off, uint8_t v);
 int pci_find_class(uint8_t cls, uint8_t sub, uint8_t prog_if, struct pci_dev *out, int max);
 uint64_t pci_bar(const struct pci_dev *d, int index);
+uint64_t pci_bar_size(const struct pci_dev *d, int index);
 void pci_enable_dma(const struct pci_dev *d);
 
 /* Hardware report (WP-212): every PCI function seen at boot, who claimed it. */
