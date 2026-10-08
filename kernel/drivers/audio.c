@@ -61,6 +61,10 @@ static uint64_t cfg_dirty_tick;
 struct bank_snd { int16_t *pcm; uint32_t frames, rate; uint8_t ch; };
 static struct bank_snd bank[SND_COUNT];
 static bool startup_pending, cfg_done;
+static bool warm_hold;              /* WP-238: keep the stream running on silence until the boot sequence is over */
+static uint64_t warm_t0;
+#define WARM_SETTLE_B  (7200u * 4u) /* 150 ms of silence flowing: the amplifier ramp has finished */
+#define WARM_MAX_MS    30000u
 static uint64_t startup_t0;
 static const char *const snd_names[SND_COUNT] = {
     "startup", "unlock", "lock", "notify", "error", "tick", "trash", "usb_in", "usb_out", "wifi", "shot", "lowbat",
@@ -88,6 +92,8 @@ static void cfg_changed(void)
 void audio_register(const struct audio_ops *o)
 {
     ops = o;
+    warm_hold = true;                                   /* WP-238: start the stream now, not on the first sound */
+    warm_t0 = timer_ticks();
     memset(o->ring, 0, o->ring_size);
     if (o->set_volume)
         o->set_volume(100);                             /* hardware amp fixed; master is software */
@@ -212,6 +218,8 @@ void audio_poll(void)
     if (!ops)
         return;
     uint64_t now = timer_ticks();
+    if (warm_hold && now - warm_t0 > WARM_MAX_MS)
+        warm_hold = false;                              /* no GUI boot sequence came: idle-stop as usual */
     if (startup_pending && (cfg_done || now - startup_t0 > 1500))
         startup_pending = false;                        /* WP-232: the GUI boot sequence plays the chime */
     if (running) {
@@ -234,12 +242,13 @@ void audio_poll(void)
     }
     if (!running) {
         streams_reap(now);
-        if (!active)
+        if (!active && !warm_hold)
             return;
         memset(ops->ring, 0, ops->ring_size);           /* mix first, start with data in place */
         hw = mixed = 0;
         mix_to(LEAD_B);
         ops->start();
+        kprintf("audio: stream started at %lu ms%s\n", (unsigned long)now, active ? "" : " (silent warm-up)");
         running = true;
         last_hw_tick = last_data_tick = now;
         stat_under = 0;
@@ -258,7 +267,7 @@ void audio_poll(void)
     streams_reap(now);
     if (ks_pollers > 0)
         wakeup(&poll_chan);                             /* ALSA pollers re-check their free space */
-    if (!active && now - last_data_tick > IDLE_MS) {
+    if (!active && !warm_hold && now - last_data_tick > IDLE_MS) {
         kprintf("audio: idle-stop after %lu ms: mixed %lu bytes, played %lu, %lu underruns, lead %u ms, max %d streams\n", (unsigned long)(now - stat_start_tick), (unsigned long)mixed, (unsigned long)hw, (unsigned long)stat_under, lead_frames / 48, stat_maxact);
         ops->stop();
         running = false;
@@ -582,6 +591,25 @@ void audio_startup_arm(void)
     startup_pending = true;
     cfg_done = false;
     startup_t0 = timer_ticks();
+    warm_hold = true;                                   /* WP-238: (re)start the silent warm-up stream if it idled out */
+    warm_t0 = startup_t0;
+}
+
+void audio_warm_release(void)
+{
+    warm_hold = false;
+}
+
+/* WP-238: milliseconds from now until a sound queued now reaches the speaker (the mixer lead plus the
+ * wait for the next mixer tick); 0 without a device. */
+uint32_t audio_sound_start_delay_ms(void)
+{
+    if (!ops)
+        return 0;
+    if (!running)
+        return lead_frames / 48 + 2;
+    uint64_t ahead = mixed > hw ? mixed - hw : 0;
+    return (uint32_t)(ahead / 192) + 1;
 }
 
 /* ---- Rail system sounds ---- */
@@ -705,9 +733,27 @@ void audio_get_info(struct audio_info *ai)
     ai->played = hw;
 }
 
-/* WP-232: true once the saved sound settings are applied (or 1.5 s passed) or when there is no audio
- * device at all; the boot sequence starts its timeline (and the chime) then. */
+/* WP-232/238: true once the saved sound settings are applied (or 1.5 s passed) AND the silent warm-up stream
+ * is running with 150 ms of samples consumed by the DMA, or when there is no audio device at all; the boot sequence starts its timeline (and the chime) then. */
+/* WP-238: the audio clock.  audio_clock_ms: ms of output the hardware has consumed since the stream started;
+ * audio_next_start_ms: the clock value at which a sound queued right now begins.  False without a running stream. */
+bool audio_clock_ms(uint64_t *ms)
+{
+    if (!ops || !running)
+        return false;
+    *ms = hw / 192;
+    return true;
+}
+
+bool audio_next_start_ms(uint64_t *ms)
+{
+    if (!ops || !running)
+        return false;
+    *ms = (mixed > hw ? mixed : hw) / 192;
+    return true;
+}
+
 bool audio_boot_ready(void)
 {
-    return !ops || !startup_pending;
+    return !ops || (!startup_pending && running && hw >= WARM_SETTLE_B);
 }

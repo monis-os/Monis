@@ -32,6 +32,10 @@ void audio_get_info(struct audio_info *ai);
 void audio_sound_load(void);          /* read the Rail .wav files (after the VFS is up) */
 void audio_sound(int snd);            /* SND_* (abi.h): plays if the system-sound switch is on */
 void audio_startup_arm(void);         /* the lock screen is up: the boot sequence waits for audio_boot_ready() */
+void audio_warm_release(void);        /* WP-238: boot sequence over: the warm-up stream may idle-stop */
+uint32_t audio_sound_start_delay_ms(void);   /* WP-238: ms until a sound queued now is audible */
+bool audio_clock_ms(uint64_t *ms);     /* WP-238: ms the hardware has played since the stream started */
+bool audio_next_start_ms(uint64_t *ms);/* WP-238: audio clock value at which a sound queued now begins */
 bool audio_boot_ready(void);          /* WP-232: settings applied (max 1.5 s) or no audio device */
 int audio_master(void);               /* 0..100 */
 void audio_set_master(int v);

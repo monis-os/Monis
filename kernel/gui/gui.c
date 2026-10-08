@@ -1876,7 +1876,8 @@ static void draw_lock_screen(struct surface *s, bool with_logo)
 static struct {
     int state;                                /* 0 off, 1 waiting for audio, 2 running */
     bool painted;                             /* gui_bootscreen drew the black + core frame */
-    bool whoosh, desk_ready;
+    bool whoosh, desk_ready, aclk;            /* aclk: the timeline follows the audio clock (WP-238) */
+    uint64_t a0;                              /* audio clock value of the chime's first sample */
     uint64_t wait_t0, t0, last;
     struct surface bg;                        /* the lock screen (without its logo), faded in at the fly */
     int pdx[BOOT_NPART], pdy[BOOT_NPART], pvx[BOOT_NPART], pvy[BOOT_NPART];   /* stage px, Q8 */
@@ -2023,6 +2024,10 @@ static void boot_start(uint64_t now)
     }
     boot.desk_ready = true;
     audio_sound(SND_BOOT_CHIME);
+    uint32_t lat = audio_sound_start_delay_ms();              /* WP-238: the clock starts when the first sample is audible */
+    boot.t0 = now + lat;
+    boot.aclk = audio_next_start_ms(&boot.a0);
+    kprintf("boot chime: audio ready after %lu ms, latency %u ms, t0 at %lu ms\n",(unsigned long)(now - boot.wait_t0), lat, (unsigned long)boot.t0);
 }
 
 /* Called from gui_tick every millisecond while the boot sequence is active. */
@@ -2033,20 +2038,33 @@ static void boot_step(uint64_t now)
             return;
         boot_start(now);
     }
-    if (boot.last && now - boot.last < FRAME_MS)
-        return;
-    boot.last = now;
-    int e = (int)(now - boot.t0);
+    int e = (int)(now - boot.t0);                             /* negative until the chime's first sample is audible */
+    if (boot.aclk) {                                          /* WP-238: the animation follows the samples actually played */
+        uint64_t c;
+        if (audio_clock_ms(&c) && e <= (int)((int64_t)c - (int64_t)boot.a0) + 4000)
+            e = (int)((int64_t)c - (int64_t)boot.a0);
+        else
+            boot.aclk = false;                                /* the audio stalled: back to the timer for good */
+    }
     if (!boot.desk_ready && e > BOOT_FADE_AT) {               /* desktop late: keep the full ring of dots */
         boot.t0 = now - BOOT_FADE_AT;
         e = BOOT_FADE_AT;
     }
-    if (e >= BOOT_FLY_AT && !boot.whoosh) {
-        boot.whoosh = true;
+    if (e + (int)audio_sound_start_delay_ms() >= BOOT_FLY_AT && !boot.whoosh) {
+        boot.whoosh = true;                                   /* queued one latency early: audible exactly at BOOT_FLY_AT */
         audio_sound(SND_BOOT_WHOOSH);
+        uint64_t ws;
+        if (boot.aclk && audio_next_start_ms(&ws))
+            kprintf("boot whoosh: first sample at audio clock %lu ms, chime at %lu ms, gap %ld ms\n", (unsigned long)ws, (unsigned long)boot.a0, (long)((int64_t)ws - (int64_t)boot.a0));
     }
+    if (boot.last && now - boot.last < FRAME_MS)
+        return;
+    boot.last = now;
+    if (e < 0)
+        e = 0;
     if (e >= BOOT_END) {
         boot.state = 0;
+        audio_warm_release();
         kfree(boot.bg.px);
         boot.bg.px = NULL;
         add_damage((struct rect){ 0, 0, W, H });              /* the real lock screen takes over: same pixels */
