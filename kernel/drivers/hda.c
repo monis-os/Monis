@@ -112,7 +112,7 @@ static struct pci_dev pdev;
 static uint32_t *corb;
 static uint64_t *rirb;
 static unsigned corb_n, rirb_n, corb_wp, rirb_rp;
-static bool use_corb;
+static bool use_corb, skl_plus;
 static uint32_t sd;                         /* register offset of the output stream */
 static uint32_t *bdl;
 static uint64_t bdl_phys;
@@ -224,11 +224,23 @@ static void set_amp(int nid, bool out, int idx, int gain, bool mute)
  * Realtek ALC269/272/274 hooks.  Pin overrides are applied ONLY when the
  * BIOS left every output pin "not connected" (then the walk would find no
  * path); the coefficient list is for init sequences that the generic walk
- * cannot know.  NOT VERIFIED on the real K52JC / Tulpar: the K52 is expected
- * to carry an ALC269-family codec, the Tulpar an ALC274 -- the boot log prints
- * the vendor id and the chosen path so these tables can be tuned on hardware. */
+ * cannot know.
+ *
+ * ALC274 (Monster Tulpar T5 V19.2, Tongfang GK5CN6Z, subsystem 1d05:1088).
+ * Linux (sound/hda/codecs/realtek/alc269.c, current master) has NO pin fixup for
+ * 1d05:1088: its 0x1d05 entries are at lines 8372-8388 (GMxMRxx, GKxNRxx, ... with
+ * NO_SHUTUP / HEADSET_MIC / SET_COEF_DEFAULTS, none for 1088), so the BIOS pin
+ * configs are used as they are.  What Linux does for every ALC274: alc269_probe
+ * (lines 9281-9286) sets variant ALC294, coef 0x6b |= 0x18 (UAJ mic Vref by verb)
+ * and init_hook alc294_init = alc294_hp_init (lines 845-886: mute the HP pin amp,
+ * HP pin control 0, coef 0x6f &= ~0xf, HP depop start on nid 0x58 coef 0 bit 15,
+ * wait for coef 1 bit 7 to clear, coef 0x6f = 0xb) plus the HP JD reset of
+ * alc_combo_jack_hp_jd_restart (lines 2873-2880: coef 0x4a bit 15 pulse).
+ * NOT VERIFIED on the real Tulpar: all of it is taken from those sources. */
 struct pin_override { uint8_t nid; uint32_t cfg; };
 struct coef_write { uint8_t nid; uint16_t idx, val; };
+#define QF_ALC294_INIT 0x1          /* Linux alc294_init sequence + HP JD reset + UAJ vref */
+#define QF_AUTOMUTE    0x2          /* headphone jack mutes the speakers */
 struct quirk {
     uint32_t vendor;
     const char *name;
@@ -236,6 +248,7 @@ struct quirk {
     int nfallback;
     const struct coef_write *coefs;
     int ncoefs;
+    unsigned flags;
 };
 
 static const struct pin_override alc269_fb[] = {
@@ -249,10 +262,43 @@ static const struct pin_override alc274_fb[] = {
     { 0x21, 0x03211020 },       /* headphone jack */
 };
 static const struct quirk quirks[] = {
-    { 0x10ec0269, "Realtek ALC269", alc269_fb, 3, NULL, 0 },
-    { 0x10ec0272, "Realtek ALC272", alc269_fb, 3, NULL, 0 },
-    { 0x10ec0274, "Realtek ALC274", alc274_fb, 3, NULL, 0 },
+    { 0x10ec0269, "Realtek ALC269", alc269_fb, 3, NULL, 0, 0 },
+    { 0x10ec0272, "Realtek ALC272", alc269_fb, 3, NULL, 0, 0 },
+    { 0x10ec0274, "Realtek ALC274", alc274_fb, 3, NULL, 0, QF_ALC294_INIT | QF_AUTOMUTE },
 };
+
+/* Subsystem table (codec vendor + subsystem vendor/device; device 0 = any device).
+ * Codec vendor 0x10ec0000 means any Realtek codec. */
+#define FX_NONE  0
+#define FX_GPIO1 1                  /* GPIO1 high = speaker amp on (Linux alc_fixup_gpio1) */
+struct sub_quirk {
+    uint32_t vendor;
+    uint16_t sub_vendor, sub_device;
+    const char *name;
+    int fixup;
+};
+static const struct sub_quirk sub_quirks[] = {
+    { 0x10ec0274, 0x1d05, 0x1088, "Tongfang GK5CN6Z: no Linux fixup, BIOS pins", FX_NONE },
+    { 0x10ec0274, 0x1d05, 0, "Tongfang ALC274: no Linux fixup", FX_NONE },
+    { 0x10ec0000, 0x1043, 0, "ASUS Realtek: GPIO1 amp on", FX_GPIO1 },
+};
+
+static const struct sub_quirk *sub_quirk_lookup(uint32_t vendor, uint32_t subsys)
+{
+    const struct sub_quirk *best = NULL;
+    for (size_t i = 0; i < ARRAY_SIZE(sub_quirks); i++) {
+        const struct sub_quirk *q = &sub_quirks[i];
+        if (q->vendor != vendor && !(q->vendor == 0x10ec0000 && (vendor >> 16) == 0x10ec))
+            continue;
+        if (q->sub_vendor != (subsys >> 16))
+            continue;
+        if (q->sub_device && q->sub_device != (subsys & 0xFFFF))
+            continue;
+        if (!best || (q->sub_device && !best->sub_device))
+            best = q;
+    }
+    return best;
+}
 
 static const struct quirk *find_quirk(void)
 {
@@ -260,6 +306,57 @@ static const struct quirk *find_quirk(void)
         if (quirks[i].vendor == vendor_id)
             return &quirks[i];
     return NULL;
+}
+
+/* Boot-time self-test of the table lookup (cheap; logs only on failure). */
+static void quirk_selftest(void)
+{
+    const struct sub_quirk *a = sub_quirk_lookup(0x10ec0274, 0x1d051088);
+    const struct sub_quirk *b = sub_quirk_lookup(0x10ec0269, 0x10431234);
+    const struct sub_quirk *c = sub_quirk_lookup(0x10ec0274, 0x1d051234);
+    const struct sub_quirk *d = sub_quirk_lookup(0x10ec0274, 0x17aa1234);
+    if (!(a && a->sub_device == 0x1088 && b && b->fixup == FX_GPIO1 && c && !c->sub_device && !d))
+        kprintf("hda: WARNING quirk table self-test FAILED\n");
+}
+
+/* Realtek processing-coefficient access (index verb 0x5, data verb 0x4, read 0xC00). */
+static uint32_t coef_read(int nid, int idx)
+{
+    codec_cmd(nid, v4(0x5, (uint32_t)idx), NULL);
+    return get(nid, 0xC00, 0) & 0xFFFF;
+}
+
+static void coef_write(int nid, int idx, uint32_t val)
+{
+    codec_cmd(nid, v4(0x5, (uint32_t)idx), NULL);
+    codec_cmd(nid, v4(0x4, val), NULL);
+}
+
+static void coef_update(int nid, int idx, uint32_t mask, uint32_t bits)
+{
+    coef_write(nid, idx, (coef_read(nid, idx) & ~mask) | (bits & mask));
+}
+
+/* Linux alc294_hp_init + alc294_init prerequisites.  The HP pin may be 0 (no jack). */
+static void alc294_init(int hp_pin)
+{
+    coef_update(0x20, 0x6b, 0x0018, 0x0018);                            /* UAJ mic Vref by verb */
+    if (hp_pin) {
+        set_amp(hp_pin, true, 0, 0, true);                              /* mute HP amp */
+        mdelay(100);
+        set(hp_pin, V_SET_PINCTL, 0);
+        coef_update(0x20, 0x6f, 0x000f, 0);                             /* HP depop: manual */
+        coef_update(0x58, 0x00, 0x8000, 0x8000);                        /* HP depop start */
+        uint32_t val = coef_read(0x58, 0x01);
+        for (int i = 0; i < 20 && val != 0xFFFF && (val & 0x0080); i++) {
+            mdelay(50);
+            val = coef_read(0x58, 0x01);
+        }
+        coef_update(0x20, 0x6f, 0x000f, 0x000b);                        /* HP depop: auto */
+        mdelay(50);
+    }
+    coef_update(0x20, 0x4a, 0x8000, 0x8000);                            /* reset HP JD */
+    coef_update(0x20, 0x4a, 0x8000, 0);
 }
 
 /* ---- codec walk ---- */
@@ -433,6 +530,43 @@ static void set_pincfg(int nid, uint32_t cfg)
     wd[nid].pincfg = cfg;
 }
 
+static uint8_t spk_pins[4], hp_pins[2];
+static int nspk, nhp;
+static bool automute, hp_present;
+static int8_t jack_state = -1;                  /* last applied: 0 speakers, 1 headphones, -1 none yet */
+static char fixups[96];
+static unsigned jack_poll;
+
+static void fixup_note(const char *name)
+{
+    size_t l = strlen(fixups);
+    if (l < sizeof fixups - 2)
+        ksnprintf(fixups + l, sizeof fixups - l, "%s%s", l ? ", " : "", name);
+}
+
+/* Speaker / headphone selection by jack sense: with a headphone plugged in the speaker
+ * pins are switched off (pin control 0, EAPD off).  Only when the quirk asks for it and the
+ * headphone pin reports presence detect, so a missing/odd jack never silences the speakers. */
+static void jack_update(bool force)
+{
+    if (!automute || !nhp)
+        return;
+    bool present = false;
+    for (int i = 0; i < nhp; i++)
+        if ((wd[hp_pins[i]].pincaps & 4) && (get(hp_pins[i], V_GET_PINSENSE, 0) >> 31))
+            present = true;
+    hp_present = present;
+    int st = present ? 1 : 0;
+    if (!force && st == jack_state)
+        return;
+    jack_state = (int8_t)st;
+    for (int i = 0; i < nspk; i++) {
+        set(spk_pins[i], V_SET_PINCTL, present ? 0x00 : 0x40);
+        if (wd[spk_pins[i]].pincaps & (1u << 16))
+            set(spk_pins[i], V_SET_EAPD, present ? 0x00 : 0x02);
+    }
+}
+
 static void program_paths(void)
 {
     char *d = codec_desc;
@@ -443,6 +577,23 @@ static void program_paths(void)
             best = i;
     ndac = 0;
     nvol = 0;
+    nspk = nhp = 0;
+    automute = false;
+    fixups[0] = 0;
+    const struct quirk *cq = find_quirk();
+    const struct sub_quirk *sq = sub_quirk_lookup(vendor_id, subsys_id);
+    if (cq && (cq->flags & QF_ALC294_INIT)) {
+        int hpn = 0;
+        for (int i = 0; i < npaths && !hpn; i++)
+            if (((wd[paths[i].pin].pincfg >> 20) & 0xF) == 2)
+                hpn = paths[i].pin;
+        alc294_init(hpn);
+        fixup_note("alc294-init");
+    }
+    if (cq && (cq->flags & QF_AUTOMUTE))
+        automute = true;
+    if (sq)
+        fixup_note(sq->name);
     for (int i = 0; i < npaths; i++) {
         struct outpath *p = &paths[i];
         kprintf("hda: path (%s %s): ", pin_dev_name(wd[p->pin].pincfg), i == best ? "primary" : "extra");
@@ -491,6 +642,10 @@ static void program_paths(void)
         set(p->pin, V_SET_PINCTL, hp ? 0xC0 : 0x40);                    /* HP amp + out enable */
         if (pw->pincaps & (1u << 16))                                    /* EAPD capable */
             set(p->pin, V_SET_EAPD, 0x02);
+        if (hp && nhp < 2)
+            hp_pins[nhp++] = p->pin;
+        else if (((pw->pincfg >> 20) & 0xF) == 1 && nspk < 4)
+            spk_pins[nspk++] = p->pin;
         if (i == best) {
             ksnprintf(d, left, "%s 0x%08x, %s pin 0x%02x", find_quirk() ? find_quirk()->name : "codec",
                       vendor_id, pin_dev_name(pw->pincfg), p->pin);
@@ -499,7 +654,7 @@ static void program_paths(void)
     /* ASUS notebooks with a Realtek codec (K52 series): GPIO1 high switches the speaker amplifier on
      * (Linux alc_fixup_gpio1).  Only touched on that exact combination; the result is shown by play -i. */
     gpio_state[0] = 0;
-    if ((vendor_id >> 16) == 0x10ec && (subsys_id >> 16) == 0x1043) {
+    if (sq && sq->fixup == FX_GPIO1) {
         uint32_t gc = get(afg, V_GET_PARAM, P_GPIOCNT) & 0xFF;
         if (gc >= 2) {
             set(afg, V_SET_GPIO_MASK, get(afg, V_GET_GPIO_MASK, 0) | 0x02);
@@ -515,6 +670,8 @@ static void program_paths(void)
             codec_cmd(q->coefs[i].nid, v4(0x5, q->coefs[i].idx), NULL);
             codec_cmd(q->coefs[i].nid, v4(0x4, q->coefs[i].val), NULL);
         }
+    jack_state = -1;
+    jack_update(true);
 }
 
 static bool codec_walk(void)
@@ -603,21 +760,55 @@ static uint64_t alloc_contig(int n)
     return base;
 }
 
+/* Intel PCH generations that Linux drives as AZX_DRIVER_SKL (Skylake and later: Sunrise Point,
+ * Kaby/Coffee/Comet/Ice/Tiger/Alder Lake ...).  Device ids ending in 0xC8 are the cAVS HDA
+ * functions of the newer PCHs (e.g. 06c8 Comet Lake-H, 02c8 Comet Lake-LP, a3f0 Comet Lake-S). */
+static bool is_skl_plus(const struct pci_dev *p)
+{
+    if (p->vendor != 0x8086)
+        return false;
+    uint16_t d = p->device;
+    return d == 0x9d70 || d == 0x9d71 || d == 0xa170 || d == 0xa171 || d == 0xa2f0 || d == 0xa348 ||
+           d == 0xa3f0 || d == 0x9dc8 || d == 0x02c8 || d == 0x06c8 || d == 0xa0c8 || d == 0x43c8 ||
+           d == 0x51c8 || d == 0x51ca || d == 0x7ad0 || d == 0x7a50 || d == 0x34c8 || d == 0x38c8 ||
+           d == 0x4dc8 || d == 0xa0c8 || d == 0x4b55 || d == 0x4b58 || d == 0x5a98 || d == 0x1a98 ||
+           d == 0x3198;
+}
+
+/* Linux azx_init_chip / hda_intel_init_chip: on SKL+ the clock gating (CGCTL.MISCBDCGE,
+ * PCI 0x48 bit 6) is cleared around the controller reset and restored after; then wait for
+ * the codecs to show up in STATESTS (they need up to ~1 s after the link comes out of reset on
+ * some laptops) and let a second codec appear before reading the mask. */
 static bool ctrl_reset(void)
 {
-    w32(GCTL, r32(GCTL) & ~1u);
-    if (!wait_bit(GCTL, 1, 0, 100000))
-        return false;
-    udelay(200);
-    w32(GCTL, r32(GCTL) | 1u);
-    if (!wait_bit(GCTL, 1, 1, 100000))
-        return false;
-    for (int i = 0; i < 300; i++) {                                     /* codecs announce themselves */
-        if (r16(STATESTS) & 0x7FFF)
-            return true;
-        mdelay(1);
+    uint32_t cg = 0;
+    if (skl_plus) {
+        cg = pci_read32(&pdev, 0x48);
+        pci_write32(&pdev, 0x48, cg & ~(1u << 6));
     }
-    return false;
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+        w32(GCTL, r32(GCTL) & ~1u);
+        if (!wait_bit(GCTL, 1, 0, 100000))
+            continue;
+        udelay(600);
+        w32(GCTL, r32(GCTL) | 1u);
+        if (!wait_bit(GCTL, 1, 1, 100000))
+            continue;
+        for (int i = 0; i < 1000 && !ok; i++) {                         /* codecs announce themselves */
+            if (r16(STATESTS) & 0x7FFF)
+                ok = true;
+            else
+                mdelay(1);
+        }
+        if (!ok)
+            kprintf("hda: no codec after reset (attempt %d)\n", attempt + 1);
+    }
+    if (ok)
+        mdelay(10);
+    if (skl_plus)
+        pci_write32(&pdev, 0x48, cg | (1u << 6));
+    return ok;
 }
 
 static bool rings_init(void)
@@ -668,6 +859,7 @@ static void rings_stop(void)
 static void hda_stream_start(void)
 {
     uint8_t ctl = r8(sd + SD_CTL);
+    jack_update(false);
     w8(sd + SD_CTL, ctl & ~0x02);                                       /* stop */
     w8(sd + SD_CTL, 0x01);                                              /* SRST */
     for (int i = 0; i < 1000 && !(r8(sd + SD_CTL) & 1); i++)
@@ -695,6 +887,8 @@ static void hda_stream_stop(void)
 
 static uint64_t hda_position(void)
 {
+    if ((++jack_poll & 0xFF) == 0)                                      /* hot-plug: poll the jack now and then */
+        jack_update(false);
     uint32_t lpib = r32(sd + SD_LPIB) % (NBUF * BUFSZ);
     uint32_t delta = (lpib + NBUF * BUFSZ - last_lpib) % (NBUF * BUFSZ);
     last_lpib = lpib;
@@ -707,31 +901,48 @@ static void hda_volume(int percent)
     apply_volume(percent);
 }
 
-/* play -i: everything needed to tune the driver from a photo of the screen (WP-228). */
+#define APP(...) do { if (left > 1) { int w_ = ksnprintf(d, left, __VA_ARGS__); \
+                      if (w_ > 0) { if ((size_t)w_ >= left) w_ = (int)left - 1; d += w_; left -= (size_t)w_; } } } while (0)
+
+/* play -i: everything needed to tune the driver from a photo of the screen (WP-228, WP-234). */
 static void hda_describe(char *buf, size_t n)
 {
     uint32_t sub = pci_read32(&pdev, 0x2C);
     char *d = buf;
     size_t left = n;
-    int w = ksnprintf(d, left, "pci %04x:%04x sub %04x:%04x; codec %08x sub %08x afg 0x%02x; %s; out:", pdev.vendor,
-                      pdev.device, sub & 0xFFFF, sub >> 16, vendor_id, subsys_id, afg, use_corb ? "CORB" : "immediate");
-    if (w < 0 || (size_t)w >= left)
-        return;
-    d += w;
-    left -= (size_t)w;
-    for (int i = 0; i < npaths && left > 2; i++) {
+    /* line 1: controller, line 2: codec ids */
+    APP("pci %04x:%04x class %02x%02x%02x rev %02x sub %04x:%04x %s%s\n", pdev.vendor, pdev.device, pdev.class_code,
+        pdev.subclass, pdev.prog_if, pci_read8(&pdev, 0x08), sub & 0xFFFF, sub >> 16, use_corb ? "CORB" : "immediate",
+        skl_plus ? " SKL+" : "");
+    APP("codec %d %08x sub %08x afg %02x\n", cad, vendor_id, subsys_id, afg);
+    /* line 3: chosen pins; "+" = headphone sensed, "-" = not sensed */
+    APP("out:");
+    for (int i = 0; i < npaths; i++) {
         const struct outpath *p = &paths[i];
         const struct widget *pw = &wd[p->pin];
+        unsigned dev = (pw->pincfg >> 20) & 0xF;
         uint32_t sense = (pw->pincaps & 4) ? get(p->pin, V_GET_PINSENSE, 0) : 0;
-        w = ksnprintf(d, left, " %s%02x/dac%02x%s", pin_dev_name(pw->pincfg)[0] == 'h' ? "hp" : pin_dev_name(pw->pincfg)[0] == 's' ? "spk" : "ln",
-                      p->pin, p->nodes[p->n - 1], (pw->pincaps & 4) ? ((sense >> 31) ? "+" : "-") : "");
-        if (w < 0 || (size_t)w >= left)
-            return;
-        d += w;
-        left -= (size_t)w;
+        APP(" %s%02x/dac%02x%s", dev == 2 ? "hp" : dev == 1 ? "spk" : "ln", p->pin, p->nodes[p->n - 1],
+            (pw->pincaps & 4) ? ((sense >> 31) ? "+" : "-") : "");
     }
-    if (gpio_state[0] && left > 2)
-        ksnprintf(d, left, "; %s", gpio_state);
+    APP("; mute:%s hp:%s\n", automute ? "auto" : "off", hp_present ? "in" : "out");
+    /* line 4: pin configs and EAPD state */
+    APP("cfg");
+    for (int i = 0; i < npaths; i++)
+        APP(" %02x=%08x", paths[i].pin, wd[paths[i].pin].pincfg);
+    APP("; eapd");
+    for (int i = 0; i < npaths; i++)
+        if (wd[paths[i].pin].pincaps & (1u << 16))
+            APP(" %02x=%x", paths[i].pin, (get(paths[i].pin, 0xF0C, 0) >> 1) & 1);
+    APP("\n");
+    /* line 5: fixups and GPIO */
+    uint32_t gc = get(afg, V_GET_PARAM, P_GPIOCNT) & 0xFF;
+    APP("fix: %s", fixups[0] ? fixups : "none");
+    if (gc)
+        APP("; gpio n=%u data=%02x dir=%02x", gc, get(afg, V_GET_GPIO_DATA, 0) & 0xFF,
+            get(afg, V_GET_GPIO_DIR, 0) & 0xFF);
+    if (gpio_state[0])
+        APP("; %s", gpio_state);
 }
 
 static struct audio_ops hda_ops = {
@@ -751,10 +962,27 @@ static bool probe(const struct pci_dev *p)
     if (!bar)
         return false;
     pdev = *p;
+    skl_plus = is_skl_plus(p);
+    use_corb = true;
+    npaths = 0;
+    nvol = ndac = 0;
+    codec_desc[0] = 0;
     pci_enable_dma(p);
-    if (p->vendor == 0x8086)                                            /* Intel: traffic class 0 */
+    if (p->vendor == 0x8086) {                                          /* Intel: traffic class 0 (Linux TCSEL) */
         pci_write8(p, 0x44, pci_read8(p, 0x44) & 0xF8);
+        /* Linux hda_snoop = true: DEVC.NOSNOOP (0x78 bit 11) cleared; x86 DMA is coherent */
+        uint16_t devc = pci_read16(p, 0x78);
+        if (devc & (1u << 11))
+            pci_write16(p, 0x78, devc & ~(1u << 11));
+    }
     regs = mmio_map(bar, 0x4000);
+    if (!regs || r16(GCAP) == 0xFFFF) {
+        kprintf("hda: %04x:%04x registers read as all ones, controller unusable\n", p->vendor, p->device);
+        return false;
+    }
+    kprintf("hda: %04x:%04x class %02x%02x%02x subsys %08x%s, 64-bit DMA %s (buffers kept below 4 GiB)\n", p->vendor,
+            p->device, p->class_code, p->subclass, p->prog_if, pci_read32(p, 0x2C), skl_plus ? ", SKL+ PCH" : "",
+            (r16(GCAP) & 1) ? "capable" : "not supported");
     ksnprintf(devname, sizeof devname, "%s %04x:%04x", p->vendor == 0x8086 ? "Intel HDA" : "HD Audio",
               p->vendor, p->device);
 
@@ -778,8 +1006,14 @@ static bool probe(const struct pci_dev *p)
     for (cad = 0; cad < 15 && !ok; cad++) {
         if (!(st & (1u << cad)))
             continue;
-        uint32_t r;
-        if (!codec_cmd(0, v12(V_GET_PARAM, P_VENDOR), &r)) {
+        uint32_t r = 0;
+        bool answered = false;
+        for (int t = 0; t < 3 && !answered; t++) {                       /* codec may still be waking up */
+            answered = codec_cmd(0, v12(V_GET_PARAM, P_VENDOR), &r);
+            if (!answered)
+                mdelay(20);
+        }
+        if (!answered) {
             kprintf("hda: CORB/RIRB did not answer, trying immediate commands\n");
             use_corb = false;
             rings_stop();
@@ -818,11 +1052,36 @@ static bool probe(const struct pci_dev *p)
 void hda_init(void)
 {
     struct pci_dev list[8];
+    struct pci_dev other[4];
+    quirk_selftest();
     int n = pci_find_class(0x04, 0x03, 0x00, list, 8);
+    /* SKL+ PCHs report class 0403xx; prog-if 0x80 is the "DSP / vendor mode" variant, 0401xx the
+     * Intel SST/cAVS DSP.  Plain HDA registers still work when firmware left the DSP in legacy
+     * mode, so 0x80 is tried after the normal controllers; a DSP-only function cannot be used. */
+    int m = pci_find_class(0x04, 0x03, 0x80, other, 4);
+    for (int i = 0; i < m && n < 8; i++) {
+        if (other[i].vendor == 0x8086) {
+            kprintf("hda: %04x:%04x has class 040380 (Intel DSP mode); trying plain HDA registers\n",
+                    other[i].vendor, other[i].device);
+            list[n++] = other[i];
+        }
+    }
+    int dsp = pci_find_class(0x04, 0x01, 0x00, other, 4);
+    for (int i = 0; i < dsp; i++)
+        if (other[i].vendor == 0x8086)
+            kprintf("hda: %04x:%04x is an Intel audio DSP (class 0401), not usable by this driver\n",
+                    other[i].vendor, other[i].device);
     if (n <= 0) {
-        kprintf("hda: no High Definition Audio controller\n");
+        kprintf("hda: no High Definition Audio controller (sound disabled)\n");
         return;
     }
+    for (int i = 1; i < n; i++)                                         /* Intel (analog codec) before GPU HDMI */
+        if (list[i].vendor == 0x8086 && list[0].vendor != 0x8086) {
+            struct pci_dev t = list[0];
+            list[0] = list[i];
+            list[i] = t;
+            break;
+        }
     for (int i = 0; i < n; i++) {
         pci_claim(&list[i], "hda");
         if (probe(&list[i])) {

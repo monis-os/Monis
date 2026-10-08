@@ -333,7 +333,7 @@ struct audio_info {
     uint32_t syssnd;         /* WP-228: system sounds switch */
     uint32_t nstreams;       /* mixer streams in use */
     uint32_t nslots;         /* mixer stream slots (AUDIO_NSTREAMS) */
-    char     detail[200];    /* codec vendor/device/subsystem, output path, pin sense */
+    char     detail[560];    /* WP-234: controller/codec ids, fixups, pins, pin configs, jack, EAPD, GPIO (several lines) */
 };
 
 /* WP-228 mixer.  Up to AUDIO_NSTREAMS clients play at once; the kernel mixes them (with
