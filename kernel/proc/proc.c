@@ -75,10 +75,13 @@ static struct task *task_alloc(const char *name)
     t->tf = (struct regs *)(t->kstack + KSTACK_SIZE - sizeof(struct regs));
     memset(t->tf, 0, sizeof *t->tf);
     uint64_t *sp = (uint64_t *)t->tf;
-    *--sp = (uint64_t)isr_return;
+    *--sp = (uint64_t)task_first_run;     /* WP-246: releases the BKL, then falls into isr_return */
     for (int i = 0; i < 6; i++)
         *--sp = 0;
     t->ksp = (uint64_t)sp;
+    t->on_cpu = -1;
+    t->last_cpu = -1;
+    t->bkl_depth = 1;                    /* a new task is entered with the lock held, once */
     t->state = TASK_SLEEPING;
     return t;
 }
@@ -647,6 +650,7 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
         t->sighand = sighand_new();
     set_user_entry(t->tf, &img);
     t->state = TASK_READY;
+    sched_kick();
     task_link(t);
     return t->pid;
 }
@@ -691,6 +695,7 @@ int proc_fork(void)
         c->sigaltstack_flags = p->sigaltstack_flags;
     }
     c->state = TASK_READY;
+    sched_kick();
     task_link(c);
     return c->pid;
 }
@@ -829,6 +834,7 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
         c->clear_child_tid = child_tidptr;
 
     c->state = TASK_READY;
+    sched_kick();
     task_link(c);
 
     /* CLONE_VFORK: block until the child wakes us (proc_exec on a successful
@@ -846,8 +852,10 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
     if (err)
         return err;
     write_cr3(img.pml4);
+    mm_cpu_leave(current->mm);
     mm_unref(current);                   /* frees the old space, or drops a CLONE_VM share */
     current->mm = mm_new_with(img.pml4, img.vmas, img.brk);
+    mm_cpu_enter(current->mm);
     current->personality = img.personality;
     /* execve(2): caught handlers reset to SIG_DFL, the blocked mask and
      * sigaltstack survive, pending signals are dropped (WP-200). */
@@ -906,6 +914,7 @@ void task_exit(int code)
     t->fs = NULL;
     if (t->mm) {
         write_cr3(kernel_pml4);
+        mm_cpu_leave(t->mm);
         mm_unref(t);
     }
 
@@ -964,8 +973,10 @@ NORETURN void proc_exit_group(int code)
         if (o != t && o->tgid == t->tgid && o->state != TASK_ZOMBIE && o->state != TASK_DEAD) {
             o->killed = true;
             o->kill_code = code;
-            if (o->state == TASK_SLEEPING)
+            if (o->state == TASK_SLEEPING) {
                 o->state = TASK_READY;
+                sched_kick();
+            }
         }
     }
     sched_request();
@@ -1033,8 +1044,10 @@ int proc_kill(int pid, int sig)
                 continue;
             t->killed = true;
             t->kill_code = 128 + sig;
-            if (t->state == TASK_SLEEPING)
+            if (t->state == TASK_SLEEPING) {
                 t->state = TASK_READY;
+                sched_kick();
+            }
             n++;
         }
         sched_request();
@@ -1055,8 +1068,10 @@ int proc_tgkill(int tgid, int tid, int sig)
     if (t->personality == PERS_MONIS) {
         t->killed = true;
         t->kill_code = 128 + sig;
-        if (t->state == TASK_SLEEPING)
+        if (t->state == TASK_SLEEPING) {
             t->state = TASK_READY;
+            sched_kick();
+        }
         sched_request();
         return 0;
     }

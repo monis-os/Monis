@@ -4,6 +4,7 @@
 #include "lib.h"
 #include "arch.h"
 #include "sched.h"
+#include "smp.h"
 
 uint64_t kernel_pml4;
 static uint64_t hhdm_size;
@@ -91,7 +92,10 @@ int vmm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     uint64_t *pte = walk(pml4, va, true);
     if (!pte)
         return -1;
+    bool was_present = (*pte & PTE_P) != 0;
     *pte = (pa & PTE_ADDR) | flags | PTE_P;
+    if (was_present && va < USER_TOP)
+        tlb_note(pml4);                    /* WP-246: remap or permission change: other CPUs may cache the old PTE */
     if (vmm_current() == (pml4 & PTE_ADDR))
         invlpg(va);
     return 0;
@@ -104,6 +108,8 @@ uint64_t vmm_unmap(uint64_t pml4, uint64_t va)
         return 0;
     uint64_t pa = *pte & PTE_ADDR;
     *pte = 0;
+    if (va < USER_TOP)
+        tlb_note(pml4);                    /* WP-246: shoot down before the caller frees the frame */
     if (vmm_current() == (pml4 & PTE_ADDR))
         invlpg(va);
     return pa;
@@ -227,6 +233,7 @@ uint64_t vmm_clone_space(uint64_t src)
     }
     if (vmm_current() == (src & PTE_ADDR))
         write_cr3(src);                    /* reload CR3: parent's now-COW PTEs must be re-walked */
+    tlb_note(src);                         /* WP-246: threads of the parent on other CPUs may cache writable PTEs */
     return dst;
 }
 
@@ -255,6 +262,7 @@ bool vmm_resolve_cow(uint64_t pml4, uint64_t va)
             return false;                              /* OOM: let the caller kill the task */
         memcpy(P2V(np), P2V(frame), PAGE_SIZE);
         *pte = (np & PTE_ADDR) | flags | PTE_P;
+        tlb_note(pml4);                                /* WP-246: other CPUs may still read the old frame */
         page_unref(frame);
     }
     if (vmm_current() == (pml4 & PTE_ADDR))

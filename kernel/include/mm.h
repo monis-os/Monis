@@ -90,7 +90,8 @@ struct mm {
     struct vma *vmas;           /* sorted VMA list (WP-193) */
     uint64_t brk_start, brk;
     uint64_t mmap_next;         /* bump allocator for linux_syscall's anonymous mmap() */
-    int users;                  /* thread-group refcount */
+    int users;                  /* thread-group refcount (atomic since WP-246) */
+    uint64_t cpu_mask;          /* WP-246: CPUs whose current task uses this space (atomic) */
 };
 
 struct mm *mm_new(void);                                   /* fresh empty space, users=1 */

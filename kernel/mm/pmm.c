@@ -4,6 +4,7 @@
 #include "multiboot2.h"
 #include "prof.h"
 #include "arch.h"
+#include "smp.h"
 
 #define MAX_PHYS (64ULL << 30)            /* manage at most 64 GiB */
 
@@ -167,7 +168,7 @@ uint64_t pmm_alloc_zero(void)
     return p;
 }
 
-void pmm_free(uint64_t phys)
+void pmm_free_now(uint64_t phys)
 {
     uint64_t pfn = phys / PAGE_SIZE;
     if (phys & (PAGE_SIZE - 1) || pfn >= max_pfn || !frame_used(pfn)) {
@@ -186,12 +187,20 @@ void pmm_free(uint64_t phys)
         hint = pfn;
 }
 
+/* WP-246: a frame whose last PTE was just removed must not be reused before every CPU that may still cache
+ * the translation has flushed it; while a shootdown is pending the free is deferred to tlb_sync(). */
+void pmm_free(uint64_t phys)
+{
+    if (!tlb_defer_free(phys))
+        pmm_free_now(phys);
+}
+
 void page_ref(uint64_t phys)
 {
     uint64_t pfn = phys / PAGE_SIZE;
     if (pfn >= max_pfn)
         return;                            /* not pmm-managed (MMIO/framebuffer): no-op */
-    pages[pfn].refs++;
+    __atomic_add_fetch(&pages[pfn].refs, 1, __ATOMIC_ACQ_REL);
 }
 
 void page_unref(uint64_t phys)
@@ -199,9 +208,10 @@ void page_unref(uint64_t phys)
     uint64_t pfn = phys / PAGE_SIZE;
     if (pfn >= max_pfn)
         return;                            /* not pmm-managed: nothing to release */
-    if (pages[pfn].refs > 1) {
-        pages[pfn].refs--;
-        return;
+    uint32_t old = __atomic_load_n(&pages[pfn].refs, __ATOMIC_ACQUIRE);
+    while (old > 1) {
+        if (__atomic_compare_exchange_n(&pages[pfn].refs, &old, old - 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return;
     }
     pmm_free(phys);
 }

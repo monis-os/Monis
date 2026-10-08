@@ -1,0 +1,300 @@
+/* WP-246: SMP stage 2. The Big Kernel Lock, TLB shootdown and the reschedule kick.
+ *
+ * Invariant: at most one CPU executes kernel code at a time. Whoever does holds the BKL, so every
+ * "interrupts are off, nobody else is running" assumption of the single-CPU kernel stays true. User code
+ * runs on all CPUs in parallel. The lock is a fair ticket spinlock with an owner CPU id; the nesting depth
+ * is per task (task->bkl_depth, mirrored in struct cpu while the task runs) because schedule() keeps the
+ * lock held across a task switch.
+ *
+ * Code that runs WITHOUT the lock and therefore touches nothing but its own per-CPU data and atomics:
+ * the TLB shootdown IPI (0xF1), the reschedule IPI (0xF0), the panic NMI, the idle AP's LAPIC timer tick
+ * and the spin loop of bkl_enter itself. */
+#include "smp.h"
+#include "sched.h"
+#include "mm.h"
+#include "lib.h"
+#include "hw.h"
+#include "drivers.h"
+#include "arch.h"
+
+extern int ncpu_slots;                 /* smp.c: cpus[0..n) have been used */
+extern bool in_panic;
+
+static volatile uint32_t bkl_next;
+static volatile uint32_t bkl_serving;
+static volatile int bkl_owner = -1;
+static volatile uint64_t bkl_owner_ctx;
+static uint64_t bkl_t_acq;
+static int bkl_cur_site;
+
+/* ---- statistics (written only by the lock holder) ---- */
+#define NSITES 64
+struct bkl_site { uint64_t ctx, count, spin, hold; };
+static struct bkl_site sites[NSITES];
+static uint64_t st_acq, st_contended, st_spin, st_spin_max, st_hold, st_hold_max;
+static uint64_t st_shootdowns, st_shoot_cycles, st_shoot_ipis, st_kicks, st_deferred_frames;
+
+static int site_for(uint64_t ctx)
+{
+    unsigned h = (unsigned)((ctx ^ (ctx >> 17) ^ (ctx >> 41)) * 2654435761u) % NSITES;
+    for (int k = 0; k < NSITES; k++) {
+        struct bkl_site *s = &sites[(h + (unsigned)k) % NSITES];
+        if (s->count == 0 || s->ctx == ctx) {
+            s->ctx = ctx;
+            return (int)((h + (unsigned)k) % NSITES);
+        }
+    }
+    return 0;      /* table full: lump into slot 0 */
+}
+
+/* ---- tiny lock for raw diagnostics from lock-free paths ---- */
+static volatile int raw_lock;
+static void raw_print(const char *s)
+{
+    while (__atomic_exchange_n(&raw_lock, 1, __ATOMIC_ACQUIRE))
+        cpu_relax();
+    serial_write(s, strlen(s));
+    __atomic_store_n(&raw_lock, 0, __ATOMIC_RELEASE);
+}
+
+static uint64_t watchdog_cycles(void)
+{
+    return cpu.tsc_mhz ? (uint64_t)cpu.tsc_mhz * 2000000ULL : 0;
+}
+
+static void ctx_text(uint64_t ctx, char *out, size_t n)
+{
+    switch (ctx >> 56) {
+    case 1: ksnprintf(out, n, "%s syscall %lu", ((ctx >> 48) & 0xFF) ? "linux" : "monis", (unsigned long)(ctx & 0xFFFFFFFFULL)); break;
+    case 2: ksnprintf(out, n, "vector 0x%lx", (unsigned long)(ctx & 0xFFFF)); break;
+    case 3: ksnprintf(out, n, "idle wake"); break;
+    case 4: ksnprintf(out, n, "boot"); break;
+    default: ksnprintf(out, n, "?"); break;
+    }
+}
+
+static NORETURN void bkl_watchdog(struct cpu *c, uint64_t waited)
+{
+    char buf[256], ctx[48];
+    int owner = bkl_owner;
+    ctx_text(bkl_owner_ctx, ctx, sizeof ctx);
+    ksnprintf(buf, sizeof buf, "\nBKL WATCHDOG: CPU %d spun %lu ms; owner CPU %d, entered via %s, owner task %d\n",
+              c->id, (unsigned long)(waited / ((uint64_t)cpu.tsc_mhz * 1000)), owner, ctx,
+              (owner >= 0 && cpus[owner].cur) ? cpus[owner].cur->pid : -1);
+    raw_print(buf);
+    panic("BKL watchdog: CPU %d waited more than 2 s; held by CPU %d (%s)", c->id, owner, ctx);
+}
+
+bool bkl_held(void)
+{
+    return bkl_owner == this_cpu()->id;
+}
+
+void bkl_enter(uint64_t ctx)
+{
+    struct cpu *c = this_cpu();
+    if (bkl_owner == c->id) {
+        c->bkl_depth++;
+        return;
+    }
+    uint64_t t0 = rdtsc();
+    uint64_t limit = watchdog_cycles();
+    uint32_t my = __atomic_fetch_add(&bkl_next, 1, __ATOMIC_ACQUIRE);
+    bool contended = __atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE) != my;
+    uint32_t spins = 0;
+    while (__atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE) != my) {
+        cpu_relax();
+        if (c->flush_pending)
+            tlb_flush_if_pending();
+        if (limit && (++spins & 0x3FF) == 0 && rdtsc() - t0 > limit && !in_panic)
+            bkl_watchdog(c, rdtsc() - t0);
+    }
+    uint64_t t1 = rdtsc();
+    bkl_owner = c->id;
+    bkl_owner_ctx = ctx;
+    bkl_t_acq = t1;
+    c->bkl_depth = 1;
+
+    uint64_t spin = t1 - t0;
+    st_acq++;
+    if (contended)
+        st_contended++;
+    st_spin += spin;
+    if (spin > st_spin_max)
+        st_spin_max = spin;
+    int si = site_for(ctx);
+    sites[si].count++;
+    sites[si].spin += spin;
+    bkl_cur_site = si;
+}
+
+void bkl_exit(void)
+{
+    struct cpu *c = this_cpu();
+    if (bkl_owner != c->id)
+        panic("bkl_exit on CPU %d without the lock (owner %d)", c->id, bkl_owner);
+    if (--c->bkl_depth)
+        return;
+    tlb_sync();
+    uint64_t hold = rdtsc() - bkl_t_acq;
+    st_hold += hold;
+    if (hold > st_hold_max)
+        st_hold_max = hold;
+    sites[bkl_cur_site].hold += hold;
+    bkl_owner = -1;
+    __atomic_store_n(&bkl_serving, bkl_serving + 1, __ATOMIC_RELEASE);
+}
+
+int bkl_stats_text(char *buf, size_t n)
+{
+    uint64_t mhz = cpu.tsc_mhz ? cpu.tsc_mhz : 1;
+    int w = ksnprintf(buf, n,
+        "bkl: acquisitions %lu, contended %lu, spin %lu us total, max spin %lu us, hold %lu us total, max hold %lu us\n"
+        "tlb: shootdowns %lu (%lu ipis, %lu us), deferred frees %lu; resched kicks %lu\n",
+        (unsigned long)st_acq, (unsigned long)st_contended, (unsigned long)(st_spin / mhz),
+        (unsigned long)(st_spin_max / mhz), (unsigned long)(st_hold / mhz), (unsigned long)(st_hold_max / mhz),
+        (unsigned long)st_shootdowns, (unsigned long)st_shoot_ipis, (unsigned long)(st_shoot_cycles / mhz),
+        (unsigned long)st_deferred_frames, (unsigned long)st_kicks);
+    /* top 5 entry points by total spin time (the waiters) and by hold time (the holders) */
+    for (int pass = 0; pass < 2; pass++) {
+        w += ksnprintf(buf + w, n - w, pass ? "top holders (hold us / count):\n" : "top waiters (spin us / count):\n");
+        bool used[NSITES] = { 0 };
+        for (int k = 0; k < 5; k++) {
+            int best = -1;
+            uint64_t bv = 0;
+            for (int i = 0; i < NSITES; i++) {
+                uint64_t v = pass ? sites[i].hold : sites[i].spin;
+                if (!used[i] && sites[i].count && v > bv) {
+                    bv = v;
+                    best = i;
+                }
+            }
+            if (best < 0)
+                break;
+            used[best] = true;
+            char ctx[48];
+            ctx_text(sites[best].ctx, ctx, sizeof ctx);
+            w += ksnprintf(buf + w, n - w, "  %-22s %10lu us %10lu\n", ctx, (unsigned long)(bv / mhz),
+                           (unsigned long)sites[best].count);
+        }
+    }
+    return w;
+}
+
+/* ---- TLB shootdown ---- */
+#define DEFER_MAX 1024
+static uint64_t tlb_pending;                 /* CPUs that may hold stale translations (BKL protected) */
+static uint64_t deferred[DEFER_MAX];
+static int ndeferred;
+
+void mm_cpu_enter(struct mm *mm)
+{
+    if (mm)
+        __atomic_fetch_or(&mm->cpu_mask, 1ULL << this_cpu()->id, __ATOMIC_ACQ_REL);
+}
+
+void mm_cpu_leave(struct mm *mm)
+{
+    if (mm)
+        __atomic_fetch_and(&mm->cpu_mask, ~(1ULL << this_cpu()->id), __ATOMIC_ACQ_REL);
+}
+
+void tlb_note(uint64_t pml4)
+{
+    if (ncpus_online < 2)
+        return;
+    pml4 &= PTE_ADDR;
+    int me = this_cpu()->id;
+    uint64_t mask = 0;
+    for (int i = 0; i < ncpu_slots; i++) {
+        if (i == me || !cpus[i].online)
+            continue;
+        struct task *t = cpus[i].cur;
+        if (t && t->mm && t->mm->pml4 == pml4)
+            mask |= 1ULL << i;
+    }
+    tlb_pending |= mask;
+}
+
+void tlb_flush_if_pending(void)
+{
+    struct cpu *c = this_cpu();
+    if (c->flush_pending) {
+        write_cr3(read_cr3());
+        __atomic_store_n(&c->flush_pending, 0, __ATOMIC_RELEASE);
+    }
+}
+
+void tlb_ipi_handler(void)
+{
+    tlb_flush_if_pending();
+}
+
+bool tlb_defer_free(uint64_t phys)
+{
+    if (!tlb_pending)
+        return false;
+    if (ndeferred == DEFER_MAX) {
+        tlb_sync();
+        return false;
+    }
+    deferred[ndeferred++] = phys;
+    st_deferred_frames++;
+    return true;
+}
+
+extern void pmm_free_now(uint64_t phys);
+
+void tlb_sync(void)
+{
+    uint64_t mask = tlb_pending;
+    if (mask) {
+        uint64_t t0 = rdtsc();
+        tlb_pending = 0;
+        for (int i = 0; i < ncpu_slots; i++)
+            if (mask & (1ULL << i))
+                __atomic_store_n(&cpus[i].flush_pending, 1, __ATOMIC_SEQ_CST);
+        for (int i = 0; i < ncpu_slots; i++)
+            if (mask & (1ULL << i)) {
+                smp_ipi(i, TLBFLUSH_VECTOR);
+                st_shoot_ipis++;
+            }
+        uint64_t limit = watchdog_cycles();
+        for (int i = 0; i < ncpu_slots; i++) {
+            if (!(mask & (1ULL << i)))
+                continue;
+            uint32_t spins = 0;
+            while (__atomic_load_n(&cpus[i].flush_pending, __ATOMIC_ACQUIRE)) {
+                cpu_relax();
+                tlb_flush_if_pending();
+                if (limit && (++spins & 0x3FF) == 0 && rdtsc() - t0 > limit && !in_panic) {
+                    char buf[96];
+                    ksnprintf(buf, sizeof buf, "\nTLB SHOOTDOWN: CPU %d did not acknowledge\n", i);
+                    raw_print(buf);
+                    panic("TLB shootdown: CPU %d never acknowledged the flush", i);
+                }
+            }
+        }
+        st_shootdowns++;
+        st_shoot_cycles += rdtsc() - t0;
+    }
+    for (int i = 0; i < ndeferred; i++)
+        pmm_free_now(deferred[i]);
+    ndeferred = 0;
+}
+
+/* ---- reschedule kick ---- */
+void sched_kick(void)
+{
+    if (ncpus_online < 2)
+        return;
+    int me = this_cpu()->id;
+    for (int i = 0; i < ncpu_slots; i++) {
+        if (i != me && cpus[i].online && cpus[i].idle_flag) {
+            cpus[i].idle_flag = 0;          /* the next wakeup goes to another idle CPU */
+            st_kicks++;
+            smp_ipi(i, RESCHED_VECTOR);
+            return;
+        }
+    }
+}

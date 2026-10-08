@@ -1,5 +1,7 @@
-/* Preemptive round-robin scheduler. The kernel itself is not preemptible:
- * it runs with interrupts disabled except in the idle loop and in user mode. */
+/* Preemptive round-robin scheduler. The kernel itself is not preemptible: it runs with interrupts disabled
+ * except in the idle loop and in user mode. WP-246: it also runs under the Big Kernel Lock (arch/bkl.c), so
+ * the scheduler data below is still touched by one CPU at a time. schedule() keeps the lock held across a
+ * task switch; each CPU has its own idle task. */
 #include "sched.h"
 #include "net.h"
 #include "audio.h"
@@ -15,7 +17,7 @@
 
 struct task *task_list;
 
-static struct task idle_task;
+static struct task idle_task;                    /* the boot CPU's idle task; the APs' are in cpu->idle */
 /* WP-244: the scheduler globals that are per CPU live in struct cpu; the BSP is cpus[0]. */
 #define need_resched (this_cpu()->need_resched)
 #define slice_start  (this_cpu()->slice_start)
@@ -24,12 +26,16 @@ static char sleep_chan;               /* wait channel for timed sleeps */
 char poll_chan;                       /* wait channel of poll/select/epoll waiters (WP-203) */
 static struct task *reap_pending;     /* a TASK_DEAD thread freed once we're off its kstack */
 
+#define is_idle(t) ((t)->pid == 0)
+
 void sched_init(void)
 {
     memset(&idle_task, 0, sizeof idle_task);
     idle_task.pid = 0;
     strlcpy(idle_task.name, "kernel", sizeof idle_task.name);
     idle_task.state = TASK_RUNNING;
+    idle_task.on_cpu = 0;
+    idle_task.last_cpu = 0;
     memcpy(idle_task.fpu, fpu_default_state, sizeof idle_task.fpu);
     this_cpu()->idle = &idle_task;
     current = &idle_task;
@@ -43,20 +49,28 @@ void sched_request(void)
 
 static struct task *pick_next(void)
 {
+    struct cpu *c = this_cpu();
     struct task *start = current->next ? current->next : task_list;
-    struct task *t = start;
+    struct task *t = start, *best = NULL;
     do {
-        if (t != &idle_task && t->state == TASK_READY)
-            return t;
+        if (!is_idle(t) && t->state == TASK_READY && (t->on_cpu < 0 || t->on_cpu == c->id)) {
+            if (t->last_cpu == c->id || t->last_cpu < 0 || ncpus_online < 2)
+                return t;                       /* cache warm here (or no history) */
+            if (!best)
+                best = t;                       /* fall back to the first runnable task of another CPU */
+        }
         t = t->next ? t->next : task_list;
     } while (t != start);
-    if (current != &idle_task && current->state == TASK_RUNNING)
+    if (best)
+        return best;
+    if (!is_idle(current) && current->state == TASK_RUNNING)
         return current;
-    return &idle_task;
+    return c->idle;
 }
 
 void schedule(void)
 {
+    struct cpu *c = this_cpu();
     /* Free a TASK_DEAD thread from a previous call: we're guaranteed to no
      * longer be running on its kernel stack by the time schedule() is
      * called again (WP-195). */
@@ -78,6 +92,9 @@ void schedule(void)
     else if (prev->state == TASK_RUNNING)
         prev->state = TASK_READY;
     next->state = TASK_RUNNING;
+    prev->on_cpu = -1;
+    next->on_cpu = c->id;
+    next->last_cpu = c->id;
     current = next;
 
     if (next->kstack)
@@ -85,6 +102,8 @@ void schedule(void)
     /* Threads sharing a struct mm (CLONE_VM) never need a CR3 reload between
      * each other (WP-195). */
     if (next->mm != prev->mm) {
+        mm_cpu_leave(prev->mm);
+        mm_cpu_enter(next->mm);
         uint64_t cr3 = next->mm ? next->mm->pml4 : kernel_pml4;
         if (vmm_current() != cr3)
             write_cr3(cr3);
@@ -95,7 +114,27 @@ void schedule(void)
     wrmsr(0xC0000100, next->fs_base);
     prev->gs_base = rdmsr(0xC0000102);   /* MSR_KERNEL_GS_BASE: the user GS base while in the kernel (swapgs) */
     wrmsr(0xC0000102, next->gs_base);
+    /* The BKL stays held across the switch; only the nesting depth belongs to the task. */
+    prev->bkl_depth = c->bkl_depth;
+    c->bkl_depth = next->bkl_depth;
     context_switch(&prev->ksp, next->ksp);
+    /* We may be on another CPU now: nothing cached from before the switch may be used below. */
+}
+
+/* A new task's first instruction (isr.asm task_first_run): it owes the lock one release. */
+void sched_first_run(void)
+{
+    bkl_exit();
+}
+
+/* LAPIC timer on an AP: charge the running task and end its slice. */
+void sched_tick_ap(void)
+{
+    if (!current || is_idle(current))
+        return;
+    current->cpu_ticks++;
+    if (timer_ticks() - slice_start >= TIME_SLICE_MS)
+        need_resched = true;
 }
 
 void sched_tick(struct regs *r)
@@ -108,9 +147,10 @@ void sched_tick(struct regs *r)
             t->wake_tick = 0;
             t->state = TASK_READY;
             need_resched = true;
+            sched_kick();
         }
     }
-    if (current != &idle_task && now - slice_start >= TIME_SLICE_MS)
+    if (!is_idle(current) && now - slice_start >= TIME_SLICE_MS)
         need_resched = true;
     signal_itimer_tick(now);
     timerfd_tick(now);
@@ -141,7 +181,8 @@ void sched_user_return(struct regs *r)
 {
     if (current->killed)
         task_exit(current->kill_code);
-    usb_deferred();                     /* WP-233: xHCI hot plug and error recovery (no-op without work) */
+    if (this_cpu()->id == 0)
+        usb_deferred();                 /* WP-233: xHCI hot plug and error recovery (BSP only) */
     if (need_resched)
         schedule();
     if (current->killed)
@@ -166,6 +207,7 @@ void wakeup(void *chan)
         if (t->state == TASK_SLEEPING && (t->wait_chan == chan || t->wait_chan == &poll_chan)) {
             t->state = TASK_READY;
             need_resched = true;
+            sched_kick();
         }
     }
 }
@@ -192,22 +234,36 @@ int task_count(void)
 {
     int n = 0;
     for (struct task *t = task_list; t; t = t->next)
-        if (t != &idle_task && t->state != TASK_ZOMBIE)
+        if (!is_idle(t) && t->state != TASK_ZOMBIE)
             n++;
     return n;
 }
 
+/* Every CPU ends up here (the BSP from kmain, an AP from ap_main) holding the BKL. The lock is dropped for
+ * `sti; hlt` and taken again before anything looks at scheduler state, so a wakeup on another CPU either
+ * happened before our schedule() (we see the task) or after idle_flag was published (we get the IPI). */
 void idle_loop(void)
 {
     for (;;) {
-        persist_tick();
-        usb_deferred();                 /* WP-233: xHCI hot plug and error recovery */
-        uint64_t i0 = rdtsc(), q0 = prof_irq_total();
+        struct cpu *c = this_cpu();
+        if (c->id == 0) {
+            persist_tick();
+            usb_deferred();             /* WP-233: xHCI hot plug and error recovery (BSP only) */
+        }
+        schedule();                     /* may run other tasks and come back here, possibly on the same CPU */
+        c = this_cpu();
+        uint64_t i0 = rdtsc(), q0 = c->id == 0 ? prof_irq_total() : 0;
+        c->idle_flag = 1;
+        bkl_exit();
         sti();
         hlt();
         cli();
-        uint64_t iw = rdtsc() - i0, iq = prof_irq_total() - q0;
-        prof_idle(iw > iq ? iw - iq : 0);
-        schedule();
+        bkl_enter(BKL_CTX_IDLE);
+        c = this_cpu();
+        c->idle_flag = 0;
+        if (c->id == 0) {
+            uint64_t iw = rdtsc() - i0, iq = prof_irq_total() - q0;
+            prof_idle(iw > iq ? iw - iq : 0);
+        }
     }
 }

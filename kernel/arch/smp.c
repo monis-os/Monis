@@ -9,6 +9,7 @@
 #include "mm.h"
 #include "fs.h"
 #include "multiboot2.h"
+#include "sched.h"
 
 /* ---- trampoline (ap_tramp.asm) and boot page tables (boot.asm) ---- */
 extern char ap_tramp_start[], ap_tramp_end[];
@@ -23,7 +24,8 @@ _Static_assert(__builtin_offsetof(struct cpu, user_rsp) == CPU_OFF_USER_RSP, "cp
 
 int ncpus_online = 1;                    /* CPUs that run code (the BSP counts) */
 int ncpus_found = 1;                     /* CPUs the firmware listed */
-static int nslots = 1;                   /* cpus[0..nslots) have been used; some may have failed to start */
+int ncpu_slots = 1;                       /* cpus[0..n) have been used; some may have failed to start */
+#define nslots ncpu_slots
 
 /* ---- what the MADT says ---- */
 struct madt_cpu { uint32_t apic_id; uint32_t uid; bool enabled; };
@@ -232,10 +234,15 @@ void ap_main(uint32_t idx)
     lapic_enable_local(false);
     lapic_start_timer();
     __atomic_store_n(&c->online, 1, __ATOMIC_RELEASE);
-    for (;;) {                       /* S1: nothing to do but count LAPIC timer ticks */
-        sti();
-        hlt();
-    }
+    /* WP-246: wait (interrupts off, so the LAPIC timer cannot fire into a BKL the boot code holds for
+     * seconds) until the BSP says the scheduler is up, then become an ordinary CPU with an idle task. */
+    while (!__atomic_load_n(&smp_go, __ATOMIC_ACQUIRE))
+        cpu_relax();
+    c->cur = c->idle;
+    c->slice_start = timer_ticks();
+    lapic_start_timer();
+    bkl_enter(BKL_CTX_IDLE);
+    idle_loop();
 }
 
 /* First C code of an AP: still on the boot page tables and the shared bootstrap stack. */
@@ -278,6 +285,16 @@ static bool ap_alloc(struct cpu *c)
     c->idle_stack_size = AP_STACK_SIZE;
     c->df_stack = (uint8_t *)ALIGN_UP((uint64_t)d, 16);
     c->nmi_stack = (uint8_t *)ALIGN_UP((uint64_t)n, 16);
+    struct task *it = kzalloc(sizeof *it);       /* WP-246: this CPU's idle task */
+    if (!it)
+        return false;
+    it->pid = 0;
+    ksnprintf(it->name, sizeof it->name, "idle/%d", c->id);
+    it->state = TASK_RUNNING;
+    it->on_cpu = c->id;
+    it->last_cpu = c->id;
+    memcpy(it->fpu, fpu_default_state, sizeof it->fpu);
+    c->idle = it;
     return true;
 }
 
@@ -321,6 +338,7 @@ void smp_early_init(void)
     cpus[0].id = 0;
     wrmsr(0xC0000101, (uint64_t)&cpus[0]);    /* kernel GS base, so `current` works from here on */
     wrmsr(0xC0000102, 0);
+    bkl_enter(BKL_CTX_BOOT);                  /* WP-246: the boot code owns the kernel until the first idle */
 }
 
 static int parse_uint(const char *s)
@@ -421,7 +439,17 @@ void smp_init(void)
 
 int smp_cpus_for_tasks(void)
 {
-    return 1;               /* S1: tasks still run on the BSP only. S2 returns ncpus_online here. */
+    return ncpus_online;    /* WP-246: tasks run on every online CPU */
+}
+
+volatile uint32_t smp_go;
+
+/* Send a fixed-vector IPI to the CPU in slot `cpu`. Callers hold the BKL (the ICR is a shared resource). */
+void smp_ipi(int cpu, uint8_t vector)
+{
+    if (!lapic_ready || cpu < 0 || cpu >= nslots)
+        return;
+    lapic_send(cpus[cpu].apic_id, 0x4000 | vector);
 }
 
 void smp_panic_stop(void)

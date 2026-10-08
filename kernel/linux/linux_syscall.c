@@ -1059,7 +1059,7 @@ void linux_syscall(struct regs *r)
         ret = 0;
         break;
     case LINUX_SYS_getcpu:
-        if (a1 && lok(a1, 4, true)) *(uint32_t *)a1 = 0;
+        if (a1 && lok(a1, 4, true)) *(uint32_t *)a1 = (uint32_t)this_cpu()->id;
         if (a2 && lok(a2, 4, true)) *(uint32_t *)a2 = 0;
         ret = 0;
         break;

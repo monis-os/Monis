@@ -31,7 +31,11 @@ isr_stub_ %+ i:
     push qword 0
 %endif
     push qword i
+%if i == 2 || i == 8 || i == 18
+    jmp isr_common_paranoid         ; NMI, double fault, machine check: GS may be either value
+%else
     jmp isr_common
+%endif
 %assign i i + 1
 %endrep
 
@@ -82,6 +86,67 @@ isr_return:
     swapgs
 .to_kernel:
     iretq
+
+; WP-246: paranoid entry for NMI (also #DF and #MC). These can hit in the swapgs windows of the syscall
+; entry or of isr_return, so the frame CS says nothing about which GS base is live. Ask the MSR: the kernel
+; GS base is a kernel address (sign bit set), a user GS base never is. frame.err records whether we swapped.
+isr_common_paranoid:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov ecx, 0xC0000101
+    rdmsr
+    test edx, edx
+    js .kernel_gs
+    swapgs
+    mov qword [rsp + 128], 1
+    jmp .go
+.kernel_gs:
+    mov qword [rsp + 128], 0
+.go:
+    cld
+    mov rdi, rsp
+    call isr_dispatch
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    cmp qword [rsp + 8], 0
+    je .no_swap
+    swapgs
+.no_swap:
+    add rsp, 16
+    iretq
+
+; First instruction of a new task: it was never inside isr_dispatch, so it still owes the BKL one release.
+global task_first_run
+extern sched_first_run
+task_first_run:
+    call sched_first_run
+    jmp isr_return
 
 ; `syscall` instruction entry (Linux programs use it; Monis programs may too).
 ; SFMASK clears IF, so nothing can interrupt us before we are on the kernel stack.

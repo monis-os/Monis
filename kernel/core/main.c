@@ -299,5 +299,6 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     } else {
         kputs("\n");
     }
+    __atomic_store_n(&smp_go, 1, __ATOMIC_RELEASE);   /* WP-246: the other CPUs may start scheduling now */
     idle_loop();
 }

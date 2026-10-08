@@ -41,6 +41,11 @@ struct cpu {
     uint8_t *nmi_stack;               /* IST2 */
     uint8_t *idle_stack;              /* base of the idle/boot stack */
     uint64_t idle_stack_size;
+    /* WP-246 (stage 2) */
+    uint32_t bkl_depth;               /* BKL nesting of the task running here (swapped by schedule()) */
+    volatile uint32_t idle_flag;      /* 1 while this CPU sits in hlt without the BKL (kick target)     */
+    volatile uint32_t flush_pending;  /* TLB shootdown requested by the BKL holder                      */
+    volatile uint32_t resched_ipis;   /* reschedule IPIs received (statistics)                          */
 };
 
 #define CPU_OFF_SELF        0
@@ -83,3 +88,30 @@ void lapic_eoi(void);
 #define LAPIC_TIMER_VECTOR 0xFE
 #define LAPIC_SPURIOUS_VECTOR 0xFF
 #define LAPIC_TIMER_HZ 250
+
+/* ---- WP-246: Big Kernel Lock, TLB shootdown, IPIs (kernel/arch/bkl.c) ---- */
+#define RESCHED_VECTOR 0xF0
+#define TLBFLUSH_VECTOR 0xF1
+
+/* Entry context for the BKL statistics: kind in bits 56+, value below. */
+#define BKL_CTX_SYSCALL(lx, nr) ((1ULL << 56) | ((uint64_t)(lx) << 48) | ((nr) & 0xFFFFFFFFULL))
+#define BKL_CTX_VECTOR(v)       ((2ULL << 56) | (v))
+#define BKL_CTX_IDLE            (3ULL << 56)
+#define BKL_CTX_BOOT            (4ULL << 56)
+
+void bkl_enter(uint64_t ctx);         /* take the lock, or deepen the nesting if this CPU already holds it */
+void bkl_exit(void);                  /* leave one level; the last one syncs TLB shootdowns and unlocks */
+bool bkl_held(void);                  /* does this CPU hold the lock? */
+int  bkl_stats_text(char *buf, size_t n);
+extern volatile uint32_t smp_go;      /* set by the BSP when the scheduler may run on the APs */
+
+void smp_ipi(int cpu, uint8_t vector);
+void sched_kick(void);                /* a task became runnable: wake one idle CPU with the reschedule IPI */
+void tlb_note(uint64_t pml4);         /* PTEs of this address space were removed or downgraded */
+void tlb_sync(void);                  /* shootdown for everything noted, then free the deferred frames */
+bool tlb_defer_free(uint64_t phys);   /* true: the frame will be freed by tlb_sync() */
+void tlb_ipi_handler(void);           /* vector 0xF1, lock free */
+void tlb_flush_if_pending(void);      /* serviced from the BKL spin loop */
+struct mm;
+void mm_cpu_enter(struct mm *mm);
+void mm_cpu_leave(struct mm *mm);

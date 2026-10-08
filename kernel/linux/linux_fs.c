@@ -174,6 +174,13 @@ static struct file *proc_gen(const char *path, const char *rest)
         if (!buf)
             return NULL;
         w = smp_cpuinfo_text(buf, 16384, true);
+    } else if (!strcmp(path, "/sys/devices/system/cpu/online") || !strcmp(path, "/sys/devices/system/cpu/possible") ||
+               !strcmp(path, "/sys/devices/system/cpu/present")) {
+        /* WP-246: the same count sysconf(_SC_NPROCESSORS_ONLN), sched_getaffinity and /proc/cpuinfo report */
+        int n = smp_cpus_for_tasks();
+        w = n > 1 ? ksnprintf(buf, 2048, "0-%d\n", n - 1) : ksnprintf(buf, 2048, "0\n");
+    } else if (!strcmp(path, "/sys/devices/system/cpu/kernel_max")) {
+        w = ksnprintf(buf, 2048, "%d\n", MAX_CPUS - 1);
     } else if (!strcmp(path, "/proc/usbstat"))
         w = usb_stat_text(buf, 2048);
     else if (!strcmp(path, "/proc/meminfo")) {

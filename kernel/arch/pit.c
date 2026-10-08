@@ -4,9 +4,15 @@
 
 static volatile uint64_t ticks;
 
+void pit_tick_early(void)
+{
+    __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED);
+    pic_eoi(0);
+}
+
 static void pit_irq(struct regs *r)
 {
-    ticks++;
+    /* WP-246: ticks++ and the PIC EOI happened in pit_tick_early(), before the BKL wait */
     sched_tick(r);
 }
 

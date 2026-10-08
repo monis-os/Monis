@@ -316,10 +316,9 @@ static void details_view(struct regs *r, const char *msg)
 static NORETURN void panic_screen(struct regs *r, const char *msg)
 {
     cli();
-    if (in_panic)
+    if (__atomic_exchange_n(&in_panic, true, __ATOMIC_ACQ_REL))
         for (;;)
             hlt();
-    in_panic = true;
     smp_panic_stop();                  /* WP-244: NMI the other CPUs; their NMI stub halts them */
 
     /* the full dump goes to the serial port and the kernel log first, as it always did */

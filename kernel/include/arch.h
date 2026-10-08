@@ -111,4 +111,5 @@ static inline void fpu_restore(const void *area) { __asm__ volatile("fxrstor64 (
 
 /* isr.asm / switch.asm */
 extern void isr_return(void);
+extern void task_first_run(void);
 void context_switch(uint64_t *save_sp, uint64_t load_sp);

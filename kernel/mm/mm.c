@@ -65,7 +65,7 @@ struct mm *mm_fork(struct task *child, struct task *parent)
 void mm_ref(struct mm *mm)
 {
     if (mm)
-        mm->users++;
+        __atomic_add_fetch(&mm->users, 1, __ATOMIC_ACQ_REL);
 }
 
 /* Drops t->mm's reference; frees the vma list and the address space itself
@@ -75,7 +75,7 @@ void mm_unref(struct task *t)
     struct mm *mm = t->mm;
     if (!mm)
         return;
-    if (--mm->users > 0) {
+    if (__atomic_sub_fetch(&mm->users, 1, __ATOMIC_ACQ_REL) > 0) {
         t->mm = NULL;
         return;
     }

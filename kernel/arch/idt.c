@@ -125,7 +125,7 @@ static void user_fault(struct regs *r)
     task_exit(128 + sig);
 }
 
-void isr_dispatch(struct regs *r)
+static void isr_dispatch_locked(struct regs *r)
 {
     uint64_t v = r->int_no;
     bool from_user = (r->cs & 3) == 3;
@@ -146,6 +146,16 @@ void isr_dispatch(struct regs *r)
                 if (present && write && vmm_resolve_cow(current->mm->pml4, fault_va)) {
                     prof_fault(rdtsc() - f0);
                     return;
+                }
+                /* WP-246: a fault that is already resolved. Either another CPU upgraded the PTE (COW resolved,
+                 * mprotect widened) after this CPU cached the old permissions, or another CPU of the same
+                 * address space faulted the very same page in while this CPU waited for the BKL. The CPU
+                 * dropped any stale entry on the fault, so simply retrying the access is correct. */
+                if (current->mm) {
+                    uint64_t pe = vmm_query(current->mm->pml4, fault_va);
+                    if (pe && (!(r->err & 2) || (pe & PTE_W)) && (!(r->err & 16) || !(pe & PTE_NX)) &&
+                        (!(r->err & 4) || (pe & PTE_U)))
+                        return;
                 }
                 /* Demand paging (WP-193): a not-present fault (or a present
                  * write fault whose VMA prot was widened after mapping) inside
@@ -180,7 +190,8 @@ void isr_dispatch(struct regs *r)
         uint64_t q0 = rdtsc();
         if (irq_handlers[irq])
             irq_handlers[irq](r);
-        pic_eoi(irq);
+        if (irq != 0)
+            pic_eoi(irq);                             /* IRQ 0 was acknowledged before the BKL wait */
         prof_irq(irq, rdtsc() - q0);
     } else if (v == 0x80) {
         uint64_t s0 = rdtsc(), sb0 = current->blocked_cyc;
@@ -190,10 +201,51 @@ void isr_dispatch(struct regs *r)
         uint64_t sc = rdtsc() - s0, sbk = current->blocked_cyc - sb0;
         prof_syscall(lx, nr, sc > sbk ? sc - sbk : 0);
     } else if (v == LAPIC_TIMER_VECTOR) {
-        lapic_timer_irq();                            /* WP-244: per-CPU tick counter (no tasks on APs yet) */
+        lapic_timer_irq();
+        sched_tick_ap();                              /* WP-246: time slices on the APs */
         lapic_eoi();
     }                                                 /* 0xFF: LAPIC spurious, needs no EOI */
 out:
     if (from_user)
         sched_user_return(r);
+}
+
+void pit_tick_early(void);
+
+/* WP-246: the real entry point. A few vectors run without the Big Kernel Lock and touch only per-CPU data and
+ * atomics; everything else takes the BKL (a no-op deepening if this CPU holds it already, e.g. an exception
+ * or an interrupt inside a syscall) and runs the single-CPU kernel code unchanged. */
+void isr_dispatch(struct regs *r)
+{
+    uint64_t v = r->int_no;
+    if (v == 2 || v == 8 || v == 18)
+        panic_regs(r, "%s", exception_name(v));        /* NMI outside a panic stop, double fault, machine check */
+    if (v == RESCHED_VECTOR) {
+        this_cpu()->resched_ipis++;
+        lapic_eoi();                                   /* the idle loop looks for work when hlt returns */
+        return;
+    }
+    if (v == TLBFLUSH_VECTOR) {
+        tlb_ipi_handler();
+        lapic_eoi();
+        return;
+    }
+    if (v == LAPIC_SPURIOUS_VECTOR)
+        return;
+    if (v == LAPIC_TIMER_VECTOR && !(r->cs & 3) && current && current->pid == 0) {
+        lapic_timer_irq();                             /* idle AP: nothing to account, wake from hlt */
+        lapic_eoi();
+        return;
+    }
+    if (v == 32)
+        pit_tick_early();                              /* the clock and the PIC must not wait for the BKL */
+
+    uint64_t ctx;
+    if (v == 0x80)
+        ctx = BKL_CTX_SYSCALL(current && current->personality == PERS_LINUX, r->rax);
+    else
+        ctx = BKL_CTX_VECTOR(v);
+    bkl_enter(ctx);
+    isr_dispatch_locked(r);
+    bkl_exit();
 }

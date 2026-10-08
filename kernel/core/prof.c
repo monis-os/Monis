@@ -235,6 +235,8 @@ static int gen_perf(char *b, size_t cap, const struct pdata *d)
         else
             W("  monis#%-7u %9lu %7lu max %lu\n", tp[k].nr, (unsigned long)us(s->cyc), (unsigned long)s->n, (unsigned long)us(s->max));
     }
+    if (n < (int)cap - 1200)
+        n += bkl_stats_text(b + n, cap - (size_t)n);      /* WP-246: BKL contention, the input of stage 3 */
     W("milestones (ms since boot):\n");
     unsigned cnt = ev_n < NEV ? ev_n : NEV, first = ev_n < NEV ? 0 : ev_n % NEV;
     for (unsigned i = 0; i < cnt; i++) {

@@ -113,6 +113,10 @@ struct task {
     uint64_t itimer_real_interval_ms;
     char exe[256];               /* path of the executable (readlink /proc/self/exe) */
 
+    int on_cpu;                  /* WP-246: CPU running this task, -1 when none */
+    int last_cpu;                /* CPU it ran on last (scheduler affinity hint), -1 = none yet */
+    uint32_t bkl_depth;          /* BKL nesting while switched out; the running value lives in struct cpu */
+
     struct task *next;
 };
 
@@ -138,6 +142,7 @@ extern struct task *task_list;
 void sched_init(void);
 void schedule(void);
 void sched_tick(struct regs *r);
+void sched_tick_ap(void);        /* LAPIC timer on an AP (WP-246) */
 void sched_user_return(struct regs *r);
 void sched_request(void);
 void sleep_on(void *chan);
