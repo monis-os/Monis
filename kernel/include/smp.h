@@ -47,6 +47,7 @@ struct cpu {
     volatile uint32_t flush_pending;  /* TLB shootdown requested by the BKL holder                      */
     volatile uint32_t resched_ipis;   /* reschedule IPIs received (statistics)                          */
     volatile uint32_t kicked;         /* a wakeup is waiting for this idle CPU (set by sched_kick) */
+    uint32_t idle_gen;                /* WP-247: sched_gen as of the last schedule() that found nothing to run */
 };
 
 #define CPU_OFF_SELF        0
@@ -122,7 +123,9 @@ bool smp_tsc_skew_ok(void);           /* every started AP measured a TSC skew be
 extern uint64_t vdso_fast_calls;
 
 void smp_ipi(int cpu, uint8_t vector);
-void sched_kick(void);                /* a task became runnable: wake one idle CPU with the reschedule IPI */
+bool sched_kick(struct task *t);     /* t became runnable: kick at most ONE idle CPU (its last one if idle); true = no need_resched needed on the waker */
+extern volatile uint32_t sched_gen;   /* bumped when a READY task has no CPU told about it (idle CPUs compare before taking the BKL) */
+extern volatile uint32_t tick_work_pending;   /* the BSP tick found the BKL busy: the tick work is owed */
 void tlb_note(uint64_t pml4);         /* PTEs of this address space were removed or downgraded */
 void tlb_sync(void);                  /* shootdown for everything noted, then free the deferred frames */
 bool tlb_defer_free(uint64_t phys);   /* true: the frame will be freed by tlb_sync() */

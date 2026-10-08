@@ -16,6 +16,7 @@
 
 
 struct task *task_list;
+volatile uint32_t tick_work_pending;             /* WP-247: see smp.h */
 
 static struct task idle_task;                    /* the boot CPU's idle task; the APs' are in cpu->idle */
 /* WP-244: the scheduler globals that are per CPU live in struct cpu; the BSP is cpus[0]. */
@@ -89,8 +90,11 @@ void schedule(void)
 
     if (prev->state == TASK_DEAD)
         reap_pending = prev;
-    else if (prev->state == TASK_RUNNING)
+    else if (prev->state == TASK_RUNNING) {
         prev->state = TASK_READY;
+        if (!is_idle(prev))
+            __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);   /* preempted: an idle CPU may take it */
+    }
     next->state = TASK_RUNNING;
     prev->on_cpu = -1;
     next->on_cpu = c->id;
@@ -146,8 +150,8 @@ void sched_tick(struct regs *r)
         if (t->state == TASK_SLEEPING && t->wake_tick && t->wake_tick <= now) {
             t->wake_tick = 0;
             t->state = TASK_READY;
-            need_resched = true;
-            sched_kick();
+            if (!sched_kick(t))
+                need_resched = true;
         }
     }
     if (!is_idle(current) && now - slice_start >= TIME_SLICE_MS)
@@ -206,8 +210,8 @@ void wakeup(void *chan)
     for (struct task *t = task_list; t; t = t->next) {
         if (t->state == TASK_SLEEPING && (t->wait_chan == chan || t->wait_chan == &poll_chan)) {
             t->state = TASK_READY;
-            need_resched = true;
-            sched_kick();
+            if (!sched_kick(t))
+                need_resched = true;
         }
     }
 }
@@ -254,15 +258,20 @@ void idle_loop(void)
         c = this_cpu();
         uint64_t i0 = rdtsc(), q0 = c->id == 0 ? prof_irq_total() : 0;
         c->idle_flag = 1;
+        c->idle_gen = __atomic_load_n(&sched_gen, __ATOMIC_ACQUIRE);   /* nothing runnable as of this generation */
         bkl_exit();
         for (;;) {
             sti();
             hlt();
             cli();
-            /* An AP that was woken by its own timer tick has nothing to do: go back to sleep without
-             * touching the BKL. Only a kick (new runnable task) or a flagged reschedule is worth the lock.
-             * The BSP always looks: it also runs the idle-time chores and takes the device interrupts. */
-            if (c->id == 0 || __atomic_load_n(&c->kicked, __ATOMIC_ACQUIRE) || need_resched)
+            /* WP-247: a CPU that woke from hlt without a reason (its own timer tick, a device interrupt the
+             * BSP handled and finished, a spurious wake) goes back to sleep without touching the BKL. The
+             * reasons to take it: a kick, a flagged reschedule, a READY task nobody was told about
+             * (sched_gen moved), and on the BSP the idle chores (autosave due, xHCI work, owed tick work). */
+            if (__atomic_load_n(&c->kicked, __ATOMIC_ACQUIRE) || need_resched ||
+                __atomic_load_n(&sched_gen, __ATOMIC_ACQUIRE) != c->idle_gen)
+                break;
+            if (c->id == 0 && (tick_work_pending || persist_tick_due() || xhci_work_pending()))
                 break;
         }
         bkl_enter(BKL_CTX_IDLE);

@@ -201,6 +201,12 @@ int persist_save(void)
     return r;
 }
 
+/* WP-247: lock-free hint for the idle loop: would persist_tick() save something right now? */
+bool persist_tick_due(void)
+{
+    return ready && vfs_generation() != saved_vfs_gen && timer_ticks() - last_save_tick >= AUTOSAVE_MS;
+}
+
 void persist_tick(void)
 {
     if (!ready || vfs_generation() == saved_vfs_gen)

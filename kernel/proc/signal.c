@@ -78,7 +78,7 @@ void signal_send_thread(struct task *t, int sig, const struct minimal_siginfo *s
     store_info(&t->sig_info[sig], si);
     if (t->state == TASK_SLEEPING) {
         t->state = TASK_READY;
-        sched_kick();
+        sched_kick(t);
     }
     sched_request();
 }
@@ -105,7 +105,7 @@ void signal_send_process(int tgid, int sig, const struct minimal_siginfo *si)
         if (t->tgid == tgid && t->sighand == sh) {
             if (t->state == TASK_SLEEPING) {
                 t->state = TASK_READY;
-                sched_kick();
+                sched_kick(t);
             }
         }
     }

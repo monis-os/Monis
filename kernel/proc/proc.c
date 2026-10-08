@@ -653,7 +653,7 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
         t->sighand = sighand_new();
     set_user_entry(t->tf, &img);
     t->state = TASK_READY;
-    sched_kick();
+    sched_kick(t);
     task_link(t);
     return t->pid;
 }
@@ -698,7 +698,7 @@ int proc_fork(void)
         c->sigaltstack_flags = p->sigaltstack_flags;
     }
     c->state = TASK_READY;
-    sched_kick();
+    sched_kick(c);
     task_link(c);
     return c->pid;
 }
@@ -837,7 +837,7 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
         c->clear_child_tid = child_tidptr;
 
     c->state = TASK_READY;
-    sched_kick();
+    sched_kick(c);
     task_link(c);
 
     /* CLONE_VFORK: block until the child wakes us (proc_exec on a successful
@@ -978,7 +978,7 @@ NORETURN void proc_exit_group(int code)
             o->kill_code = code;
             if (o->state == TASK_SLEEPING) {
                 o->state = TASK_READY;
-                sched_kick();
+                sched_kick(o);
             }
         }
     }
@@ -1049,7 +1049,7 @@ int proc_kill(int pid, int sig)
             t->kill_code = 128 + sig;
             if (t->state == TASK_SLEEPING) {
                 t->state = TASK_READY;
-                sched_kick();
+                sched_kick(t);
             }
             n++;
         }
@@ -1073,7 +1073,7 @@ int proc_tgkill(int tgid, int tid, int sig)
         t->kill_code = 128 + sig;
         if (t->state == TASK_SLEEPING) {
             t->state = TASK_READY;
-            sched_kick();
+            sched_kick(t);
         }
         sched_request();
         return 0;

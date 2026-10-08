@@ -299,18 +299,42 @@ void tlb_sync(void)
 }
 
 /* ---- reschedule kick ---- */
-void sched_kick(void)
+volatile uint32_t sched_gen;
+
+/* WP-247: a task became READY. Wake at most ONE idle CPU: the task's last CPU if that one is idle (warm caches),
+ * else the first idle one; none at all when the waking CPU is about to run the scheduler anyway (it is going to
+ * sleep or idle, or already has a reschedule pending: simple wake-affine). Returns true when the waker needs no
+ * reschedule of its own for this wakeup. When nobody was told, sched_gen is bumped so that an idle CPU that
+ * wakes on its own tick notices the task without taking the BKL for nothing. */
+bool sched_kick(struct task *t)
 {
-    if (ncpus_online < 2)
-        return;
-    int me = this_cpu()->id;
-    for (int i = 0; i < ncpu_slots; i++) {
-        if (i != me && cpus[i].online && cpus[i].idle_flag) {
-            cpus[i].idle_flag = 0;          /* the next wakeup goes to another idle CPU */
-            __atomic_store_n(&cpus[i].kicked, 1, __ATOMIC_RELEASE);
-            st_kicks++;
-            smp_ipi(i, RESCHED_VECTOR);
-            return;
-        }
+    struct cpu *c = this_cpu();
+    if (ncpus_online < 2) {
+        __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);
+        return false;
     }
+    if (c->need_resched || !c->cur || c->cur->pid == 0 || c->cur->state != TASK_RUNNING) {
+        __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);     /* the waker schedules; others may steal what it leaves */
+        return true;
+    }
+    int me = c->id, target = -1;
+    int lc = t ? t->last_cpu : -1;
+    if (lc >= 0 && lc != me && lc < ncpu_slots && cpus[lc].online && cpus[lc].idle_flag) {
+        target = lc;
+    } else {
+        for (int i = 0; i < ncpu_slots; i++)
+            if (i != me && cpus[i].online && cpus[i].idle_flag) {
+                target = i;
+                break;
+            }
+    }
+    if (target < 0) {
+        __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);
+        return false;                            /* every CPU is busy: the waker flags a reschedule itself */
+    }
+    cpus[target].idle_flag = 0;                  /* the next wakeup goes to another idle CPU */
+    __atomic_store_n(&cpus[target].kicked, 1, __ATOMIC_RELEASE);
+    st_kicks++;
+    smp_ipi(target, RESCHED_VECTOR);
+    return true;
 }
