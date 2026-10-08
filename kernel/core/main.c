@@ -251,6 +251,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     cli();
     boot_ok("Scheduler: preemptive, %d ms time slices, TSC at %u MHz", TIME_SLICE_MS, cpu.tsc_mhz);
     smp_init();                         /* WP-244: MADT, LAPIC, start the other CPUs (idle only) */
+    vdso_init();                        /* WP-247: vDSO + vvar page, TSC clock decision (needs the AP skew) */
 
     pci_scan();
     usb_legacy_path = cmdline_has("usbslow");

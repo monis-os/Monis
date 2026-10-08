@@ -145,7 +145,7 @@ static uint64_t setup_monis_stack(char *const argv[], int argc)
 }
 
 #define LINUX_NENV 13   /* PATH, HOME, TERM + the Wayland session (WP-204) + TZ (WP-223) */
-#define AUXV_MAX   20  /* entries below, plus the terminating AT_NULL pair */
+#define AUXV_MAX   22 /* entries below, plus the terminating AT_NULL pair */
 
 /* Linux SysV ABI initial stack: argc, argv[], NULL, envp[], NULL, auxv[], AT_NULL,
  * then the strings/AT_RANDOM/AT_PLATFORM the pointers above refer to. 16-byte aligned.
@@ -221,9 +221,8 @@ static uint64_t setup_linux_stack(const Elf64_Ehdr *eh, uint64_t base, uint64_t 
     AUX(LINUX_AT_EXECFN, at_execfn);
     AUX(LINUX_AT_HWCAP2, 0);
     AUX(LINUX_AT_MINSIGSTKSZ, 2048);
-    /* No AT_SYSINFO_EHDR: there is no vDSO. glibc falls back to the real
-     * syscall instruction for everything it would otherwise call through
-     * the vDSO (gettimeofday, clock_gettime, ...), which Monis implements. */
+    if (vdso_base())
+        AUX(33, vdso_base());                 /* AT_SYSINFO_EHDR (WP-247): glibc binds clock_gettime & co to the vDSO */
     AUX(LINUX_AT_NULL, 0);
 #undef AUX
 
@@ -562,6 +561,10 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
 
     if (!vma_insert(&scratch, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
                      VMA_STACK, NULL, 0)) {
+        err = -ENOMEM;
+        goto fail;
+    }
+    if (personality == PERS_LINUX && vdso_map(&scratch) < 0) {     /* WP-247: vDSO + vvar pages */
         err = -ENOMEM;
         goto fail;
     }

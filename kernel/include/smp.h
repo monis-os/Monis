@@ -107,6 +107,20 @@ int  bkl_stats_text(char *buf, size_t n);
 extern volatile uint32_t smp_go;      /* set by the BSP when the scheduler may run on the APs */
 void bkl_options(void);               /* bklwatch=<ms> boot option */
 
+/* ---- WP-247: vDSO / vvar / lock-free time (kernel/arch/vdso.c) ---- */
+struct task;
+struct regs;
+void vdso_init(void);                 /* after smp_init: image, vvar page, TSC decision */
+void vdso_tick(uint64_t now);         /* BSP tick, before the BKL wait */
+void vdso_wall_changed(void);         /* the wall clock was set */
+int  vdso_map(struct task *scratch);  /* map vDSO + vvar into a new Linux image */
+uint64_t vdso_base(void);             /* user address of the vDSO ELF header, 0 when there is none */
+bool vdso_fast_syscall(struct regs *r);   /* time syscalls without the BKL; true when handled */
+bool vdso_tsc_clock(void);
+bool vdso_rdtscp(void);
+bool smp_tsc_skew_ok(void);           /* every started AP measured a TSC skew below 2 us against the BSP */
+extern uint64_t vdso_fast_calls;
+
 void smp_ipi(int cpu, uint8_t vector);
 void sched_kick(void);                /* a task became runnable: wake one idle CPU with the reschedule IPI */
 void tlb_note(uint64_t pml4);         /* PTEs of this address space were removed or downgraded */

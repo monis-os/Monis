@@ -252,6 +252,8 @@ void isr_dispatch(struct regs *r)
         bkl_exit();
         return;
     }
+    if (v == 0x80 && current && current->personality == PERS_LINUX && vdso_fast_syscall(r))
+        return;                                        /* WP-247: clock_gettime & co never wait for the BKL */
     if (v == 32)
         pit_tick_early();                              /* the clock and the PIC must not wait for the BKL */
 

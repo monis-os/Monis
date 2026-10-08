@@ -222,6 +222,75 @@ static uint8_t ap_boot_stack[8192] __attribute__((aligned(16)));   /* shared: AP
 
 #define AP_STACK_SIZE 32768
 
+/* ---- WP-247: cross-CPU TSC skew, measured at AP start against the BSP ----
+ * Ping-pong with the TSC: the BSP stamps t1 and raises the flag, the AP stamps t2 on seeing it and t3 right
+ * before answering, the BSP stamps t4. t2 - t1 = skew + latency, t4 - t3 = latency - skew, so the smallest round
+ * trip gives skew ~ ((t2 - t1) - (t4 - t3)) / 2. The vDSO uses the TSC only if every AP is within 2 us. */
+#define SK_ROUNDS 24
+static volatile uint32_t sk_state, sk_cpu;
+static volatile uint64_t sk_t2, sk_t3;
+static int64_t tsc_skew[MAX_CPUS];
+static bool tsc_skew_known[MAX_CPUS];
+
+static void tsc_sync_ap(int idx)
+{
+    uint64_t deadline = rdtsc() + (uint64_t)cpu.tsc_mhz * 400000ULL;     /* give up after 400 ms */
+    for (uint32_t r = 0; r < SK_ROUNDS; r++) {
+        while (__atomic_load_n(&sk_state, __ATOMIC_ACQUIRE) != 2 * r + 1 || sk_cpu != (uint32_t)idx + 1) {
+            cpu_relax();
+            if (rdtsc() > deadline)
+                return;
+        }
+        sk_t2 = rdtsc();
+        sk_t3 = rdtsc();
+        __atomic_store_n(&sk_state, 2 * r + 2, __ATOMIC_RELEASE);
+    }
+}
+
+static void tsc_sync_bsp(int idx)
+{
+    uint64_t span = (uint64_t)cpu.tsc_mhz * 400000ULL;
+    int64_t best = 0x7FFFFFFFFFFFFFFFLL, skew = 0;
+    __atomic_store_n(&sk_state, 0, __ATOMIC_RELEASE);
+    sk_cpu = (uint32_t)idx + 1;
+    for (uint32_t r = 0; r < SK_ROUNDS; r++) {
+        uint64_t t1 = rdtsc();
+        __atomic_store_n(&sk_state, 2 * r + 1, __ATOMIC_RELEASE);
+        uint64_t deadline = t1 + span;
+        while (__atomic_load_n(&sk_state, __ATOMIC_ACQUIRE) != 2 * r + 2) {
+            cpu_relax();
+            if (rdtsc() > deadline) {
+                sk_cpu = 0;
+                return;
+            }
+        }
+        uint64_t t4 = rdtsc();
+        int64_t d1 = (int64_t)(sk_t2 - t1), d2 = (int64_t)(t4 - sk_t3);
+        if (d1 + d2 < best) {
+            best = d1 + d2;
+            skew = (d1 - d2) / 2;
+        }
+    }
+    sk_cpu = 0;
+    tsc_skew[idx] = skew;
+    tsc_skew_known[idx] = true;
+    kprintf("SMP: CPU %d TSC skew vs the BSP %ld cycles (round trip %ld)\n", idx, (long)skew, (long)best);
+}
+
+bool smp_tsc_skew_ok(void)
+{
+    for (int i = 1; i < ncpu_slots; i++) {
+        if (!cpus[i].online)
+            continue;
+        if (!tsc_skew_known[i])
+            return false;
+        int64_t s = tsc_skew[i] < 0 ? -tsc_skew[i] : tsc_skew[i];
+        if ((uint64_t)s * 1000 >= 2000ULL * cpu.tsc_mhz)        /* >= 2 us */
+            return false;
+    }
+    return true;
+}
+
 void ap_main(uint32_t idx) __attribute__((noreturn, noinline, used));
 void ap_entry(uint32_t idx) __attribute__((noreturn, used));
 
@@ -234,6 +303,7 @@ void ap_main(uint32_t idx)
     lapic_enable_local(false);
     lapic_start_timer();
     __atomic_store_n(&c->online, 1, __ATOMIC_RELEASE);
+    tsc_sync_ap((int)idx);                    /* WP-247 */
     /* WP-246: wait (interrupts off, so the LAPIC timer cannot fire into a BKL the boot code holds for
      * seconds) until the BSP says the scheduler is up, then become an ordinary CPU with an idle task. */
     while (!__atomic_load_n(&smp_go, __ATOMIC_ACQUIRE))
@@ -428,6 +498,7 @@ void smp_init(void)
         }
         if (ap_start(idx, page)) {
             ncpus_online++;
+            tsc_sync_bsp(idx);
             kprintf("SMP: CPU %d (APIC id %u) is online\n", idx, c->apic_id);
         } else {
             boot_warn("SMP: CPU with APIC id %u did not start (%s), continuing without it",

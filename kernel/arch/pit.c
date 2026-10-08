@@ -1,13 +1,15 @@
 /* 8253/8254 programmable interval timer: the system tick. */
 #include "arch.h"
 #include "sched.h"
+#include "smp.h"
 
 static volatile uint64_t ticks;
 
 void pit_tick_early(void)
 {
-    __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED);
+    uint64_t now = __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED);
     pic_eoi(0);
+    vdso_tick(now);                       /* WP-247: vvar page for the vDSO, lock free */
 }
 
 static void pit_irq(struct regs *r)

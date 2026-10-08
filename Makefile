@@ -58,6 +58,7 @@ AUDIODEV    ?= none,id=snd0
 QEMU_AUDIO  := -audiodev $(AUDIODEV) -device intel-hda -device hda-duplex,audiodev=snd0
 SMP         ?= 1
 QEMU_EXTRA  ?=
+TEST_CMDLINE ?=      # extra kernel command line for the self-test boot, e.g. "forcetsc" (WP-247)
 QEMU_COMMON := -m 3G -machine pc -vga std -no-reboot -nic user,model=e1000 $(QEMU_AUDIO) -smp $(SMP) $(QEMU_EXTRA)
 QEMU_USB    := -device usb-ehci,id=ehci -drive if=none,id=stick,format=raw,file=$(RUN_IMG) \
                -device usb-storage,bus=ehci.0,drive=stick,bootindex=0
@@ -508,6 +509,17 @@ $(B)/kcrypto/%.o: user/libc/%.c
 > @echo "  CC      $< (kernel)"
 > @$(CC) $(KCFLAGS) -c $< -o $@
 
+# WP-247: the vDSO image (standalone shared object, embedded into the kernel by kernel/arch/vdso_blob.asm)
+$(B)/vdso.so: user/vdso/vdso.c user/vdso/vdso.lds user/vdso/vdso.ver kernel/include/vvar.h
+> @echo "  VDSO    $@"
+> @mkdir -p $(B)
+> @$(CC) -std=gnu11 -O2 -fPIC -ffreestanding -nostdlib -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables \
+>     -Ikernel/include -shared -Wl,--hash-style=both -Wl,-z,max-page-size=4096 -Wl,-z,norelro -Wl,--no-undefined \
+>     -Wl,-soname=linux-vdso.so.1 -Wl,--version-script=user/vdso/vdso.ver -Wl,-T,user/vdso/vdso.lds -Wl,--build-id=none \
+>     -o $@ user/vdso/vdso.c
+
+$(B)/kernel/arch/vdso_blob.asm.o: $(B)/vdso.so
+
 $(B)/monis.elf: $(KERNEL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ) kernel/linker.ld
 > @echo "  LD      $@"
 > @$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ)
@@ -617,7 +629,7 @@ $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @rm -rf $(B)/iso-test && mkdir -p $(B)/iso-test/boot/grub
 > @objcopy --strip-debug $(B)/monis.elf $(B)/iso-test/boot/monis.elf
 > @cp $(B)/initrd-test.tar $(B)/iso-test/boot/initrd.tar
-> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
+> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=3/' -e 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(TEST_CMDLINE)|' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
 
 $(USB_IMG): $(BIOS_ISO) $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkusbimg.py

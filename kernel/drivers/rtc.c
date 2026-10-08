@@ -2,7 +2,7 @@
 #include "drivers.h"
 #include "arch.h"
 #include "lib.h"
-
+#include "smp.h"
 #include "fs.h"
 #include <monis/tz.h>
 
@@ -127,6 +127,12 @@ uint64_t rtc_now(void)
     return boot_epoch + (timer_ticks() - boot_ms) / 1000;
 }
 
+/* WP-247: CLOCK_REALTIME(ms) = timer ticks + this; the vDSO vvar page carries it */
+int64_t rtc_wall_offset_ms(void)
+{
+    return (int64_t)(boot_epoch * 1000) - (int64_t)boot_ms;
+}
+
 uint64_t rtc_now_ms(void)
 {
     return boot_epoch * 1000 + (timer_ticks() - boot_ms);
@@ -142,6 +148,7 @@ void rtc_set(uint64_t epoch, bool from_ntp)
 {
     boot_epoch = epoch;
     boot_ms = timer_ticks();
+    vdso_wall_changed();
     if (from_ntp)
         last_sync = epoch;
     struct rtc_time t;

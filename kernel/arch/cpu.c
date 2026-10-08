@@ -77,6 +77,15 @@ void cpu_setup_percpu(void)
     }
     uint32_t mxcsr = 0x1F80;
     __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
+    {   /* WP-247: IA32_TSC_AUX = CPU number, so RDTSCP is a getcpu() for the vDSO */
+        uint32_t xa, xb, xc, xd;
+        cpuid(0x80000000, 0, &xa, &xb, &xc, &xd);
+        if (xa >= 0x80000001) {
+            cpuid(0x80000001, 0, &xa, &xb, &xc, &xd);
+            if (xd & (1u << 27))
+                wrmsr(0xC0000103, (uint64_t)this_cpu()->id);
+        }
+    }
     /* The BSP programs IA32_PAT in fb_init (WP-242); every AP must end up with the same layout. */
     if (this_cpu()->id != 0 && pat_init_cpu)
         pat_init_cpu();

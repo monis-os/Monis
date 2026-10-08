@@ -1354,6 +1354,8 @@ static int run_prog(const char *path, int timeout_ms) {
         kill(p, SIGKILL);
         return -2;
     }
+    if ((s & 0x7f) != 0)
+        return 128 + (s & 0x7f);        /* WP-247: killed by a signal must not look like a pass */
     return WEXITSTATUS(s);
 }
 
@@ -1399,6 +1401,8 @@ static int run_prog_arg(const char *path, const char *arg, int timeout_ms) {
         kill(p, SIGKILL);
         return -2;
     }
+    if ((s & 0x7f) != 0)
+        return 128 + (s & 0x7f);        /* WP-247: killed by a signal must not look like a pass */
     return WEXITSTATUS(s);
 }
 
@@ -1410,6 +1414,7 @@ static void test_smp_stress(void) {
         { "mmap",  "SMP stress: mmap/mprotect/munmap storm and TLB revocation", 90000 },
         { "fork",  "SMP stress: fork/exec/wait storm", 90000 },
         { "tls",   "SMP stress: per-thread FS/GS under migration", 60000 },
+        { "vdso",  "vDSO: clock_gettime vs syscall, monotonic across CPUs, wall time", 90000 },
     };
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         int r = run_prog_arg("/linux/bin/smpstress", t[i].arg, t[i].ms);

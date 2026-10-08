@@ -473,6 +473,96 @@ static void test_tls(void)
     }
 }
 
+/* ---- (g) WP-247: the vDSO ---- */
+#include <sys/auxv.h>
+#include <sys/time.h>
+static atomic_ullong vd_latest;
+static atomic_int vd_bad;
+#define VD_READS 250000
+static void *vd_thread(void *arg)
+{
+    (void)arg;
+    unsigned long long prev = 0;
+    for (int i = 0; i < VD_READS; i++) {
+        unsigned long long l = atomic_load(&vd_latest);     /* published by a read that finished earlier */
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        unsigned long long t = (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
+        if (t < prev || t < l)
+            atomic_fetch_add(&vd_bad, 1);
+        prev = t;
+        unsigned long long cur = l;
+        while (t > cur && !atomic_compare_exchange_weak(&vd_latest, &cur, t))
+            ;
+        if ((i & 0xFFF) == 0)
+            note_cpu();
+    }
+    return NULL;
+}
+
+static void test_vdso(void)
+{
+    unsigned long ehdr = getauxval(AT_SYSINFO_EHDR);
+    if (!ehdr) {
+        fail("vdso", "no AT_SYSINFO_EHDR");
+        return;
+    }
+    /* vDSO (through glibc) against the raw syscall: close, never wildly apart */
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &b);
+    long long da = (long long)(b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec);
+    if (da < -5000000LL || da > 50000000LL) {
+        char m[64];
+        snprintf(m, sizeof m, "vdso and syscall monotonic differ by %lld ns", da);
+        fail("vdso", m);
+    }
+    clock_gettime(CLOCK_REALTIME, &a);
+    syscall(SYS_clock_gettime, CLOCK_REALTIME, &b);
+    da = (long long)(b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec);
+    if (da < -5000000LL || da > 50000000LL) {
+        char m[64];
+        snprintf(m, sizeof m, "vdso and syscall realtime differ by %lld ns", da);
+        fail("vdso", m);
+    }
+    /* wall time against time() and gettimeofday() */
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    time_t tt = time(NULL);
+    clock_gettime(CLOCK_REALTIME, &a);
+    struct timespec c;
+    clock_gettime(CLOCK_REALTIME_COARSE, &c);
+    long ds = (long)(a.tv_sec - tt);
+    long dv = (long)(a.tv_sec - tv.tv_sec);
+    long dc = (long)(a.tv_sec - c.tv_sec);
+    if (ds < -1 || ds > 1 || dv < -1 || dv > 1 || dc < -1 || dc > 1 || a.tv_sec < 1700000000L) {
+        char m[96];
+        snprintf(m, sizeof m, "wall time mismatch: clock %ld time %ld tod %ld coarse %ld", (long)a.tv_sec, (long)tt, (long)tv.tv_sec, (long)c.tv_sec);
+        fail("vdso", m);
+    }
+    /* an unsupported clock still works through the syscall fallback */
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a) != 0)
+        fail("vdso", "CLOCK_PROCESS_CPUTIME_ID failed");
+    unsigned cpu = 99;
+    if (sched_getcpu() < 0 || syscall(SYS_getcpu, &cpu, NULL, NULL) != 0 || (int)cpu >= ncpu())
+        fail("vdso", "getcpu returned an invalid CPU");
+    /* monotonic never goes backwards across CPUs: 4 threads x 250k reads (1M), each also checks the global latest */
+    pthread_t th[4];
+    atomic_store(&vd_latest, 0);
+    atomic_store(&vd_bad, 0);
+    for (int i = 0; i < 4; i++)
+        pthread_create(&th[i], NULL, vd_thread, NULL);
+    for (int i = 0; i < 4; i++)
+        pthread_join(th[i], NULL);
+    if (atomic_load(&vd_bad)) {
+        char m[64];
+        snprintf(m, sizeof m, "monotonic clock went backwards %d times", atomic_load(&vd_bad));
+        fail("vdso", m);
+        return;
+    }
+    printf("SMPSTRESS vdso: ok (1M monotonic reads on 4 threads, vdso at 0x%lx)\n", ehdr);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -490,6 +580,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "mmap"))  test_mmap();
     if (!only || !strcmp(only, "fork"))  test_fork();
     if (!only || !strcmp(only, "tls"))   test_tls();
+    if (!only || !strcmp(only, "vdso"))  test_vdso();
     unsigned long m = atomic_load(cpus_seen);
     printf("SMPSTRESS: threads/processes ran on %d distinct CPUs (mask 0x%lx)\n", __builtin_popcountl(m), m);
     if (failures) {
