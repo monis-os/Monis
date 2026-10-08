@@ -8,6 +8,7 @@
 #include "drivers.h"
 #include "gui.h"
 #include "persist.h"
+#include "usb.h"
 #include "fs.h"
 
 struct task *current;
@@ -110,6 +111,7 @@ void sched_tick(struct regs *r)
     signal_itimer_tick(now);
     timerfd_tick(now);
     gui_tick();
+    usb_poll();
     net_poll();
     audio_poll();
     if (now - last_status >= 500) {
@@ -123,6 +125,7 @@ void sched_user_return(struct regs *r)
 {
     if (current->killed)
         task_exit(current->kill_code);
+    usb_deferred();                     /* WP-233: xHCI hot plug and error recovery (no-op without work) */
     if (need_resched)
         schedule();
     if (current->killed)
@@ -180,6 +183,7 @@ void idle_loop(void)
 {
     for (;;) {
         persist_tick();
+        usb_deferred();                 /* WP-233: xHCI hot plug and error recovery */
         sti();
         hlt();
         cli();

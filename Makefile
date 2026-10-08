@@ -59,6 +59,11 @@ QEMU_AUDIO  := -audiodev $(AUDIODEV) -device intel-hda -device hda-duplex,audiod
 QEMU_COMMON := -m 3G -machine pc -vga std -no-reboot -nic user,model=e1000 $(QEMU_AUDIO)
 QEMU_USB    := -device usb-ehci,id=ehci -drive if=none,id=stick,format=raw,file=$(RUN_IMG) \
                -device usb-storage,bus=ehci.0,drive=stick,bootindex=0
+# WP-233: the same stick on an xHCI controller, with a keyboard and a tablet on it (XHCI_DEV=nec-usb-xhci for the NEC one)
+XHCI_DEV    ?= qemu-xhci
+QEMU_XHCI   := -device $(XHCI_DEV),id=xhci -drive if=none,id=stick,format=raw,file=$(RUN_IMG) \
+               -device usb-storage,bus=xhci.0,drive=stick,bootindex=0 -device usb-kbd,bus=xhci.0 \
+               -device usb-tablet,bus=xhci.0
 
 # ============================================================
 # UEFI bring-up (WP-197, Track E / Tulpar step 1) -- KNOWN BROKEN, NOT wired
@@ -620,6 +625,12 @@ $(RUN_IMG): $(USB_IMG)
 
 run: $(RUN_IMG)
 > $(QEMU) $(QEMU_COMMON) $(QEMU_USB) -serial stdio
+
+run-xhci: $(RUN_IMG)
+> $(QEMU) $(QEMU_COMMON) $(QEMU_XHCI) -serial stdio
+
+run-headless-xhci: $(RUN_IMG)
+> $(QEMU) $(QEMU_COMMON) $(QEMU_XHCI) -display none -serial stdio
 
 run-cd: $(ISO)
 > $(QEMU) $(QEMU_COMMON) -cdrom $(ISO) -serial stdio

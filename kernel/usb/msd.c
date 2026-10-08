@@ -116,13 +116,12 @@ static void copy_to_pages(struct msd *m, const uint8_t *src, size_t len)
 
 static void clear_halt(struct msd *m, struct usb_ep *ep, uint8_t addr)
 {
-    ehci_control(m->dev, 0x02, 1, 0, addr, NULL, 0);          /* CLEAR_FEATURE(ENDPOINT_HALT) */
-    ehci_ep_reset_toggle(ep);
+    usb_ep_clear_halt(m->dev, ep, addr);                      /* CLEAR_FEATURE(ENDPOINT_HALT) + host side reset */
 }
 
 static void reset_recovery(struct msd *m)
 {
-    ehci_control(m->dev, 0x21, 0xFF, 0, m->iface, NULL, 0);   /* Bulk-Only Mass Storage Reset */
+    usb_control(m->dev, 0x21, 0xFF, 0, m->iface, NULL, 0);   /* Bulk-Only Mass Storage Reset */
     mdelay(10);
     clear_halt(m, m->in, m->ep_in_addr);
     clear_halt(m, m->out, m->ep_out_addr);
@@ -143,7 +142,7 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
     cmd[12] = in ? 0x80 : 0x00;
     cmd[14] = cdb_len;
     memcpy(cmd + 15, cdb, cdb_len);
-    int cbw = ehci_bulk(m->out, false, &m->cmd_page, 0, 31);
+    int cbw = usb_bulk(m->dev, m->out, false, &m->cmd_page, 0, 31);
     if (cbw != 31) {
         kprintf("USB: CBW failed (%d), op %02x len %u\n", cbw, cdb[0], len);
         reset_recovery(m);
@@ -152,7 +151,7 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
     int got = 0;
     if (len) {
         struct usb_ep *ep = in ? m->in : m->out;
-        got = ehci_bulk(ep, in, pages, poff, len);
+        got = usb_bulk(m->dev, ep, in, pages, poff, len);
         if (got == USB_STALL) {
             clear_halt(m, ep, in ? m->ep_in_addr : m->ep_out_addr);
             got = 0;
@@ -162,10 +161,10 @@ static int bot(struct msd *m, const uint8_t *cdb, uint8_t cdb_len, bool in, uint
             return -EIO;
         }
     }
-    int r = ehci_bulk(m->in, true, &m->cmd_page, 512, 13);
+    int r = usb_bulk(m->dev, m->in, true, &m->cmd_page, 512, 13);
     if (r == USB_STALL) {
         clear_halt(m, m->in, m->ep_in_addr);
-        r = ehci_bulk(m->in, true, &m->cmd_page, 512, 13);
+        r = usb_bulk(m->dev, m->in, true, &m->cmd_page, 512, 13);
     }
     uint8_t *csw = cmd + 512;
     if (r != 13 || get32(csw) != 0x53425355 || get32(csw + 4) != tag || csw[12] == 2) {
@@ -269,7 +268,7 @@ static int msd_read_pages(void *ctx, uint64_t lba, const uint64_t *frames, size_
         uint32_t pg = (uint32_t)MIN(npages, (size_t)(m->max_sectors / 8));
         bool direct = !usb_legacy_path;
         for (uint32_t k = 0; k < pg; k++)
-            if (frames[k] >= 0x100000000ULL || (frames[k] & (PAGE_SIZE - 1)))
+            if ((!m->dev->dma64 && frames[k] >= 0x100000000ULL) || (frames[k] & (PAGE_SIZE - 1)))
                 direct = false;
         uint32_t n = pg * 8;
         if (direct) {
@@ -321,8 +320,15 @@ static void trim_copy(char *dst, const uint8_t *src, int n)
     dst[len] = 0;
 }
 
-int msd_attach(struct usb_dev *d, uint8_t iface, uint8_t ep_in, uint16_t mps_in,
-               uint8_t ep_out, uint16_t mps_out)
+void msd_detach(struct usb_dev *d)
+{
+    for (int i = 0; i < nmsd; i++)
+        if (msds[i].dev == d)
+            kprintf("USB storage: %s removed (reads fail from now on)\n", d->path);
+}
+
+int msd_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_in, uint8_t ep_in_addr,
+               struct usb_ep *ep_out, uint8_t ep_out_addr)
 {
     if (nmsd >= MAX_MSD)
         return -1;
@@ -330,11 +336,11 @@ int msd_attach(struct usb_dev *d, uint8_t iface, uint8_t ep_in, uint16_t mps_in,
     memset(m, 0, sizeof *m);
     m->dev = d;
     m->iface = iface;
-    m->ep_in_addr = ep_in;
-    m->ep_out_addr = ep_out;
+    m->ep_in_addr = ep_in_addr;
+    m->ep_out_addr = ep_out_addr;
     m->max_sectors = usb_legacy_path ? 32 : MAX_SECTORS;
-    m->in = ehci_ep_open(d->hc, d->addr, ep_in & 0xF, mps_in, false);
-    m->out = ehci_ep_open(d->hc, d->addr, ep_out & 0xF, mps_out, false);
+    m->in = ep_in;
+    m->out = ep_out;
     m->cmd_page = dma_alloc_page();
     bool ok = m->in && m->out && m->cmd_page;
     for (int i = 0; i < BOUNCE_PAGES && ok; i++) {

@@ -90,6 +90,7 @@ struct ehci {
     uint32_t dma_phys;
     struct usb_ep *ep_default;
     uint8_t next_addr;
+    char name[16];
     bool dead;
 };
 
@@ -165,6 +166,11 @@ struct usb_ep *ehci_ep_open(struct ehci *h, uint8_t addr, uint8_t num, uint16_t 
 struct usb_ep *ehci_default_ep(struct ehci *h)
 {
     return h->ep_default;
+}
+
+const char *ehci_name(struct ehci *h)
+{
+    return h->name;
 }
 
 uint8_t ehci_next_address(struct ehci *h)
@@ -468,6 +474,7 @@ void ehci_init_all(void)
         memset(h, 0, sizeof *h);
         h->pci = found[i];
         pci_claim(&found[i], "ehci");
+        ksnprintf(h->name, sizeof h->name, "ehci@%02x:%02x.%x", found[i].bus, found[i].slot, found[i].func);
         if (!hc_setup(h)) {
             boot_warn("USB: EHCI controller %02x:%02x.%x did not start", found[i].bus, found[i].slot, found[i].func);
             continue;

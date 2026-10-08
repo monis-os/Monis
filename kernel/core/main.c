@@ -251,6 +251,11 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     pci_scan();
     usb_legacy_path = cmdline_has("usbslow");
     ehci_init_all();
+    if (cmdline_has("noxhci"))          /* WP-233: escape hatch for debugging a real controller */
+        boot_warn("USB: xHCI driver disabled by the noxhci boot option");
+    else
+        xhci_init_all();                /* WP-233 */
+    usb_publish();
     persist_init();
     gui_bootscreen(650);
     if (payload_mount()) {
