@@ -538,11 +538,12 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest $(shell find third_party/linux-sysroot -type f 2>/dev/null)
+$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest $(shell find third_party/linux-sysroot -type f 2>/dev/null)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
 > @cp -r rootfs/. $(B)/rootfs/
+> @mkdir -p $(B)/rootfs/etc && nm -n $(B)/monis.elf | awk '$$2 ~ /^[Tt]$$/ { print $$1, $$3 }' > $(B)/rootfs/etc/ksyms
 > @cp $(PROG_BIN) $(B)/rootfs/bin/
 > @cp -r $(B)/rootfs-netsurf/usr/share/fonts/. $(B)/rootfs/usr/share/fonts/
 > @if [ -f $(B)/bin/fileutils ]; then for a in $(FILEUTILS); do cp $(B)/bin/fileutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/fileutils; fi

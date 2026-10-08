@@ -2,6 +2,8 @@
 #include "mm.h"
 #include "lib.h"
 #include "multiboot2.h"
+#include "prof.h"
+#include "arch.h"
 
 #define MAX_PHYS (64ULL << 30)            /* manage at most 64 GiB */
 
@@ -124,7 +126,17 @@ void pmm_init(void)
     hint = 0x100000 / PAGE_SIZE;
 }
 
+static uint64_t pmm_alloc_scan(void);
+
 uint64_t pmm_alloc(void)
+{
+    uint64_t t0 = rdtsc();
+    uint64_t p = pmm_alloc_scan();
+    prof_named(PN_PMM, rdtsc() - t0, 0);
+    return p;
+}
+
+static uint64_t pmm_alloc_scan(void)
 {
     uint64_t start = hint >> 3;
     for (uint64_t k = 0; k < bitmap_bytes; k++) {

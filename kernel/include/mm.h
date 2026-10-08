@@ -129,6 +129,7 @@ struct pagecache_stats {
 };
 #define PAGECACHE_ON 1   /* 0 = pre-WP-213 behaviour (eager ELF load, per-process file page copies) */
 uint64_t pagecache_get(struct inode *ino, uint64_t idx);
+uint64_t pagecache_peek(struct inode *ino, uint64_t idx);   /* frame if already cached, else 0 (never reads) */
 void pagecache_invalidate(struct inode *ino);
 uint64_t pagecache_shrink(void);
 void pagecache_stats(struct pagecache_stats *s);

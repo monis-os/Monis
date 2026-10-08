@@ -9,6 +9,7 @@
 #include "tty.h"
 #include "drivers.h"
 #include "sched.h"
+#include "prof.h"
 #include "mm.h"
 #include "lib.h"
 #include "arch.h"
@@ -180,7 +181,12 @@ static bool locked = true;                   /* lock screen shown until a key/cl
 static bool show_desktop_icons;              /* Settings > Appearance > "Show desktop icons" (off by default) */
 static int W, H;
 
-static struct rect damage;
+/* WP-242: up to MAXDMG disjoint damage rectangles (a cursor move plus a clock tick used to merge into
+ * one huge union). Rects that overlap, or whose union is not much bigger than the two together, merge. */
+#define MAXDMG 4
+bool gui_tune_dmgone;                     /* /proc/tune.dmgone: one union rect, as before WP-242 */
+static struct rect dmg[MAXDMG];
+static int ndmg;
 static bool damaged, need_render;
 static uint64_t last_frame, last_minute = ~0ULL, last_blink;
 static bool blink_on = true;
@@ -260,7 +266,32 @@ static void add_damage(struct rect r)
     r = rect_intersect(r, (struct rect){ 0, 0, W, H });
     if (rect_empty(r))
         return;
-    damage = damaged ? rect_union(damage, r) : r;
+    for (;;) {
+        int hit = -1;
+        for (int i = 0; i < ndmg; i++) {
+            struct rect u = rect_union(dmg[i], r);
+            int64_t au = (int64_t)u.w * u.h, as = (int64_t)dmg[i].w * dmg[i].h + (int64_t)r.w * r.h;
+            if (!rect_empty(rect_intersect(dmg[i], r)) || au * 2 <= as * 3) {
+                hit = i;
+                r = u;
+                break;
+            }
+        }
+        if (hit < 0)
+            break;
+        dmg[hit] = dmg[--ndmg];                 /* absorbed into r; look for further merges */
+    }
+    if (gui_tune_dmgone && ndmg) {
+        for (int i = 0; i < ndmg; i++)
+            r = rect_union(r, dmg[i]);
+        ndmg = 0;
+    }
+    if (ndmg == MAXDMG) {
+        for (int i = 0; i < ndmg; i++)
+            r = rect_union(r, dmg[i]);
+        ndmg = 0;
+    }
+    dmg[ndmg++] = r;
     damaged = true;
     need_render = true;
 }
@@ -2732,7 +2763,7 @@ static struct rect cursor_rect(void)
     return (struct rect){ mx - c->hx, my - c->hy, c->w, c->h };
 }
 
-static void compose(struct rect r)
+static void compose_inner(struct rect r)
 {
     back->clip = r;
     if (boot.state)
@@ -2798,6 +2829,13 @@ static void compose(struct rect r)
     gfx_image(back, cr.x, cr.y, cursor_img(), 255);
     back->clip = (struct rect){ 0, 0, W, H };
     fb_blit(r);
+}
+
+static void compose(struct rect r)
+{
+    uint64_t t0 = rdtsc();
+    compose_inner(r);
+    prof_frame(rdtsc() - t0, r.w * r.h);
 }
 
 /* ---- input ---- */
@@ -3262,7 +3300,8 @@ void gui_tick(void)
         if (damaged) {
             damaged = false;
             need_render = false;
-            compose(damage);
+            ndmg = 0;
+            compose((struct rect){ 0, 0, W, H });
         }
         return;
     }
@@ -3367,8 +3406,14 @@ void gui_tick(void)
     }
     render_windows();
     if (damaged) {
+        struct rect list[MAXDMG];
+        int cnt = ndmg;
+        for (int i = 0; i < cnt; i++)
+            list[i] = dmg[i];
         damaged = false;
-        compose(damage);
+        ndmg = 0;
+        for (int i = 0; i < cnt; i++)
+            compose(list[i]);
     }
     need_render = false;
 }
@@ -3396,6 +3441,7 @@ void gui_init(void)
     back = fb_backbuffer();
     if (!back)
         return;
+    fb_bench();                          /* WP-242: the back buffer still holds the boot frame, so this is invisible */
     W = back->w;
     H = back->h;
     wallpaper = kmalloc((size_t)W * H * 4);

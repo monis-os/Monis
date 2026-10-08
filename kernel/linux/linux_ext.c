@@ -6,6 +6,7 @@
 #include "arch.h"
 #include "lib.h"
 #include "sched.h"
+#include "prof.h"
 #include "fs.h"
 #include "mm.h"
 #include "drivers.h"
@@ -206,6 +207,7 @@ static int64_t bridge_syscall(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3)
         memcpy(&d, (const void *)a1, sizeof d);
         d.title[sizeof d.title - 1] = 0;
         kprintf("WINDOW: '%s' created at %lu ms\n", d.title, (unsigned long)timer_ticks());   /* WP-226 */
+        prof_window(d.title, current->pid);
         usb_stat_log("at window creation");
         return gui_app_create(&d);
     }

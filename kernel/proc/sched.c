@@ -10,6 +10,7 @@
 #include "persist.h"
 #include "usb.h"
 #include "fs.h"
+#include "prof.h"
 
 
 struct task *task_list;
@@ -100,6 +101,7 @@ void schedule(void)
 void sched_tick(struct regs *r)
 {
     uint64_t now = timer_ticks();
+    uint64_t tick0 = rdtsc();
     current->cpu_ticks++;
     for (struct task *t = task_list; t; t = t->next) {
         if (t->state == TASK_SLEEPING && t->wake_tick && t->wake_tick <= now) {
@@ -112,15 +114,26 @@ void sched_tick(struct regs *r)
         need_resched = true;
     signal_itimer_tick(now);
     timerfd_tick(now);
+    uint64_t p0 = rdtsc();
     gui_tick();
+    uint64_t p1 = rdtsc();
     usb_poll();
+    uint64_t p2 = rdtsc();
     net_poll();
+    uint64_t p3 = rdtsc();
     audio_poll();
+    uint64_t p4 = rdtsc();
+    prof_tick_part(PT_GUI, p1 - p0);
+    prof_tick_part(PT_USB, p2 - p1);
+    prof_tick_part(PT_NET, p3 - p2);
+    prof_tick_part(PT_AUDIO, p4 - p3);
+    prof_sample(r);
     if (now - last_status >= 500) {
         last_status = now;
         tty_status_tick();
         smp_publish();                  /* WP-244: /proc/smp tick counters */
     }
+    prof_tick_part(PT_TOTAL, rdtsc() - tick0);
 }
 
 /* Called on every return to user mode. */
@@ -141,7 +154,9 @@ void sleep_on(void *chan)
 {
     current->wait_chan = chan;
     current->state = TASK_SLEEPING;
+    uint64_t b0 = rdtsc();
     schedule();
+    current->blocked_cyc += rdtsc() - b0;
     current->wait_chan = NULL;
 }
 
@@ -187,9 +202,12 @@ void idle_loop(void)
     for (;;) {
         persist_tick();
         usb_deferred();                 /* WP-233: xHCI hot plug and error recovery */
+        uint64_t i0 = rdtsc(), q0 = prof_irq_total();
         sti();
         hlt();
         cli();
+        uint64_t iw = rdtsc() - i0, iq = prof_irq_total() - q0;
+        prof_idle(iw > iq ? iw - iq : 0);
         schedule();
     }
 }

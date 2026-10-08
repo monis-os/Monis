@@ -5,6 +5,7 @@
 #include "mm.h"
 #include "fs.h"
 #include "smp.h"
+#include "prof.h"
 
 struct idt_gate {
     uint16_t off_lo;
@@ -141,16 +142,22 @@ void isr_dispatch(struct regs *r)
             bool write = r->err & 2;
             bool present = r->err & 1;
             if (fault_va < USER_TOP) {
-                if (present && write && vmm_resolve_cow(current->mm->pml4, fault_va))
+                uint64_t f0 = rdtsc(), fb0 = current->blocked_cyc;
+                if (present && write && vmm_resolve_cow(current->mm->pml4, fault_va)) {
+                    prof_fault(rdtsc() - f0);
                     return;
+                }
                 /* Demand paging (WP-193): a not-present fault (or a present
                  * write fault whose VMA prot was widened after mapping) inside
                  * a VMA is resolved here, whether taken in user mode or in
                  * kernel mode while a syscall copies to/from a user buffer
                  * that wasn't pre-faulted through vmm_user_ok(). */
                 bool exec = !present && (r->err & (1ULL << 4));   /* I/D bit: instruction fetch */
-                if (vmm_fault(current, fault_va, write, exec))
+                if (vmm_fault(current, fault_va, write, exec)) {
+                    uint64_t fc = rdtsc() - f0, fbk = current->blocked_cyc - fb0;
+                    prof_fault(fc > fbk ? fc - fbk : 0);
                     return;
+                }
             }
         }
         if (from_user && current->pid > 0) {
@@ -170,11 +177,18 @@ void isr_dispatch(struct regs *r)
                 goto out;
             }
         }
+        uint64_t q0 = rdtsc();
         if (irq_handlers[irq])
             irq_handlers[irq](r);
         pic_eoi(irq);
+        prof_irq(irq, rdtsc() - q0);
     } else if (v == 0x80) {
+        uint64_t s0 = rdtsc(), sb0 = current->blocked_cyc;
+        uint64_t nr = r->rax;
+        bool lx = current->personality == PERS_LINUX;
         syscall_dispatch(r);
+        uint64_t sc = rdtsc() - s0, sbk = current->blocked_cyc - sb0;
+        prof_syscall(lx, nr, sc > sbk ? sc - sbk : 0);
     } else if (v == LAPIC_TIMER_VECTOR) {
         lapic_timer_irq();                            /* WP-244: per-CPU tick counter (no tasks on APs yet) */
         lapic_eoi();

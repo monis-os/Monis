@@ -412,6 +412,7 @@ static int xcmd(struct xhci *x, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t 
             return -1;
         }
         cpu_relax();
+        irq_window();
     }
     if (slot_out)
         *slot_out = x->cmd.slot;
@@ -466,6 +467,7 @@ static int wait_cur(struct xhci *x, struct usb_dev *d, struct xep *ep, uint64_t 
             return USB_TIMEOUT;
         }
         cpu_relax();
+        irq_window();                                   /* WP-242: keep the compositor and input alive during bulk reads */
     }
     return USB_OK;
 }
