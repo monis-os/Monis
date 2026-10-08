@@ -309,7 +309,9 @@ static void page_system(struct cc *c)
         text_draw(c->s, r.x + r.w - 20 - lw, r.y + 14, &font_ui, line, THEME_TEXT_DIM);
         bar(c, (struct rect){ r.x + 20, r.y + 46, r.w - 40, 10 }, (int)(total - freem), (int)total);
         struct rect r2 = card(c, 56, "Processor", NULL, 0);
-        value_text(c, r2, info.cpu_brand[0] ? info.cpu_brand : info.cpu_vendor, THEME_TEXT);
+        snprintf(line, sizeof line, "%s  (%u CPU%s)", info.cpu_brand[0] ? info.cpu_brand : info.cpu_vendor,
+                 info.ncpus ? info.ncpus : 1u, info.ncpus > 1 ? "s" : "");
+        value_text(c, r2, line, THEME_TEXT);
         struct rect r3 = card(c, 56, "Uptime", NULL, 0);
         uint64_t sec = info.uptime_ms / 1000;
         snprintf(line, sizeof line, "%llu min %llu s", (unsigned long long)(sec / 60), (unsigned long long)(sec % 60));

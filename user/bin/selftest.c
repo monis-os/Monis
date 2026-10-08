@@ -1422,6 +1422,7 @@ static void test_smp(void) {
         test_fail("SMP /proc/smp", "no 'online :' line");
         return;
     }
+    printf("/proc/smp:\n%s", t1);
     if (online == 1) {
         test_pass("SMP /proc/smp (1 CPU)");
         return;
@@ -1436,6 +1437,7 @@ static void test_smp(void) {
         return;
     }
     t2[n2] = 0;
+    printf("/proc/smp, 1.2 s later:\n%s", t2);
     for (int c = 1; c < online; c++) {
         unsigned long a = smp_ticks_of(t1, c), b = smp_ticks_of(t2, c);
         if (b <= a) {
