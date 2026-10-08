@@ -33,3 +33,4 @@ void boot_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 struct regs;
 NORETURN void panic(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 NORETURN void panic_regs(struct regs *r, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void panic_debug(bool egg);                    /* hidden: Ctrl+Alt+Shift+F12 (F11 = easter egg variant) */

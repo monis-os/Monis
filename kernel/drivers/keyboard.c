@@ -259,6 +259,9 @@ static void handle_scancode(uint8_t sc)
     if (release)
         return;
 
+    if ((code == 0x57 || code == 0x58) && ctrl && alt && (shift_l || shift_r))   /* hidden panic-screen test */
+        panic_debug(code == 0x57);
+
     if (gui_active()) {
         if (super_down) {                                           /* Super+D / Super+E */
             if (code == 0x20) { gui_show_desktop(); super_used = true; return; }
