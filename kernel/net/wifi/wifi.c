@@ -506,9 +506,10 @@ static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t l
                 size_t n = (size_t)(v[p] | v[p + 1] << 8);
                 p += 2;
                 for (size_t k = 0; k < n && p + 4 <= l; k++, p += 4) {
-                    if (!memcmp(v + p, "\x00\x0F\xAC\x04", 4))
-                        pair_ccmp = b.pw_ccmp = true;
-                    else if (!memcmp(v + p, "\x00\x0F\xAC\x02", 4))
+                    if (!memcmp(v + p, "\x00\x0F\xAC\x04", 4)) {
+                        b.pw_ccmp = true;
+                        pair_ccmp = true;
+                    } else if (!memcmp(v + p, "\x00\x0F\xAC\x02", 4))
                         b.pw_tkip = true;
                 }
             }

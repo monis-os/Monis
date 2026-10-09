@@ -1875,9 +1875,13 @@ static void draw_lock_screen(struct surface *s, bool with_logo)
 
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
-    char hm[8], date[24];
+    static const char *const wd[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char *const mo[12] = { "January", "February", "March", "April", "May", "June", "July",
+                                        "August", "September", "October", "November", "December" };
+    char hm[8], date[48];
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
-    ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
+    int mi = tm.month >= 1 && tm.month <= 12 ? (int)tm.month - 1 : 0;
+    ksnprintf(date, sizeof date, "%s, %u %s", wd[weekday_of((int)tm.year, mi + 1, (int)tm.day)], tm.day, mo[mi]);
 
     const struct font *cf = H >= 900 ? &font_big75 : &font_big54;
     const struct font *df = H >= 900 ? &font_date30 : &font_date22;

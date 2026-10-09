@@ -715,7 +715,6 @@ static bool hc_setup(struct ehci *h)
         return false;
     h->op = (volatile uint32_t *)(h->cap + h->cap[0]);
     uint32_t hcs = *(volatile uint32_t *)(h->cap + 4);
-    uint32_t hcc = *(volatile uint32_t *)(h->cap + 8);
     h->nports = (int)(hcs & 0xF);
     pci_enable_dma(&h->pci);
     bios_handoff(h);
