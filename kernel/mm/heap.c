@@ -3,6 +3,11 @@
 #include "lib.h"
 #include "arch.h"
 #include "prof.h"
+#include "smp.h"
+
+/* WP-250: leaf lock of the kernel heap (block lists, heap_end, used_bytes). Lock order BKL -> heap -> pmm: grow()
+ * allocates frames while it is held. Nothing in here sleeps, takes the BKL or prints, except the fatal kfree panic. */
+static spinlock_t heap_lock = SPINLOCK_INIT;
 
 #define HEAP_MAGIC 0x4D6F6E69u               /* "Moni" */
 #define MIN_SPLIT  64
@@ -96,13 +101,8 @@ static void absorb_next(struct block *b)
     n->magic = 0;
 }
 
-void *kmalloc(size_t n)
+static void *kmalloc_locked(size_t n)
 {
-    if (n == 0)
-        n = 1;
-    n = ALIGN_UP(n, 16);
-
-    uint64_t t0 = rdtsc();
     struct block *b = NULL;
     bool listed = true;
     if (heap_tune_old) {
@@ -149,8 +149,20 @@ void *kmalloc(size_t n)
     split(b, n);
     b->free = 0;
     used_bytes += b->size;
-    prof_named(PN_KMALLOC, rdtsc() - t0, 0);
     return b + 1;
+}
+
+void *kmalloc(size_t n)
+{
+    if (n == 0)
+        n = 1;
+    n = ALIGN_UP(n, 16);
+    uint64_t t0 = rdtsc();
+    uint64_t fl = spin_lock_irqsave(&heap_lock);
+    void *p = kmalloc_locked(n);
+    spin_unlock_irqrestore(&heap_lock, fl);
+    prof_named(PN_KMALLOC, rdtsc() - t0, 0);
+    return p;
 }
 
 void *kzalloc(size_t n)
@@ -166,8 +178,11 @@ void kfree(void *p)
     if (!p)
         return;
     struct block *b = (struct block *)p - 1;
-    if ((uint64_t)b < KHEAP_BASE || (uint64_t)b >= heap_end || b->magic != HEAP_MAGIC || b->free)
+    uint64_t fl = spin_lock_irqsave(&heap_lock);
+    if ((uint64_t)b < KHEAP_BASE || (uint64_t)b >= heap_end || b->magic != HEAP_MAGIC || b->free) {
+        spin_unlock_irqrestore(&heap_lock, fl);
         panic("kfree: invalid or double free of %p", p);
+    }
     b->free = 1;
     used_bytes -= b->size;
     if (b->next && b->next->free) {
@@ -178,6 +193,7 @@ void kfree(void *p)
         absorb_next(b->prev);               /* b melts into prev, which is already listed */
     else
         fl_insert(b);
+    spin_unlock_irqrestore(&heap_lock, fl);
 }
 
 void *krealloc(void *p, size_t n)
@@ -199,5 +215,5 @@ void *krealloc(void *p, size_t n)
     return q;
 }
 
-uint64_t heap_used(void) { return used_bytes; }
-uint64_t heap_size(void) { return heap_end - KHEAP_BASE; }
+uint64_t heap_used(void) { return __atomic_load_n(&used_bytes, __ATOMIC_RELAXED); }
+uint64_t heap_size(void) { return __atomic_load_n(&heap_end, __ATOMIC_RELAXED) - KHEAP_BASE; }

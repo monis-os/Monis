@@ -141,3 +141,30 @@ void tlb_flush_if_pending(void);      /* serviced from the BKL spin loop */
 struct mm;
 void mm_cpu_enter(struct mm *mm);
 void mm_cpu_leave(struct mm *mm);
+
+/* ---- WP-250: leaf spinlocks for the allocators (pmm, kmalloc) ----
+ * IRQ safe (saves RFLAGS, cli) and test-and-set. A holder never takes the BKL, never sleeps and takes no other
+ * lock except a lock further down the order: BKL -> heap -> pmm. The spin loop services a pending TLB
+ * shootdown, so a CPU waiting here can never keep the BKL holder's tlb_sync() from finishing. */
+typedef struct { volatile uint32_t v; } spinlock_t;
+#define SPINLOCK_INIT { 0 }
+
+static inline uint64_t spin_lock_irqsave(spinlock_t *l)
+{
+    uint64_t fl;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(fl) : : "memory");
+    while (__atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&l->v, __ATOMIC_RELAXED)) {
+            __asm__ volatile("pause" ::: "memory");
+            if (this_cpu()->flush_pending)
+                tlb_flush_if_pending();
+        }
+    }
+    return fl;
+}
+
+static inline void spin_unlock_irqrestore(spinlock_t *l, uint64_t fl)
+{
+    __atomic_store_n(&l->v, 0, __ATOMIC_RELEASE);
+    __asm__ volatile("pushq %0; popfq" : : "r"(fl) : "memory", "cc");
+}
