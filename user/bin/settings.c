@@ -423,7 +423,7 @@ static void page_network(struct cc *c)
     memset(&st, 0, sizeof st);
     wifi(WIFI_STATUS, &st, 1);
     if (st.state == WIFI_S_NONE) {
-        card(c, 68, "Wi-Fi", "No Wi-Fi card was found on this computer.", 0);
+        card(c, 68, "Wi-Fi", strstr(st.message, "AX201") ? st.message : "No Wi-Fi card was found on this computer.", 0);
         return;
     }
     char line[128];

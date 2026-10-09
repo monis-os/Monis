@@ -18,6 +18,7 @@
 #include "arch.h"
 #include "mm.h"
 #include "fs.h"
+#include "multiboot2.h"
 
 /* ---- registers (iwl-csr.h, iwl-prph.h, iwl-fh.h) ---- */
 #define CSR_HW_IF_CONFIG   0x000
@@ -175,7 +176,7 @@ static const struct idtab ids[] = {
 
 /* ---- state ---- */
 static struct {
-    bool seen, running, failed, nic_dead;
+    bool seen, running, failed, nic_dead, disabled;
     uint16_t dev, subdev;
     uint8_t pci_rev, fam;
     const char *name;
@@ -985,12 +986,16 @@ static int stage_firmware(void)
     int err = 0;
     for (int i = 0; i < n; i++) {
         char path[96];
-        ksnprintf(path, sizeof path, "/lib/firmware/%s", names[order[i]]);
-        fwbuf = fw_read(path, &fwlen, &err);
-        if (!fwbuf) {
-            ilog("cannot read %s: error %d%s", path, err, err == -ENOENT ? " (not in the initrd: run scripts/fetch-iwlwifi-fw.sh and rebuild)" : "");
-            continue;
+        /* the firmware sits in the lazy payload (/linux/lib/firmware); /lib/firmware is the fallback */
+        static const char *const dirs[] = { "/linux/lib/firmware", "/lib/firmware" };
+        for (int d = 0; d < 2 && !fwbuf; d++) {
+            ksnprintf(path, sizeof path, "%s/%s", dirs[d], names[order[i]]);
+            fwbuf = fw_read(path, &fwlen, &err);
+            if (!fwbuf)
+                ilog("cannot read %s: error %d%s", path, err, err == -ENOENT && d == 1 ? " (not in the image: run scripts/fetch-iwlwifi-fw.sh and rebuild)" : "");
         }
+        if (!fwbuf)
+            continue;
         strlcpy(g.fwfile, names[order[i]], sizeof g.fwfile);
         ilog("firmware file %s, %lu bytes", path, (unsigned long)fwlen);
         break;
@@ -1341,6 +1346,11 @@ void iwl_probe(const struct pci_info *e)
         if (ids[i].dev == e->dev.device)
             tab = &ids[i];
     g.seen = true;
+    if (!cmdline_has("iwl")) {                         /* opt in: an untested driver must not touch the boot */
+        g.disabled = true;
+        ilog("AX201 present, driver disabled (boot entry 'LumOS (AX201 Wi-Fi test)' enables it)");
+        return;
+    }
     g.name = tab ? tab->name : "AX2xx";
     g.fam = tab ? tab->fam : FAM_QU;
     ksnprintf(g.step, sizeof g.step, "0 start");
@@ -1430,6 +1440,8 @@ const char *iwl_diag(void)
     static char d[96];
     if (!g.seen)
         return "wifi: no Intel Wi-Fi";
+    if (g.disabled)
+        return "AX201 present, driver disabled (use boot entry 'LumOS (AX201 Wi-Fi test)')";
     ksnprintf(d, sizeof d, "wifi: Intel %s step %s: %s", g.name ? g.name : "AX201", g.step,
               g.err[0] ? g.err : "ok");
     return d;
@@ -1437,7 +1449,7 @@ const char *iwl_diag(void)
 
 int iwl_ctl(int op, void *arg, size_t count)
 {
-    if (!g.seen)
+    if (!g.seen || g.disabled)
         return -ENODEV;
     if (op == WIFI_STATUS) {
         struct wifi_status *s = arg;

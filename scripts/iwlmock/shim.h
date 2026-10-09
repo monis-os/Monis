@@ -54,3 +54,4 @@ struct file { struct inode *ino; void *priv; };
 struct file *vfs_open(const char *path, int flags, int *err);
 ssize_t vfs_read(struct file *f, void *buf, size_t n);
 void file_close(struct file *f);
+bool cmdline_has(const char *word);
