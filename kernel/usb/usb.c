@@ -8,6 +8,7 @@
 #include "audio.h"
 #include "fs.h"
 #include "arch.h"
+#include "smp.h"
 
 #define MAX_DEVS 48
 
@@ -46,6 +47,22 @@ struct usb_dev *usb_dev_new(void)
     }
     kprintf("USB: device table full (%d), ignoring a device\n", MAX_DEVS);
     return NULL;
+}
+
+/* WP-252: delay without the BKL (recovery replays the whole enumeration) */
+static void usb_delay_ms(uint32_t ms)
+{
+    mdelay(ms);
+}
+
+bool usb_hc_failed(struct usb_dev *d)
+{
+    return d->hc && ehci_need_recover(d->hc);
+}
+
+bool usb_hc_recover(struct usb_dev *d)
+{
+    return d->hc ? ehci_recover(d->hc) : !d->gone;      /* xHCI recovers per endpoint in the class driver */
 }
 
 /* ---- host controller abstraction ---- */
@@ -214,7 +231,7 @@ static void hub_attach(struct usb_dev *hub, bool mtt)
             continue;
         }
         mdelay(10);
-        usb_enumerate(hub->hc, hub->depth + 1);
+        usb_enumerate(hub->hc, hub->depth + 1, hub, (uint8_t)p);
     }
 }
 
@@ -283,6 +300,7 @@ static int probe(struct usb_dev *d, uint8_t *dd)
     if (total < 9)
         return -1;
     uint8_t config_value = cfgbuf[5];
+    d->config = config_value;
 
     struct ifc ifs[8];
     int nif = parse_config(cfgbuf, total, ifs, 8);
@@ -377,7 +395,7 @@ static int probe(struct usb_dev *d, uint8_t *dd)
 
 /* ---- EHCI: a device was just reset: it answers at address 0 at high speed ---- */
 
-int usb_enumerate(struct ehci *h, int depth)
+int usb_enumerate(struct ehci *h, int depth, struct usb_dev *parent, uint8_t port)
 {
     struct usb_dev *d = usb_dev_new();
     if (!d)
@@ -409,6 +427,9 @@ int usb_enumerate(struct ehci *h, int depth)
     d->mps0 = mps;
     d->depth = (uint8_t)depth;
     d->speed = 3;
+    d->parent = parent;
+    d->parent_port = port;
+    d->rootport = parent ? parent->rootport : port;
     ksnprintf(d->ctl, sizeof d->ctl, "%s", ehci_name(h));
     ksnprintf(d->path, sizeof d->path, "a%u", addr);
     d->ep0 = ehci_ep_open(h, addr, 0, mps, true);
@@ -419,6 +440,73 @@ int usb_enumerate(struct ehci *h, int depth)
     int r = probe(d, dd);
     usb_publish();
     return r;
+}
+
+/* WP-252: after an EHCI controller reset every device sits at address 0 again: bring each one back, parents first
+ * (devices are created parents first and never removed on EHCI): reset its port, SET_ADDRESS to the old address,
+ * SET_CONFIGURATION, re-power a hub's ports. Class-driver state (endpoint queue heads) is untouched. */
+int usb_ehci_replay(struct ehci *h)
+{
+    int ok = 0;
+    for (int i = 0; i < MAX_DEVS; i++) {
+        struct usb_dev *d = &devs[i];
+        if (!d->present || d->xhc || d->hc != h || !d->addr)
+            continue;
+        if (!d->parent) {
+            if (!ehci_reset_port(h, d->rootport - 1)) {
+                kprintf("USB: replay: root port %d did not come back for %s\n", d->rootport, d->path);
+                continue;
+            }
+            usb_delay_ms(10);
+        } else {
+            struct usb_dev *hub = d->parent;
+            uint32_t st = 0;
+            bool up = false;
+            for (int w = 0; w < 100 && !up; w++) {
+                up = port_status(hub, d->parent_port, &st) && (st & 1);
+                if (!up)
+                    usb_delay_ms(20);
+            }
+            if (!up) {
+                kprintf("USB: replay: nothing on hub port %d for %s\n", d->parent_port, d->path);
+                continue;
+            }
+            usb_control(hub, 0x23, 3, 4, d->parent_port, NULL, 0);                 /* PORT_RESET */
+            bool done = false;
+            for (int k = 0; k < 50 && !done; k++) {
+                usb_delay_ms(10);
+                done = port_status(hub, d->parent_port, &st) && (st & (1u << 20));
+            }
+            usb_control(hub, 0x23, 1, 20, d->parent_port, NULL, 0);
+            usb_control(hub, 0x23, 1, 16, d->parent_port, NULL, 0);
+            if (!done) {
+                kprintf("USB: replay: hub port %d did not reset for %s\n", d->parent_port, d->path);
+                continue;
+            }
+            usb_delay_ms(10);
+        }
+        struct usb_dev tmp;
+        memset(&tmp, 0, sizeof tmp);
+        tmp.hc = h;
+        tmp.mps0 = 64;
+        tmp.ep0 = ehci_default_ep(h);
+        if (ehci_control(&tmp, 0x00, 5, d->addr, 0, NULL, 0) < 0) {
+            kprintf("USB: replay: SET_ADDRESS failed for %s\n", d->path);
+            continue;
+        }
+        usb_delay_ms(5);
+        if (d->config && usb_control(d, 0x00, 9, d->config, 0, NULL, 0) < 0) {
+            kprintf("USB: replay: SET_CONFIGURATION failed for %s\n", d->path);
+            continue;
+        }
+        if (d->is_hub) {
+            for (int p = 1; p <= d->nports; p++)
+                usb_control(d, 0x23, 3, 8, (uint16_t)p, NULL, 0);                  /* PORT_POWER */
+            usb_delay_ms(150);
+        }
+        ok++;
+    }
+    return ok;
 }
 
 /* ---- xHCI: a port was reset and is enabled at `speed` ---- */
@@ -505,6 +593,7 @@ void usb_poll(void)
 {
     xhci_poll();
     hid_drain();
+    usb_stat_publish();
 }
 
 void usb_deferred(void)
