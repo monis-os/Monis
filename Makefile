@@ -737,6 +737,7 @@ PROFILE_TIMEOUT ?= 900
 SOAK_MIN        ?= 30
 TULPAR_MEM      ?= 8G
 PROF            := python3 scripts/smp_profile.py
+comma           := ,
 K52JC_QEMU      := -machine pc -cpu Westmere -smp 4,sockets=1,cores=2,threads=2 -m 3G -accel tcg,thread=multi -vga none -device VGA,edid=on,xres=1366,yres=768 \
                    -no-reboot -nic user,model=e1000 $(QEMU_AUDIO) -device usb-ehci,id=ehci \
                    -drive if=none,id=stick,format=raw,file=$(PROFDIR)/stick.img -device usb-storage,bus=ehci.0,drive=stick
@@ -814,6 +815,33 @@ soak-tulpar: $(B)/monis-efi-test-soak.img $(UEFI_VARS_RUN)
 > @cp $(OVMF_VARS) $(UEFI_VARS_RUN)
 > @$(PROF) soak --name "Tulpar soak" --cpus 12 --minutes $(SOAK_MIN) --log $(PROFDIR)/soak-tulpar.log --summary $(PROFDIR)/summary.tsv -- \
 >   $(QEMU) $(TULPAR_QEMU) $(call TULPAR_BOOT,$(B)/monis-efi-test-soak.img) $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/soak-tulpar.log
+
+
+# WP-252: Firefox launch loop on the K52JC shape. The BIOS USB image (payload on the stick) sits on the EHCI controller,
+# optionally throttled to USB 2.0 speed; kernel options come from FF_OPTS (words joined by +, e.g. ffcold+usbfault=every:40).
+FF_RUNS     ?= 10
+FF_THROTTLE ?= 25000000
+FF_OPTS     ?= ffcold
+$(B)/monis-bios-%.iso: $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
+> @echo "  ISO     $@ (cmdline: $(subst +, ,$*))"
+> @rm -rf $(B)/iso-bios-$* && mkdir -p $(B)/iso-bios-$*/boot/grub
+> @objcopy --strip-debug $(B)/monis.elf $(B)/iso-bios-$*/boot/monis.elf
+> @cp $(B)/initrd.tar $(B)/iso-bios-$*/boot/initrd.tar
+> @sed -e '/payload/d' -e '0,/multiboot2 \/boot\/monis.elf$$/s//& $(subst +, ,$*)/' boot/grub.cfg > $(B)/iso-bios-$*/boot/grub/grub.cfg
+> @grub-mkrescue -o $@ $(B)/iso-bios-$* > $(B)/grub-mkrescue-bios-$*.log 2>&1 || (cat $(B)/grub-mkrescue-bios-$*.log; exit 1)
+
+$(B)/monis-usb-%.img: $(B)/monis-bios-%.iso $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkusbimg.py
+> @echo "  USBIMG  $@"
+> @python3 scripts/mkusbimg.py $< $@ --efi $(B)/BOOTX64.EFI --payload $(PAYLOAD)
+
+ff-k52jc: $(B)/monis-usb-$(FF_OPTS).img
+> @mkdir -p $(PROFDIR)
+> @cp $(B)/monis-usb-$(FF_OPTS).img $(PROFDIR)/ff-stick.img
+> @$(PROF) ffloop --name "K52JC Firefox x$(FF_RUNS) ($(FF_OPTS))" --cpus 4 --runs $(FF_RUNS) --outdir $(PROFDIR)/ff-k52jc --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) -machine pc -cpu Westmere -smp $(if $(FF_SMP),$(FF_SMP),4$(comma)sockets=1$(comma)cores=2$(comma)threads=2) -m 3G -accel tcg,thread=multi -vga none -device VGA,edid=on,xres=1366,yres=768 \
+>   -no-reboot -nic user,model=e1000 $(QEMU_AUDIO) -device usb-ehci,id=ehci \
+>   -drive if=none,id=stick,format=raw,file=$(PROFDIR)/ff-stick.img$(if $(FF_THROTTLE),$(comma)throttling.bps-read=$(FF_THROTTLE)) \
+>   -device usb-storage,bus=ehci.0,drive=stick,bootindex=0 $(QEMU_EXTRA)
 
 
 clean:

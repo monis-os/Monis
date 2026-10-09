@@ -312,6 +312,102 @@ def cmd_desktop(a, qemu):
     return 0 if ok else 1
 
 
+
+def cmd_ffloop(a, qemu):
+    """Boot the desktop, launch Firefox a.runs times (exec to window), log each time-to-window."""
+    os.makedirs(a.outdir, exist_ok=True)
+    log = os.path.join(a.outdir, 'serial.log')
+    try:
+        os.remove(log)
+    except OSError:
+        pass
+    port = 46000 + os.getpid() % 3000
+    t0 = time.time()
+    p = start_qemu(qemu + ['-display', 'none', '-serial', 'file:' + log, '-monitor', 'tcp:127.0.0.1:%d,server,nowait' % port])
+    mon = Monitor(port)
+    times = []
+    why = None
+
+    def key(k):
+        mon.cmd('sendkey ' + k)
+
+    def typ(s):
+        for ch in s:
+            key(ch)
+
+    def text():
+        return clean(log)
+
+    def bad():
+        t = text()
+        if 'HANGDUMP begin' in t:
+            return 'Firefox hang: the kernel watchdog dumped state (see HANGDUMP lines in %s)' % log
+        pr = [x for x in judge(t, a.cpus) if 'SMP' not in x]
+        return pr[0] if pr else None
+
+    if not mon.sock:
+        why = 'cannot reach the QEMU monitor'
+    else:
+        seq_n, seq_t = 0, time.time()
+        while not why and time.time() - t0 < 900:
+            time.sleep(2)
+            why = bad() or ('QEMU exited' if p.poll() is not None else None)
+            n = len(re.findall(r'BOOTSEQ e=\d+', text()))
+            if n != seq_n:
+                seq_n, seq_t = n, time.time()
+            elif n and 'boot chime:' in text() and time.time() - seq_t > 8:
+                break
+        else:
+            if not why:
+                why = 'desktop did not come up'
+        if not why:
+            key('ret')
+            time.sleep(4)
+        for run in range(1, a.runs + 1):
+            if why:
+                break
+            before = len(re.findall(r'FFLAUNCH: window after', text()))
+            key('meta_l')
+            time.sleep(2)
+            typ('firefox')
+            time.sleep(1)
+            key('ret')
+            tl = time.time()
+            while time.time() - tl < a.ffmax:
+                time.sleep(3)
+                why = bad() or ('QEMU exited' if p.poll() is not None else None)
+                if why:
+                    break
+                ms = re.findall(r'FFLAUNCH: window after (\d+) ms', text())
+                if len(ms) > before:
+                    times.append(int(ms[-1]) / 1000.0)
+                    print('  run %d: window after %.1f s%s' % (run, times[-1], '  SLOW' if times[-1] > 120 else ''))
+                    break
+            else:
+                why = 'run %d: no window after %d s' % (run, a.ffmax)
+            if why:
+                break
+            time.sleep(6)
+            key('ctrl-q')
+            time.sleep(25)
+    secs = int(time.time() - t0)
+    t = text()
+    stop(p)
+    rec = len(re.findall(r'recovery \d+ \(controller reset', t))
+    tmo = len(re.findall(r'timed out after', t))
+    slow = [x for x in times if x > 120]
+    print('%s: %s  %d of %d windows, times %s, over 120 s: %d, usb timeouts %d, recoveries %d, %s' % (
+        a.name, 'PASS' if not why and not slow and len(times) == a.runs else 'FAIL', len(times), a.runs,
+        ' '.join('%.0f' % x for x in times), len(slow), tmo, rec, fmt_time(secs)))
+    if why:
+        print('  - ' + why)
+    if 'HANGDUMP begin' in t:
+        i = t.index('HANGDUMP begin')
+        print('\n'.join('  ' + l for l in t[i:i + 9000].split('\n')[:80]))
+    record(a.summary, (a.name, '4', 'PASS' if not why and not slow and len(times) == a.runs else 'FAIL', fmt_time(secs)))
+    return 0 if not why and not slow and len(times) == a.runs else 1
+
+
 def cmd_summary(a):
     rows = []
     try:
@@ -335,7 +431,7 @@ def main():
         i = argv.index('--')
         argv, qemu = argv[:i], argv[i + 1:]
     ap = argparse.ArgumentParser()
-    ap.add_argument('mode', choices=['test', 'soak', 'desktop', 'summary'])
+    ap.add_argument('mode', choices=['test', 'soak', 'desktop', 'ffloop', 'summary'])
     ap.add_argument('--name', default='profile')
     ap.add_argument('--cpus', type=int, default=1)
     ap.add_argument('--log')
@@ -345,12 +441,14 @@ def main():
     ap.add_argument('--expect')
     ap.add_argument('--summary')
     ap.add_argument('--settle', type=int, default=15)
+    ap.add_argument('--runs', type=int, default=10)
+    ap.add_argument('--ffmax', type=int, default=330)
     ap.add_argument('--width', type=int, default=0)
     ap.add_argument('--height', type=int, default=0)
     a = ap.parse_args(argv)
     if a.mode == 'summary':
         return cmd_summary(a)
-    return {'test': cmd_test, 'soak': cmd_soak, 'desktop': cmd_desktop}[a.mode](a, qemu)
+    return {'test': cmd_test, 'soak': cmd_soak, 'desktop': cmd_desktop, 'ffloop': cmd_ffloop}[a.mode](a, qemu)
 
 
 if __name__ == '__main__':

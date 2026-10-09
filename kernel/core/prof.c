@@ -399,6 +399,8 @@ void prof_exec(const char *name, int pid)
         hang_limit_ms = cmdline_get("ffwatch", v, sizeof v) ? (uint64_t)hang_atoi(v) : 300000;
         hang_t0 = timer_ticks();
         hang_armed = true;
+        if (cmdline_has("ffcold"))
+            pagecache_shrink();                 /* WP-252: every test launch starts with a cold page cache (reads the stick again) */
     }
     if (auto_state == 0 && !strncmp(name, "firefox", 7)) {
         prof_start();
