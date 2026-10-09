@@ -725,6 +725,97 @@ test-usb-uefi: $(USB_IMG) $(UEFI_VARS_RUN)
 > @timeout 180 $(QEMU) $(QEMU_COMMON) -drive file=$(USB_IMG),format=raw $(QEMU_UEFI) -display none -serial file:$(B)/test-usb-uefi.log || true
 > @sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' $(B)/test-usb-uefi.log | tail -n 60
 
+# ============================================================
+# WP-252: laptop-shaped SMP test profiles and the soak (docs/design/test-profiles.md)
+#   make test-k52jc / test-tulpar / test-profiles    full selftest + serial-log assertions
+#   make desktop-k52jc / desktop-tulpar              boot the real desktop, check the log, one screenshot
+#   make soak-k52jc / soak-tulpar [SOAK_MIN=30]      stress binary in a random loop, harness watches for panic/hang
+# All of them compose with SMP-independent QEMU_EXTRA (appended last) and PROFILE_TIMEOUT / SOAK_MIN.
+# ============================================================
+PROFDIR         := $(B)/profiles
+PROFILE_TIMEOUT ?= 900
+SOAK_MIN        ?= 30
+TULPAR_MEM      ?= 8G
+PROF            := python3 scripts/smp_profile.py
+K52JC_QEMU      := -machine pc -cpu Westmere -smp 4,sockets=1,cores=2,threads=2 -m 3G -accel tcg,thread=multi -vga std \
+                   -no-reboot -nic user,model=e1000 $(QEMU_AUDIO) -device usb-ehci,id=ehci \
+                   -drive if=none,id=stick,format=raw,file=$(PROFDIR)/stick.img -device usb-storage,bus=ehci.0,drive=stick
+TULPAR_QEMU     := -machine q35 -cpu Skylake-Client -smp 12,sockets=1,cores=6,threads=2 -m $(TULPAR_MEM) -accel tcg,thread=multi \
+                   -vga std -no-reboot -nic user,model=e1000 $(QEMU_AUDIO) -device qemu-xhci,id=xhci $(QEMU_UEFI)
+TULPAR_BOOT      = -drive if=none,id=boot,format=raw,file=$(1) -device usb-storage,bus=xhci.0,drive=boot,bootindex=0
+
+$(PROFDIR)/stick.img:
+> @mkdir -p $(PROFDIR) && truncate -s 64M $@
+
+# kernel command line variants: build/monis-test-<words joined by +>.iso (BIOS) and monis-efi-test-<words>.img (UEFI)
+$(B)/monis-test-%.iso: $(TEST_ISO)
+> @echo "  ISO     $@ (cmdline: $(subst +, ,$*))"
+> @rm -rf $(B)/iso-test-$* && cp -r $(B)/iso-test $(B)/iso-test-$*
+> @sed -i 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(subst +, ,$*)|' $(B)/iso-test-$*/boot/grub/grub.cfg
+> @grub-mkrescue -o $@ $(B)/iso-test-$* > $(B)/grub-mkrescue-test-$*.log 2>&1 || (cat $(B)/grub-mkrescue-test-$*.log; exit 1)
+
+$(B)/boot-grub-efi-test-%.cfg: $(EFI_TEST_CFG)
+> @sed 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(subst +, ,$*)|' $< > $@
+
+$(B)/BOOTX64-test-%.EFI: $(B)/boot-grub-efi-test-%.cfg $(B)/BOOTX64-test.EFI
+> @echo "  EFI     $@ (cmdline: $(subst +, ,$*))"
+> @bash scripts/mkstandalone_efi.sh $@ $< $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR) $(PAYLOAD)
+
+$(B)/monis-efi-test-%.img: $(B)/BOOTX64-test-%.EFI scripts/mkespimg.py
+> @echo "  ESPIMG  $@"
+> @python3 scripts/mkespimg.py $< $@
+
+# desktop images: the full ISO with a different default entry (7 = 1366x768 entry for the K52JC)
+$(B)/monis-desk-%.iso: $(ISO) boot/grub.cfg
+> @echo "  ISO     $@ (default entry $*)"
+> @rm -rf $(B)/iso-desk-$* && cp -r $(B)/iso $(B)/iso-desk-$*
+> @sed -e 's/^set default=.*/set default=$*/' boot/grub.cfg > $(B)/iso-desk-$*/boot/grub/grub.cfg
+> @grub-mkrescue -o $@ $(B)/iso-desk-$* > $(B)/grub-mkrescue-desk-$*.log 2>&1 || (cat $(B)/grub-mkrescue-desk-$*.log; exit 1)
+
+test-k52jc: $(TEST_ISO) $(PROFDIR)/stick.img
+> @mkdir -p $(PROFDIR)
+> @$(PROF) test --name "K52JC" --cpus 4 --log $(PROFDIR)/k52jc.log --timeout $(PROFILE_TIMEOUT) --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(K52JC_QEMU) -cdrom $(TEST_ISO) $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/k52jc.log
+
+test-tulpar: $(EFI_TEST_IMG) $(B)/monis-efi-test-x2apic.img $(UEFI_VARS_RUN)
+> @mkdir -p $(PROFDIR)
+> @rc=0; \
+>  cp $(OVMF_VARS) $(UEFI_VARS_RUN); \
+>  $(PROF) test --name "Tulpar" --cpus 12 --log $(PROFDIR)/tulpar.log --timeout $(PROFILE_TIMEOUT) --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(TULPAR_QEMU) $(call TULPAR_BOOT,$(EFI_TEST_IMG)) $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/tulpar.log || rc=1; \
+>  cp $(OVMF_VARS) $(UEFI_VARS_RUN); \
+>  $(PROF) test --name "Tulpar x2apic" --cpus 12 --expect "x2APIC" --log $(PROFDIR)/tulpar-x2apic.log --timeout $(PROFILE_TIMEOUT) --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(TULPAR_QEMU) $(call TULPAR_BOOT,$(B)/monis-efi-test-x2apic.img) $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/tulpar-x2apic.log || rc=1; \
+>  exit $$rc
+
+test-profiles:
+> @rm -f $(PROFDIR)/summary.tsv
+> @rc=0; $(MAKE) --no-print-directory test-k52jc || rc=1; $(MAKE) --no-print-directory test-tulpar || rc=1; \
+>  $(PROF) summary --summary $(PROFDIR)/summary.tsv || rc=1; exit $$rc
+
+desktop-k52jc: $(B)/monis-desk-7.iso $(PROFDIR)/stick.img
+> @mkdir -p $(PROFDIR)
+> @$(PROF) desktop --name "K52JC desktop" --cpus 4 --width 1366 --height 768 --outdir $(PROFDIR)/desktop-k52jc --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(K52JC_QEMU) -cdrom $(B)/monis-desk-7.iso $(QEMU_EXTRA)
+
+desktop-tulpar: $(USB_IMG) $(UEFI_VARS_RUN)
+> @mkdir -p $(PROFDIR)
+> @cp $(OVMF_VARS) $(UEFI_VARS_RUN) && cp $(USB_IMG) $(PROFDIR)/tulpar-desktop.img
+> @$(PROF) desktop --name "Tulpar desktop" --cpus 12 --width 1920 --height 1080 --outdir $(PROFDIR)/desktop-tulpar --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(TULPAR_QEMU) $(call TULPAR_BOOT,$(PROFDIR)/tulpar-desktop.img) $(QEMU_EXTRA)
+
+soak-k52jc: $(B)/monis-test-soak.iso $(PROFDIR)/stick.img
+> @mkdir -p $(PROFDIR)
+> @$(PROF) soak --name "K52JC soak" --cpus 4 --minutes $(SOAK_MIN) --log $(PROFDIR)/soak-k52jc.log --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(K52JC_QEMU) -cdrom $(B)/monis-test-soak.iso $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/soak-k52jc.log
+
+soak-tulpar: $(B)/monis-efi-test-soak.img $(UEFI_VARS_RUN)
+> @mkdir -p $(PROFDIR)
+> @cp $(OVMF_VARS) $(UEFI_VARS_RUN)
+> @$(PROF) soak --name "Tulpar soak" --cpus 12 --minutes $(SOAK_MIN) --log $(PROFDIR)/soak-tulpar.log --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(TULPAR_QEMU) $(call TULPAR_BOOT,$(B)/monis-efi-test-soak.img) $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/soak-tulpar.log
+
+
 clean:
 > rm -rf $(B)
 
