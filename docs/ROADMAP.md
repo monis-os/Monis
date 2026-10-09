@@ -78,9 +78,10 @@ work that can be fully tested in QEMU (no blind hardware drivers); one final ima
 the batch; if something fails three times, stop that item and record why here.
 
 Queue, in order (mark each line DONE with the commit when finished):
-Owner narrowed the scope the same day: SMP only, plus the Intel AX201 Wi-Fi as a side job. American keyboard and
-English are fine for now (Turkish dropped). Firefox audio (WP-231) is paused; its partial work stays in its worktree.
+Owner narrowed the scope the same day to exactly three jobs: SMP, Firefox sound, and the Intel AX201 Wi-Fi.
+American keyboard and English are fine for now (Turkish dropped, Java/Mesa dropped).
 
+0. WP-231 Firefox and Linux-app audio, running alongside the others (ALSA path, QEMU WAV capture proves it)
 1. WP-250 SMP 3a: tick workload off the IRQ path (kernel thread), allocator spinlocks  (running)
 2. WP-251 SMP 3b: page fault path and scheduler run-queue locks; stop when BKL spin is under 10% in a Firefox
    launch or Firefox at -smp 4 is 25% faster than -smp 1 in QEMU
@@ -91,7 +92,7 @@ English are fine for now (Turkish dropped). Firefox audio (WP-231) is paused; it
 5. One final USB image for the owner, then a short report in this file
 
 Log (newest first):
-- 2026-10-09: scope narrowed to SMP + AX201; WP-231 audio paused, Turkish and Java/Mesa dropped for now.
+- 2026-10-09: scope is SMP + Firefox sound + AX201 (WP-231 resumed), Turkish and Java/Mesa dropped for now.
 - 2026-10-09: queue created.
 
 ## Ideas (to evaluate)
