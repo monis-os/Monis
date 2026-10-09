@@ -1,13 +1,20 @@
 /* user/bin/mines.c - Mines, a minesweeper-style puzzle in the Rail look.
- * Three levels, a safe first click, flags, chording, best times in /home/.games/mines,
- * keyboard play, a window that resizes with the cells. Redraws only on events and on
- * the one-second timer tick while a game is running (0% CPU when idle). */
+ * Intermediate by default (1/2/3 pick another level, N starts over), a safe first click,
+ * flags, chording, score = 10 per safe cell (+500 for a win), per level best time and high
+ * score in /home/.games/mines (6 integers: 3 times, then 3 scores), keyboard play, a "?"
+ * button with a How to play card. Redraws only on events (0% CPU when idle). */
 #include "games.h"
 
 #define MAXC 30
 #define MAXR 16
-#define HDR_H 56
-#define CAP_H 24
+#define MARGIN   24
+#define HDR_H    32                       /* header row: score pill and the "?" button */
+#define BOARD_Y  (MARGIN + HDR_H + 16)    /* 72 */
+#define FOOT_H   60                       /* 16 gap + 20 text + 24 margin */
+#define DESIGN_W 496                      /* 16 x 28 + 2 x 24 */
+#define DESIGN_H 580                      /* 72 + 448 + 60 */
+#define WIN_BONUS 500
+#define PTS_CELL  10
 
 static const struct { const char *name; int cols, rows, mines; } LEVELS[3] = {
     { "Beginner", 9, 9, 10 }, { "Intermediate", 16, 16, 40 }, { "Expert", 30, 16, 99 },
@@ -21,6 +28,9 @@ static uint8_t mine[MAXC * MAXR], rev[MAXC * MAXR], flag[MAXC * MAXR], adj[MAXC 
 static int state, flags_n, revealed_n, boom = -1;
 static int64_t t_start, t_end;
 static int best[3];                       /* seconds, 0 = none yet */
+static int hs[3];                         /* high scores per level */
+static int hs_file[6];                    /* best[0..2], hs[0..2] as stored */
+static bool help_open;
 static bool new_best;
 static int mx = -1, my = -1, cursor_cur = -1;
 static int kx, ky;
@@ -30,15 +40,15 @@ static int r_flag_cell = -1;              /* the cell the last right press flagg
 /* ---- geometry ---- */
 static int cell_px(void)
 {
-    int aw = win.s.w - 32, ah = win.s.h - HDR_H - CAP_H - 16;
+    int aw = win.s.w - 2 * MARGIN, ah = win.s.h - BOARD_Y - FOOT_H;
     return g_clamp(g_min(aw / cols, ah / rows), 14, 44);
 }
 static struct rect board_rect(void)
 {
     int c = cell_px();
     int bw = c * cols, bh = c * rows;
-    int top = HDR_H + CAP_H;
-    return (struct rect){ (win.s.w - bw) / 2, top + (win.s.h - top - 12 - bh) / 2, bw, bh };
+    int ah = win.s.h - BOARD_Y - FOOT_H;
+    return (struct rect){ (win.s.w - bw) / 2, BOARD_Y + (ah - bh) / 2, bw, bh };
 }
 static struct rect cell_rect(int cx, int cy)
 {
@@ -54,16 +64,13 @@ static int cell_at(int px, int py)           /* index or -1 */
         return -1;
     return ((py - b.y) / c) * cols + (px - b.x) / c;
 }
-static struct rect level_chip(int i)
+static struct rect help_btn(void)  { return (struct rect){ win.s.w - MARGIN - 28, MARGIN + (HDR_H - 28) / 2, 28, 28 }; }
+static struct rect score_pill(void) { return (struct rect){ (win.s.w - 150) / 2, MARGIN, 150, HDR_H }; }
+static struct rect help_card(void)
 {
-    int x = 16;
-    for (int k = 0; k < i; k++)
-        x += text_width(&font_ui, LEVELS[k].name) + 24 + 6;
-    return (struct rect){ x, 13, text_width(&font_ui, LEVELS[i].name) + 24, 30 };
+    int w = g_min(420, win.s.w - 2 * MARGIN), h = 316;
+    return (struct rect){ (win.s.w - w) / 2, (win.s.h - h) / 2, w, h };
 }
-static struct rect face_rect(void)  { return (struct rect){ win.s.w - 16 - 72 - 8 - 38 - 8 - 72, 11, 38, 34 }; }
-static struct rect count_rect(void) { return (struct rect){ win.s.w - 16 - 72 - 8 - 38 - 8 - 72 - 8 - 72, 13, 72, 30 }; }
-static struct rect timer_rect(void) { return (struct rect){ win.s.w - 16 - 72, 13, 72, 30 }; }
 
 /* ---- game logic ---- */
 static int seconds(void)
@@ -71,11 +78,25 @@ static int seconds(void)
     if (state == ST_READY)
         return 0;
     int64_t e = state == ST_PLAY ? uptime_ms() : t_end;
-    int s = (int)((e - t_start) / 1000);
-    return s > 999 ? 999 : s;
+    int sec = (int)((e - t_start) / 1000);
+    return sec > 999 ? 999 : sec;
 }
 
-static void save_best(void) { games_save("mines", best, 3); }
+static int cur_score(void) { return revealed_n * PTS_CELL + (state == ST_WON ? WIN_BONUS : 0); }
+
+static void save_best(void)
+{
+    for (int i = 0; i < 3; i++) { hs_file[i] = best[i]; hs_file[3 + i] = hs[i]; }
+    games_save("mines", hs_file, 6);
+}
+
+static void record_score(void)
+{
+    if (cur_score() > hs[level]) {
+        hs[level] = cur_score();
+        save_best();
+    }
+}
 
 static void new_game(int lv)
 {
@@ -118,6 +139,7 @@ static void lose(int hit)
     state = ST_LOST;
     t_end = uptime_ms();
     boom = hit;
+    record_score();
     game_sound(SND_LOSE);
 }
 
@@ -127,13 +149,14 @@ static void win_game(void)
     t_end = uptime_ms();
     for (int i = 0; i < cols * rows; i++)
         if (mine[i] && !flag[i]) { flag[i] = 1; flags_n++; }
-    int s = seconds();
-    if (s < 1) s = 1;
-    if (!best[level] || s < best[level]) {
-        best[level] = s;
+    int sec = seconds();
+    if (sec < 1) sec = 1;
+    if (!best[level] || sec < best[level]) {
+        best[level] = sec;
         new_best = true;
         save_best();
     }
+    record_score();
     game_sound(SND_WIN);
 }
 
@@ -227,6 +250,11 @@ static void on_key(int key, uint32_t mods)
     int k = (key >= 'A' && key <= 'Z') ? key + 32 : key;
     int i = ky * cols + kx;
     kb_mode = true;
+    if (help_open) {                               /* the card swallows input; Esc (or any click) closes it */
+        if (key == 27)
+            help_open = false;
+        return;
+    }
     switch (key) {
     case WK_LEFT:  kx = g_max(0, kx - 1); return;
     case WK_RIGHT: kx = g_min(cols - 1, kx + 1); return;
@@ -236,11 +264,13 @@ static void on_key(int key, uint32_t mods)
         if (rev[i]) do_chord(i); else do_reveal(i);
         return;
     case WK_F2: new_game(level); return;
+    case 27: return;
+    case '?': help_open = true; return;
     }
     switch (k) {
     case 'f': do_flag(i); break;
     case 'c': do_chord(i); break;
-    case 'r': case 'n': new_game(level); break;
+    case 'r': case 'n': new_game(level); break;     /* silent shortcuts, listed in the help card */
     case '1': new_game(0); break;
     case '2': new_game(1); break;
     case '3': new_game(2); break;
@@ -269,17 +299,21 @@ static void on_event(const struct win_event *ev)
     case WEV_MOUSE_DOWN: {
         mx = ev->x; my = ev->y;
         kb_mode = false;
-        if (my < HDR_H) {
-            for (int i = 0; i < 3; i++)
-                if (g_in(level_chip(i), mx, my))
-                    new_game(i);
-            if (g_in(face_rect(), mx, my))
-                new_game(level);
+        if (help_open) {
+            help_open = false;
+            break;
+        }
+        if (g_in(help_btn(), mx, my)) {
+            help_open = true;
             break;
         }
         int c = cell_at(mx, my);
         if (c < 0)
             break;
+        if (state == ST_WON || state == ST_LOST) {     /* a click after the game ends starts a fresh one */
+            new_game(level);
+            break;
+        }
         kx = c % cols; ky = c / cols;
         if (ev->buttons & 2) {                 /* both buttons: chord */
             if (r_flag_cell == c) { do_flag(c); r_flag_cell = -1; }
@@ -294,6 +328,7 @@ static void on_event(const struct win_event *ev)
     case WEV_CONTEXT: {
         mx = ev->x; my = ev->y;
         kb_mode = false;
+        if (help_open) { help_open = false; break; }
         int c = cell_at(mx, my);
         if (c < 0)
             break;
@@ -309,6 +344,7 @@ static void on_event(const struct win_event *ev)
     case WEV_MIDDLE:
         mx = ev->x; my = ev->y;
         kb_mode = false;
+        if (help_open) { help_open = false; break; }
         do_chord(cell_at(mx, my));
         break;
     case WEV_KEY:
@@ -345,35 +381,37 @@ static void draw_mine(struct surface *s, struct rect r, uint32_t col)
     gfx_circle_aa(s, cx - rad / 3, cy - rad / 3, g_max(1, rad / 4), 0xFFFFFF, 160);
 }
 
-static void draw_face(struct surface *s, struct rect r, bool hover)
+static void draw_help_btn(struct surface *s, struct rect r, bool hover)
 {
-    gfx_rrect(s, r.x, r.y, r.w, r.h, THEME_RADIUS_CONTROL, hover ? rgb_mix(G_RAISED, 0xFFFFFF, 16) : G_RAISED, 255);
-    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, THEME_RADIUS_CONTROL, G_LINE, 255);
-    int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-    uint32_t col = state == ST_WON ? THEME_OK : state == ST_LOST ? THEME_DANGER : G_ACCENT;
-    gfx_circle_aa(s, cx, cy, 11, col, 255);
-    gfx_circle_aa(s, cx, cy, 9, hover ? rgb_mix(G_RAISED, 0xFFFFFF, 16) : G_RAISED, 255);
-    if (state == ST_LOST) {                    /* x eyes, frown */
-        gfx_line_aa(s, cx - 5, cy - 4, cx - 2, cy - 1, col, 255);
-        gfx_line_aa(s, cx - 2, cy - 4, cx - 5, cy - 1, col, 255);
-        gfx_line_aa(s, cx + 2, cy - 4, cx + 5, cy - 1, col, 255);
-        gfx_line_aa(s, cx + 5, cy - 4, cx + 2, cy - 1, col, 255);
-        gfx_line_aa(s, cx - 4, cy + 5, cx, cy + 3, col, 255);
-        gfx_line_aa(s, cx, cy + 3, cx + 4, cy + 5, col, 255);
-    } else {
-        gfx_circle_aa(s, cx - 3, cy - 3, 1, col, 255);
-        gfx_circle_aa(s, cx + 3, cy - 3, 1, col, 255);
-        gfx_line_aa(s, cx - 4, cy + 2, cx, cy + 5, col, 255);
-        gfx_line_aa(s, cx, cy + 5, cx + 4, cy + 2, col, 255);
-    }
+    uint32_t bg = hover || help_open ? rgb_mix(G_RAISED, 0xFFFFFF, 16) : G_RAISED;
+    gfx_rrect(s, r.x, r.y, r.w, r.h, r.h / 2, bg, 255);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, r.h / 2, help_open ? G_ACCENT : G_LINE, 255);
+    text_draw_center(s, r, &font_ui_bold, "?", help_open ? G_ACCENT : G_TEXT);
 }
 
-static void draw_pill(struct surface *s, struct rect r, const char *txt, int icon)
+static void draw_help(struct surface *s)
 {
-    gfx_rrect(s, r.x, r.y, r.w, r.h, r.h / 2, G_RAISED, 255);
-    if (icon >= 0)
-        gfx_image_tint(s, r.x + 10, r.y + (r.h - 16) / 2, &icons[icon][ICON_16], G_DIM, 255);
-    g_text_right(s, r.x + r.w - 12, r.y + (r.h - font_jbm15.line_h) / 2, &font_jbm15, txt, G_TEXT_HI);
+    gfx_blend(s, 0, 0, s->w, s->h, G_BG, 190);
+    struct rect c = help_card();
+    gfx_rrect(s, c.x, c.y, c.w, c.h, 12, G_RAISED, 255);
+    gfx_rrect_outline(s, c.x, c.y, c.w, c.h, 12, G_LINE, 255);
+    text_draw(s, c.x + 24, c.y + 20, &font_title, "How to play", G_TEXT_HI);
+    text_draw_fit(s, c.x + 24, c.y + 50, c.w - 48, &font_ui, "Open every safe cell without hitting a mine.", G_DIM);
+    static const char *const rows_t[][2] = {
+        { "Left click", "Open a cell" },
+        { "Right click", "Place or remove a flag" },
+        { "Middle click", "Open around a satisfied number" },
+        { "Both buttons", "Same as middle click" },
+        { "N", "New game" },
+        { "1  2  3", "Beginner, Intermediate, Expert" },
+        { "Esc or click", "Close this card" },
+    };
+    int y = c.y + 84;
+    for (int i = 0; i < 7; i++, y += 24) {
+        text_draw(s, c.x + 24, y, &font_ui_bold, rows_t[i][0], G_ACCENT);
+        text_draw_fit(s, c.x + 24 + 112, y, c.w - 48 - 112, &font_ui, rows_t[i][1], G_TEXT);
+    }
+    text_draw_fit(s, c.x + 24, c.y + c.h - 34, c.w - 48, &font_ui, "10 points per safe cell, 500 for a win.", G_FAINT);
 }
 
 static void draw(void)
@@ -381,43 +419,24 @@ static void draw(void)
     struct surface *s = &win.s;
     gfx_fill(s, 0, 0, s->w, s->h, G_BG);
 
-    for (int i = 0; i < 3; i++) {
-        struct rect r = level_chip(i);
-        g_chip(s, r, LEVELS[i].name, i == level, g_in(r, mx, my));
-    }
+    /* score, styled like a button but not clickable */
     char buf[96];
-    int left = nmines - flags_n;
-    snprintf(buf, sizeof buf, "%03d", left < 0 ? 0 : left);
-    struct rect cr = count_rect();
-    gfx_rrect(s, cr.x, cr.y, cr.w, cr.h, cr.h / 2, G_RAISED, 255);
-    draw_flag(s, (struct rect){ cr.x + 5, cr.y + 4, 22, 22 });
-    g_text_right(s, cr.x + cr.w - 12, cr.y + (cr.h - font_jbm15.line_h) / 2, &font_jbm15, buf, G_TEXT_HI);
-    draw_face(s, face_rect(), g_in(face_rect(), mx, my));
-    snprintf(buf, sizeof buf, "%03d", seconds());
-    draw_pill(s, timer_rect(), buf, ICON_CLOCK);
+    struct rect sp = score_pill();
+    gfx_rrect(s, sp.x, sp.y, sp.w, sp.h, THEME_RADIUS_CONTROL, G_RAISED, 255);
+    gfx_rrect_outline(s, sp.x, sp.y, sp.w, sp.h, THEME_RADIUS_CONTROL,
+                      state == ST_WON ? THEME_OK : state == ST_LOST ? THEME_DANGER : G_LINE, 255);
+    snprintf(buf, sizeof buf, "Score: %d", cur_score());
+    text_draw_center(s, sp, &font_ui_bold, buf, G_TEXT_HI);
+    draw_help_btn(s, help_btn(), g_in(help_btn(), mx, my));
 
-    /* caption: hint, or the result */
-    if (state == ST_WON) {
-        if (new_best)
-            snprintf(buf, sizeof buf, "Cleared in %d s. New best time.", seconds());
-        else
-            snprintf(buf, sizeof buf, "Cleared in %d s. Best: %d s.", seconds(), best[level]);
-        text_draw_center(s, (struct rect){ 0, HDR_H - 4, s->w, CAP_H }, &font_ui_bold, buf, THEME_OK);
-    } else if (state == ST_LOST) {
-        text_draw_center(s, (struct rect){ 0, HDR_H - 4, s->w, CAP_H }, &font_ui_bold,
-                         "Boom. Press R or the face to try again.", THEME_DANGER);
-    } else {
-        if (best[level])
-            snprintf(buf, sizeof buf, "Best %s: %d s", LEVELS[level].name, best[level]);
-        else
-            snprintf(buf, sizeof buf, "Left click reveals, right click flags, middle click chords");
-        text_draw_center(s, (struct rect){ 0, HDR_H - 4, s->w, CAP_H }, &font_ui, buf, G_FAINT);
-    }
+    /* bottom text */
+    snprintf(buf, sizeof buf, "Your High Score: %d", g_max(hs[level], cur_score()));
+    text_draw_center(s, (struct rect){ 0, s->h - MARGIN - 20, s->w, 20 }, &font_ui, buf, G_DIM);
 
     /* board */
     struct rect b = board_rect();
     int c = cell_px();
-    int hover = cell_at(mx, my);
+    int hover = help_open ? -1 : cell_at(mx, my);
     int rad = g_max(2, c / 8);
     const struct font *nf = c >= 38 ? &font_section : c >= 24 ? &font_title : &font_ui_bold;
     gfx_rrect(s, b.x - 6, b.y - 6, b.w + 12, b.h + 12, 10, G_RAIL, 255);
@@ -455,30 +474,28 @@ static void draw(void)
         gfx_rrect_outline(s, r.x + 1, r.y + 1, r.w - 2, r.h - 2, rad, G_ACCENT, 255);
     }
 
+    if (help_open)
+        draw_help(s);
+
     int shape = CURSOR_ARROW;
-    for (int i = 0; i < 3; i++)
-        if (g_in(level_chip(i), mx, my)) shape = CURSOR_HAND;
-    if (g_in(face_rect(), mx, my) || (hover >= 0 && state != ST_WON && state != ST_LOST)) shape = CURSOR_HAND;
+    if (g_in(help_btn(), mx, my) || (hover >= 0 && state != ST_WON && state != ST_LOST) || help_open)
+        shape = CURSOR_HAND;
     g_cursor(&win, &cursor_cur, shape);
 }
 
 int main(void)
 {
-    if (win_open(&win, "Mines", 640, 600, ICON_MINES, WIN_RESIZABLE) < 0)
+    if (win_open(&win, "Mines", DESIGN_W, DESIGN_H, ICON_MINES, WIN_RESIZABLE) < 0)
         return 0;
-    g_min_size(&win, 500, 440);
+    g_min_size(&win, 480, 480);
     g_seed();
-    games_load("mines", best, 3);
-    new_game(0);
+    games_load("mines", hs_file, 6);                /* old files hold only the 3 best times */
+    for (int i = 0; i < 3; i++) { best[i] = hs_file[i]; hs[i] = hs_file[3 + i]; }
+    new_game(1);                                    /* intermediate, always */
     for (;;) {
         draw();
         win_present(&win);
-        int timeout = -1;
-        if (state == ST_PLAY) {
-            int64_t ms = (uptime_ms() - t_start) % 1000;
-            timeout = (int)(1000 - ms) + 2;       /* wake only for the next timer digit */
-        }
-        if (!g_pump(&win, timeout, on_event))
+        if (!g_pump(&win, -1, on_event))
             return 0;
     }
 }
