@@ -403,7 +403,7 @@ struct wifi_status {
     uint32_t rate_kbps;
     char     message[80];    /* what happened last, for people */
     char     chip[32];
-    char     counters[320];  /* data path counters, newline separated lines, for `wifi status` */
+    char     counters[640];  /* data path counters, newline separated lines, for `wifi status` */
 };
 
 struct wifi_connect {

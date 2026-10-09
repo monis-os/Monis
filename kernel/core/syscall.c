@@ -743,7 +743,7 @@ SYSCALL(sys_wifi)
             kfree(buf);
             return n ? -EFAULT : -EINVAL;
         }
-        size_t w = iwl_seen() ? iwl_log_dump(kb, n) : 0;
+        size_t w = iwl_seen() ? iwl_log_dump(kb, n) : wifi_log_dump(kb, n);
         memcpy((void *)a2, kb, w);
         kfree(kb);
         r = (int64_t)w;

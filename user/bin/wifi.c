@@ -260,7 +260,7 @@ static int cmd_disconnect(void)
     return 0;
 }
 
-/* the Intel driver keeps the last 64 lines of its bring-up log; this prints them */
+/* the driver keeps the last 64 link events (Intel: bring-up log); this prints them */
 static int cmd_log(void)
 {
     static char buf[8192];
@@ -270,7 +270,7 @@ static int cmd_log(void)
         return 1;
     }
     if (n == 0) {
-        printf("(no Intel Wi-Fi driver log)\n");
+        printf("(no Wi-Fi log)\n");
         return 0;
     }
     buf[n] = 0;
