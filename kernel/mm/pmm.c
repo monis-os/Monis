@@ -20,6 +20,10 @@ struct page_info { uint32_t refs; };
 static struct page_info *pages;
 static bool warned_bad_free;
 
+/* WP-250: leaf lock of the frame allocator: bitmap, free_count, hint and the refcount reset. Lock order is
+ * BKL -> heap -> pmm; nothing is called while it is held (no kprintf, no profiler, no tlb code). */
+static spinlock_t pmm_lock = SPINLOCK_INIT;
+
 struct range {
     uint64_t start, end;
 };
@@ -132,7 +136,9 @@ static uint64_t pmm_alloc_scan(void);
 uint64_t pmm_alloc(void)
 {
     uint64_t t0 = rdtsc();
+    uint64_t fl = spin_lock_irqsave(&pmm_lock);
     uint64_t p = pmm_alloc_scan();
+    spin_unlock_irqrestore(&pmm_lock, fl);
     prof_named(PN_PMM, rdtsc() - t0, 0);
     return p;
 }
@@ -152,7 +158,7 @@ static uint64_t pmm_alloc_scan(void)
                 frame_set(pfn);
                 free_count--;
                 hint = pfn + 1;
-                pages[pfn].refs = 1;
+                __atomic_store_n(&pages[pfn].refs, 1, __ATOMIC_RELEASE);
                 return pfn * PAGE_SIZE;
             }
         }
@@ -171,20 +177,24 @@ uint64_t pmm_alloc_zero(void)
 void pmm_free_now(uint64_t phys)
 {
     uint64_t pfn = phys / PAGE_SIZE;
+    uint64_t fl = spin_lock_irqsave(&pmm_lock);
     if (phys & (PAGE_SIZE - 1) || pfn >= max_pfn || !frame_used(pfn)) {
+        spin_unlock_irqrestore(&pmm_lock, fl);
         kprintf("pmm: bad free of %p\n", (void *)phys);
         return;
     }
-    if (pages[pfn].refs > 1 && !warned_bad_free) {
+    uint32_t refs = pages[pfn].refs;
+    bool warn = refs > 1 && !warned_bad_free;
+    if (warn)
         warned_bad_free = true;
-        kprintf("pmm: pmm_free of %p with refs=%u (bug: use page_unref)\n",
-                (void *)phys, pages[pfn].refs);
-    }
-    pages[pfn].refs = 0;
+    __atomic_store_n(&pages[pfn].refs, 0, __ATOMIC_RELEASE);
     frame_clr(pfn);
     free_count++;
     if (pfn < hint)
         hint = pfn;
+    spin_unlock_irqrestore(&pmm_lock, fl);
+    if (warn)
+        kprintf("pmm: pmm_free of %p with refs=%u (bug: use page_unref)\n", (void *)phys, refs);
 }
 
 /* WP-246: a frame whose last PTE was just removed must not be reused before every CPU that may still cache
@@ -219,7 +229,7 @@ void page_unref(uint64_t phys)
 uint32_t page_refs(uint64_t phys)
 {
     uint64_t pfn = phys / PAGE_SIZE;
-    return pfn >= max_pfn ? 0 : pages[pfn].refs;
+    return pfn >= max_pfn ? 0 : __atomic_load_n(&pages[pfn].refs, __ATOMIC_ACQUIRE);
 }
 
 uint64_t pmm_total_pages(void) { return total_count; }

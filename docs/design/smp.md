@@ -152,3 +152,18 @@ VFS, net, GUI, audio, USB), measuring contention with the profiler from WP-242 t
 
 Each stage: own branch/worktree, review of the actual diff by the brain, QEMU first, then one stick test per
 laptop with a `dmesg | grep -i -e smp -e apic -e cpu` photo.
+
+### WP-250 (stage 3a): allocator locks in, tick thread left out
+
+- Built and kept: leaf spinlocks `pmm_lock` and `heap_lock` (`spinlock_t`, IRQ safe, TLB-flush aware spin loop in
+  `smp.h`). Lock order BKL -> heap -> pmm. Holders never sleep, never call `bkl_*`, never print (kprintf and the
+  profiler run after the unlock). `page_ref`/`page_unref` were already atomic; the refcount stores in the
+  allocator are atomic now too. The allocators therefore no longer depend on the BKL for their own data.
+- Tried and not merged: a BSP-pinned kernel thread `ktick` (gui_tick, usb_poll/usb_deferred, net_poll, persist_tick,
+  tty status), woken by the PIT tick, run first on the BSP, preempted task resumes after it; audio_poll, sleepers,
+  signal timers and the slice stay in the IRQ. It passes `make test` at SMP=1/4/12 and nosmp and runs Firefox, but a
+  QEMU -smp 4 Firefox launch (one run each) showed no gain: BKL spin 72.4 s -> 88.0 s, exec-to-window 82 s -> 98 s,
+  compositor frame 1.6 ms -> 5.2 ms (3 frames), `vector 0x20` hold 14.2 s -> 7.4 s but `idle wake` hold 12.5 s -> 17.6 s.
+  The heavy work still runs under the BKL, only the label moves; the thread adds two context switches and two CR3
+  loads per millisecond. The patch is kept in `docs/design/wp250-ktick.patch` (apply with `git apply`). It only pays
+  off once the work it runs can drop the BKL (stage 3b and later).

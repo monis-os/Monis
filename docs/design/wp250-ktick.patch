@@ -1,0 +1,301 @@
+diff --git a/kernel/arch/switch.asm b/kernel/arch/switch.asm
+index 31e4d43..a459d6e 100644
+--- a/kernel/arch/switch.asm
++++ b/kernel/arch/switch.asm
+@@ -20,3 +20,14 @@ context_switch:
+     pop rbx
+     pop rbp
+     ret
++
++; WP-250: first instruction of a kernel thread (kthread_create): r12 = function, r13 = argument.
++; The thread owns the BKL it was switched in with; a function that returns ends up in a cli/hlt loop.
++global kthread_first_run
++kthread_first_run:
++    mov rdi, r13
++    call r12
++.dead:
++    cli
++    hlt
++    jmp .dead
+diff --git a/kernel/core/main.c b/kernel/core/main.c
+index 76876ff..852cb28 100644
+--- a/kernel/core/main.c
++++ b/kernel/core/main.c
+@@ -300,6 +300,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
+     } else {
+         kputs("\n");
+     }
++    ktick_start();                                    /* WP-250: heavy periodic work leaves the interrupt */
+     __atomic_store_n(&smp_go, 1, __ATOMIC_RELEASE);   /* WP-246: the other CPUs may start scheduling now */
+     idle_loop();
+ }
+diff --git a/kernel/include/sched.h b/kernel/include/sched.h
+index 35e86d9..cbc4ad0 100644
+--- a/kernel/include/sched.h
++++ b/kernel/include/sched.h
+@@ -116,6 +116,8 @@ struct task {
+     int on_cpu;                  /* WP-246: CPU running this task, -1 when none */
+     int last_cpu;                /* CPU it ran on last (scheduler affinity hint), -1 = none yet */
+     uint32_t bkl_depth;          /* BKL nesting while switched out; the running value lives in struct cpu */
++    bool kthread;                /* WP-250: kernel thread: no user mm, never returns to user mode, not killable */
++    int cpu_pin;                 /* WP-250: 0 = any CPU, n = only CPU n-1 (the tick thread is pinned to the BSP) */
+ 
+     struct task *next;
+ };
+@@ -151,6 +153,11 @@ void sleep_ms(uint64_t ms);
+ struct task *task_find(int pid);
+ int task_count(void);
+ NORETURN void idle_loop(void);
++/* WP-250: kernel threads. They run on their own kernel stack under the BKL like a task inside a syscall (IF=0),
++ * sleep with sleep_on/wakeup, and show up in the task list under their name. */
++struct task *kthread_create(const char *name, void (*fn)(void *), void *arg, int pin_cpu);
++void ktick_start(void);          /* the BSP-pinned tick thread: gui, usb, net, persist, tty status */
++void ktick_poke(void);           /* BSP, BKL held: run the tick thread soon (no-op unless it sleeps) */
+ 
+ /* proc.c */
+ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, int ppid);
+diff --git a/kernel/proc/proc.c b/kernel/proc/proc.c
+index 04daca1..dd7db40 100644
+--- a/kernel/proc/proc.c
++++ b/kernel/proc/proc.c
+@@ -86,6 +86,30 @@ static struct task *task_alloc(const char *name)
+     return t;
+ }
+ 
++extern void kthread_first_run(void);   /* switch.asm */
++static void task_link(struct task *t);
++
++/* WP-250: a kernel thread. Its first context_switch "returns" into kthread_first_run (switch.asm) with
++ * r12 = fn, r13 = arg. It starts with the BKL held (depth 1, IF=0): schedule() only switches with the lock held. */
++struct task *kthread_create(const char *name, void (*fn)(void *), void *arg, int pin_cpu)
++{
++    struct task *t = task_alloc(name);
++    if (!t)
++        return NULL;
++    t->kthread = true;
++    t->cpu_pin = pin_cpu >= 0 ? pin_cpu + 1 : 0;
++    t->tf = NULL;
++    uint64_t top = ((uint64_t)t->kstack + KSTACK_SIZE) & ~15ULL;
++    uint64_t *slot = (uint64_t *)(top - 24);        /* after the ret, rsp = top - 16: call-aligned */
++    *slot = (uint64_t)kthread_first_run;
++    uint64_t *f = slot - 6;                          /* popped as r15 r14 r13 r12 rbx rbp */
++    f[0] = 0; f[1] = 0; f[2] = (uint64_t)arg; f[3] = (uint64_t)fn; f[4] = 0; f[5] = 0;
++    t->ksp = (uint64_t)f;
++    t->state = TASK_READY;
++    task_link(t);
++    return t;
++}
++
+ static void task_free(struct task *t)
+ {
+     sighand_unref(t->sighand);
+@@ -1033,7 +1057,7 @@ int proc_kill(int pid, int sig)
+         return -EPERM;
+     struct task *rep = NULL;
+     for (struct task *t = task_list; t; t = t->next) {
+-        if (t->tgid == pid && t->state != TASK_ZOMBIE && t->state != TASK_DEAD) {
++        if (t->tgid == pid && !t->kthread && t->state != TASK_ZOMBIE && t->state != TASK_DEAD) {
+             rep = t;
+             break;
+         }
+diff --git a/kernel/proc/sched.c b/kernel/proc/sched.c
+index f678f19..9372e4d 100644
+--- a/kernel/proc/sched.c
++++ b/kernel/proc/sched.c
+@@ -48,13 +48,44 @@ void sched_request(void)
+     need_resched = true;
+ }
+ 
++/* WP-250: the BSP-pinned tick thread (gui, usb, net, persist, tty status). */
++static struct task *ktick_task;
++static char ktick_chan;
++static volatile uint32_t ktick_runs;
++/* The tick thread is an ordinary task as far as the scheduler goes, with two shortcuts. It runs first on the BSP
++ * (pick_next), and the task it preempted resumes right after it (ktick_prev, with its slice). Like the idle task
++ * it has no address space (CR3 = kernel_pml4 while it runs). BSP only, hence plain statics. */
++static struct task *ktick_prev;           /* the task the thread preempted; NULL if that one was not runnable */
++static uint64_t ktick_prev_slice;         /* its slice_start */
++
++static bool task_listed(struct task *x)
++{
++    for (struct task *t = task_list; t; t = t->next)
++        if (t == x)
++            return true;
++    return false;
++}
++
+ static struct task *pick_next(void)
+ {
+     struct cpu *c = this_cpu();
+-    struct task *start = current->next ? current->next : task_list;
++    struct task *kt = ktick_task;
++    if (kt && c->id == 0 && kt->state == TASK_READY && kt->on_cpu < 0)
++        return kt;                              /* the tick thread goes first on the BSP: input and frames */
++    struct task *base = current;
++    if (current->kthread && ktick_prev && !task_listed(ktick_prev))
++        ktick_prev = NULL;                      /* it exited and was freed while the thread slept */
++    if (current->kthread && ktick_prev) {
++        struct task *f = ktick_prev;
++        base = f;                               /* round robin goes on from where the thread came in */
++        if (!is_idle(f) && f->state == TASK_READY && f->on_cpu < 0 && timer_ticks() - ktick_prev_slice < TIME_SLICE_MS)
++            return f;                           /* the preempted task resumes while its slice lasts */
++    }
++    struct task *start = base->next ? base->next : task_list;
+     struct task *t = start, *best = NULL;
+     do {
+-        if (!is_idle(t) && t->state == TASK_READY && (t->on_cpu < 0 || t->on_cpu == c->id)) {
++        if (!is_idle(t) && t->state == TASK_READY && (t->on_cpu < 0 || t->on_cpu == c->id) &&
++            (!t->cpu_pin || t->cpu_pin - 1 == c->id)) {
+             if (t->last_cpu == c->id || t->last_cpu < 0 || ncpus_online < 2)
+                 return t;                       /* cache warm here (or no history) */
+             if (!best)
+@@ -84,9 +115,19 @@ void schedule(void)
+     need_resched = false;
+     struct task *prev = current;
+     struct task *next = pick_next();
+-    slice_start = timer_ticks();
+-    if (next == prev)
++    if (next == prev) {
++        slice_start = timer_ticks();
+         return;
++    }
++    /* WP-250: keep a preempted task's slice across a tick thread run. */
++    if (next->kthread) {
++        ktick_prev = (prev->state == TASK_RUNNING && !is_idle(prev)) ? prev : NULL;
++        ktick_prev_slice = slice_start;
++    } else if (prev->kthread && next == ktick_prev) {
++        slice_start = ktick_prev_slice;
++    } else {
++        slice_start = timer_ticks();
++    }
+ 
+     if (prev->state == TASK_DEAD)
+         reap_pending = prev;
+@@ -95,8 +136,8 @@ void schedule(void)
+         if (!is_idle(prev))
+             __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);   /* preempted: an idle CPU may take it */
+     }
+-    next->state = TASK_RUNNING;
+     prev->on_cpu = -1;
++    next->state = TASK_RUNNING;
+     next->on_cpu = c->id;
+     next->last_cpu = c->id;
+     current = next;
+@@ -158,36 +199,76 @@ void sched_tick(struct regs *r)
+         need_resched = true;
+     signal_itimer_tick(now);
+     timerfd_tick(now);
+-    uint64_t p0 = rdtsc();
+-    gui_tick();
+-    uint64_t p1 = rdtsc();
+-    usb_poll();
+-    uint64_t p2 = rdtsc();
+-    net_poll();
++    if (ktick_task) {
++        ktick_poke();                   /* WP-250: gui, usb, net, status run in the tick thread */
++    } else {
++        gui_tick();
++        usb_poll();
++        net_poll();
++        if (now - last_status >= 500) {
++            last_status = now;
++            tty_status_tick();
++            smp_publish();
++        }
++    }
+     uint64_t p3 = rdtsc();
+-    audio_poll();
+-    uint64_t p4 = rdtsc();
+-    prof_tick_part(PT_GUI, p1 - p0);
+-    prof_tick_part(PT_USB, p2 - p1);
+-    prof_tick_part(PT_NET, p3 - p2);
+-    prof_tick_part(PT_AUDIO, p4 - p3);
++    audio_poll();                       /* the mixer lead is 40 to 80 ms: it stays in the interrupt */
++    prof_tick_part(PT_AUDIO, rdtsc() - p3);
+     if (r)
+         prof_sample(r);                 /* r is NULL for tick work run late from the idle loop (WP-247) */
+-    if (now - last_status >= 500) {
+-        last_status = now;
+-        tty_status_tick();
+-        smp_publish();                  /* WP-244: /proc/smp tick counters */
+-    }
+     prof_tick_part(PT_TOTAL, rdtsc() - tick0);
+ }
+ 
++/* WP-250: the heavy periodic work, off the interrupt path. Runs on the BSP under the BKL with IF=0 (like a
++ * syscall), woken by every PIT tick, by the idle loop and by user-return when xHCI/persist work is due. */
++static void ktick_main(void *arg)
++{
++    (void)arg;
++    for (;;) {
++        uint64_t t0 = rdtsc();
++        uint64_t now = timer_ticks();
++        gui_tick();
++        uint64_t p1 = rdtsc();
++        usb_poll();
++        usb_deferred();                 /* WP-233: xHCI hot plug and error recovery */
++        uint64_t p2 = rdtsc();
++        net_poll();
++        persist_tick();
++        uint64_t p3 = rdtsc();
++        if (now - last_status >= 500) {
++            last_status = now;
++            tty_status_tick();
++            smp_publish();              /* WP-244: /proc/smp tick counters */
++        }
++        prof_tick_part(PT_GUI, p1 - t0);
++        prof_tick_part(PT_USB, p2 - p1);
++        prof_tick_part(PT_NET, p3 - p2);
++        ktick_runs++;
++        sleep_on(&ktick_chan);
++    }
++}
++
++void ktick_poke(void)
++{
++    struct task *t = ktick_task;
++    if (t && t->state == TASK_SLEEPING && t->wait_chan == &ktick_chan) {
++        t->state = TASK_READY;
++        need_resched = true;            /* BSP only: the caller runs on CPU 0 */
++    }
++}
++
++void ktick_start(void)
++{
++    ktick_task = kthread_create("ktick", ktick_main, NULL, 0);
++}
++
+ /* Called on every return to user mode. */
+ void sched_user_return(struct regs *r)
+ {
+     if (current->killed)
+         task_exit(current->kill_code);
+-    if (this_cpu()->id == 0)
+-        usb_deferred();                 /* WP-233: xHCI hot plug and error recovery (BSP only) */
++    if (this_cpu()->id == 0 && (xhci_work_pending() || persist_tick_due()))
++        ktick_poke();                   /* WP-233/WP-250: xHCI recovery and autosave run in the tick thread */
+     if (need_resched)
+         schedule();
+     if (current->killed)
+@@ -239,7 +320,7 @@ int task_count(void)
+ {
+     int n = 0;
+     for (struct task *t = task_list; t; t = t->next)
+-        if (!is_idle(t) && t->state != TASK_ZOMBIE)
++        if (!is_idle(t) && !t->kthread && t->state != TASK_ZOMBIE)
+             n++;
+     return n;
+ }
+@@ -251,10 +332,8 @@ void idle_loop(void)
+ {
+     for (;;) {
+         struct cpu *c = this_cpu();
+-        if (c->id == 0) {
+-            persist_tick();
+-            usb_deferred();             /* WP-233: xHCI hot plug and error recovery (BSP only) */
+-        }
++        if (c->id == 0 && (xhci_work_pending() || persist_tick_due()))
++            ktick_poke();               /* WP-233/WP-250: handled by the tick thread */
+         schedule();                     /* may run other tasks and come back here, possibly on the same CPU */
+         c = this_cpu();
+         uint64_t i0 = rdtsc(), q0 = c->id == 0 ? prof_irq_total() : 0;
