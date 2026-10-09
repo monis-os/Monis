@@ -33,7 +33,7 @@ KERNEL_OBJ := $(KERNEL_SRC:%=$(B)/%.o)
 LIBC_SRC   := $(sort $(wildcard user/libc/*.c))
 GEN        := $(B)/gen
 SHARED_SRC := $(sort $(wildcard shared/*.c))
-KSHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/kshared/%.o) $(B)/kshared/gen_fonts.o $(B)/kshared/gen_icons.o
+KSHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/kshared/%.o) $(B)/kshared/gen_fonts.o $(B)/kshared/gen_icons.o $(B)/kshared/gen_bigfonts.o
 USHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/ushared/%.o) $(B)/ushared/gen_fonts.o $(B)/ushared/gen_icons.o
 LIBGUI_SRC := $(sort $(wildcard user/libgui/*.c))
 # webfonts.c (extended UTF-8 fonts) is only for programs that link libgui;
@@ -471,6 +471,11 @@ $(GEN)/fonts.c: scripts/gen_fonts.py
 > @mkdir -p $(@D)
 > @echo "  GEN     $@"
 > @python3 $< ui $@ > /dev/null
+
+$(GEN)/bigfonts.c: scripts/gen_fonts.py
+> @mkdir -p $(@D)
+> @echo "  GEN     $@"
+> @python3 $< big $@ > /dev/null
 
 $(GEN)/webfonts.c: scripts/gen_fonts.py
 > @mkdir -p $(@D)

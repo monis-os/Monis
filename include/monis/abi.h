@@ -375,6 +375,8 @@ enum { SND_STARTUP, SND_UNLOCK, SND_LOCK, SND_NOTIFY, SND_ERROR, SND_TICK, SND_T
 #define WIFI_CONNECT    4   /* arg: struct wifi_connect *                         */
 #define WIFI_DISCONNECT 5
 #define WIFI_LOG        6   /* arg: char buffer, count = its size; returns bytes (the Intel driver's last 64 log lines) */
+#define WIFI_RECONNECT  7   /* reconnect to the network of the last WIFI_CONNECT (status sheet Wi-Fi tile); -ENOENT if none */
+#define WIFI_RADIO      8   /* arg: int *on (0 = radio off: disconnect and refuse scans/connects, 1 = on); WP-273 airplane mode */
 
 #define WIFI_OPEN        0
 #define WIFI_WPA2        1
@@ -403,7 +405,7 @@ struct wifi_status {
     uint32_t rate_kbps;
     char     message[80];    /* what happened last, for people */
     char     chip[32];
-    char     counters[320];  /* data path counters, newline separated lines, for `wifi status` */
+    char     counters[640];  /* data path counters, newline separated lines, for `wifi status` */
 };
 
 struct wifi_connect {

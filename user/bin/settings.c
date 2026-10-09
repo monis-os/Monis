@@ -368,9 +368,6 @@ static void page_sound(struct cc *c)
     int sys = (int)ai.syssnd;
     if (card_toggle(c, 1702, "System sounds", "Short sounds for the lock screen, notifications, errors and more", &sys))
         audio(AUDIO_SYSSND, sys, 0);
-    r = card(c, 68, "Try it", "Play the notification sound", 130);
-    if (ui_button(c->ui, 1703, ctrl(r, 110, 34), "Play sound", true))
-        audio(AUDIO_PLAY, SND_NOTIFY, 0);
     if (have) {
         r = card_box(c, 112);
         text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Details", THEME_TEXT_HI);
@@ -428,7 +425,7 @@ static void page_network(struct cc *c)
     }
     char line[128];
     if (st.state == WIFI_S_CONNECTED)
-        snprintf(line, sizeof line, "Connected to %s (channel %u, %u Mbit/s)", st.ssid, st.channel, st.rate_kbps / 1000);
+        snprintf(line, sizeof line, "Connected");     /* WP-274: just the state, the network name is the card title */
     else if (st.state == WIFI_S_SCANNING)
         snprintf(line, sizeof line, "Scanning for networks...");
     else
@@ -438,6 +435,8 @@ static void page_network(struct cc *c)
     char wtitle[48] = "Wi-Fi";
     if (!strncmp(st.chip, "Intel", 5))                  /* WP-260: Intel driver, stage A shows the chip and its state */
         snprintf(wtitle, sizeof wtitle, "Wi-Fi (%s)", st.chip);
+    if (st.state == WIFI_S_CONNECTED && st.ssid[0])
+        snprintf(wtitle, sizeof wtitle, "%s", st.ssid);
     struct rect r = card(c, 68, wtitle, line, connected ? 250 : 130);
     struct rect b = ctrl(r, 110, 34);
     b.y = r.y + (r.h - 34) / 2;

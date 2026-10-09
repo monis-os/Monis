@@ -562,7 +562,22 @@ int ui_dialog_run(struct ui *ui, struct ui_dialog *d)
     gfx_shadow(s, sx, sy + 8, sw, sh, 12, 40, a * 130 / 255);
     gfx_rrect(s, sx, sy, sw, sh, 12, THEME_SURFACE_OVERLAY, a);
     gfx_rrect_outline(s, sx, sy, sw, sh, 12, WBORDER, a);
-    text_draw_a(s, sx + 24, sy + 22, &font_title, d->title, WTEXT_HI, a);
+    /* WP-273: the status icon (LumOS Studio: top-left, y 22 inside the dialog, 2 px higher than the
+     * first draft); the title sits to its right */
+    bool bad = false;                                  /* error-ish titles get the red icon */
+    {
+        static const char *const words[] = { "error", "warning", "couldn", "cannot", "can't", "failed", "unable", "wrong" };
+        char low[64];
+        size_t n = 0;
+        for (; d->title[n] && n < sizeof low - 1; n++)
+            low[n] = (char)(d->title[n] >= 'A' && d->title[n] <= 'Z' ? d->title[n] + 32 : d->title[n]);
+        low[n] = 0;
+        for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+            if (strstr(low, words[i]))
+                bad = true;
+    }
+    gfx_image_tint(s, sx + 24, sy + 22, &icons[ICON_INFO][ICON_40], bad ? 0xF08A90 : 0x8FB4F0, a);
+    text_draw_a(s, sx + 24 + 24 + 12, sy + 22 + (24 - font_title.line_h) / 2, &font_title, d->title, WTEXT_HI, a);
     int ty = sy + 22 + 12 + 14;
     for (int i = 0; i < nl; i++) {
         char line[128];

@@ -41,7 +41,7 @@ static int modified;
 static int cur;              /* caret byte offset into D.buf */
 static int want_col = -1;    /* desired column for vertical moves */
 static int row_off, col_off; /* scroll position: line / char column */
-static int blink;
+static int blink = 1;
 static int want_close;       /* a "save changes?" dialog is showing */
 static struct ui_dialog dlg;
 static int dlg_mode;         /* 0 = save changes?, 1 = error */
@@ -235,6 +235,11 @@ static void load_file(const char *p)
             D.buf[D.len] = 0;
         }
         close(fd);
+    }
+    /* WP-274: notes start empty. The old seeded welcome text is treated as no text. */
+    if (D.len > 33 && memcmp(D.buf, "Welcome to the LumOS text editor!", 33) == 0) {
+        D.len = 0;
+        D.buf[0] = 0;
     }
     cur = 0;
     row_off = col_off = 0;
@@ -473,7 +478,15 @@ static void draw(struct ui *ui)
         int cy = ta.y + (caret_line - row_off) * lh;
         int cx = ta.x + gutter_w + (caret_col - col_off) * cw;
         if (cy >= ta.y && cy + lh <= ta.y + ta.h)
-            gfx_fill(&clip, cx, cy, 1, lh, UI_TEXT);
+        {
+            /* WP-274: thin 2 px amber caret with a soft glow (like the terminal, but thinner) */
+            static const int glow[4] = { 100, 60, 32, 14 };
+            for (int g = 0; g < 4; g++) {
+                gfx_blend(&clip, cx - 1 - g, cy, 1, lh, THEME_ACCENT, glow[g]);
+                gfx_blend(&clip, cx + 2 + g, cy, 1, lh, THEME_ACCENT, glow[g]);
+            }
+            gfx_fill(&clip, cx, cy, 2, lh, THEME_ACCENT);
+        }
     }
 
     /* status bar */
@@ -544,7 +557,7 @@ int main(int argc, char **argv)
 
     for (;;) {
         struct win_event ev;
-        int r = win_wait(&w, &ev, ui_timeout(&ui, 500));
+        int r = win_wait(&w, &ev, ui_timeout(&ui, 530));
         if (r < 0)
             break;
         if (r > 0 && ev.type == WEV_CLOSE) {
@@ -552,9 +565,11 @@ int main(int argc, char **argv)
                 break;
             want_close = 1;
         }
-        if (r > 0)
+        if (r > 0) {
+            if (ev.type == WEV_KEY)
+                blink = 1;           /* caret stays solid while typing, like Notepad */
             ui_feed(&ui, &ev);
-        else if (!ui.modal)
+        } else if (!ui.modal)
             blink = !blink;
         draw(&ui);
         ui_end(&ui);

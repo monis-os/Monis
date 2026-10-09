@@ -83,10 +83,10 @@ enum { WIN_TERM, WIN_APP };
 #define EVQ 64
 enum { ANIM_NONE, ANIM_OPEN, ANIM_CLOSE, ANIM_MIN, ANIM_RESTORE };
 enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_RAIL_MARK, T_RAIL_APP, T_RAIL_WS, T_RAIL_STATUS, T_RAIL,
-       T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET, T_STATUS_SLIDER, T_STATUS_NETSET,
-       T_STATUS_MUTE, T_MENU, T_MENU_ITEM };
+       T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET, T_STATUS_SLIDER, T_STATUS_TILE,
+       T_MENU, T_MENU_ITEM };
 /* T_STATUS_POWER index: 0 Lock, 1 Restart, 2 Shut down.
- * T_STATUS_SLIDER index: 0 Sound, 1 Display. T_STATUS_MUTE: the speaker button beside the Sound slider. */
+ * T_STATUS_SLIDER index: 0 Sound, 1 Display. T_STATUS_TILE index: 0 Wi-Fi, 1 Bluetooth, 2 Airplane mode. */
 enum { P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_MIN, P_EDGE };
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 #define EDGE_L 1
@@ -1801,9 +1801,14 @@ void gui_snap(int dir)     /* 1 left, 2 right, 3 up (maximise), 4 down (restore 
 
 /* ---- the desktop clock widget (Personalisation toggle) ---- */
 static bool show_clock = true;
+/* WP-273: LumOS Studio sizes are for 1080 px tall screens; smaller screens scale them (never below
+ * the readable minimums, which the font picks below respect). */
+#define SC(v) ((v) * H / 1080)
+static const struct font *desk_clock_font(void) { return H >= 900 ? &font_big102 : &font_clock; }
 static struct rect clock_rect(void)
 {
-    return (struct rect){ W - 440, 18, 420, font_clock.line_h + 44 };
+    const struct font *cf = desk_clock_font();
+    return (struct rect){ W - 480, 0, 480, SC(26) + cf->line_h + font_date20.line_h + 14 };
 }
 static int weekday_of(int y, int m, int d)     /* 0 = Sunday */
 {
@@ -1825,14 +1830,16 @@ static void draw_clock_widget(struct surface *s)
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
     int mi = tm.month >= 1 && tm.month <= 12 ? (int)tm.month - 1 : 0;
     ksnprintf(date, sizeof date, "%s, %u %s", wd[weekday_of((int)tm.year, mi + 1, (int)tm.day)], tm.day, mo[mi]);
-    int right = W - 44;
-    int tw = text_width(&font_clock, hm);
-    text_draw_a(s, right - tw + 2, 24 + 2, &font_clock, hm, 0x000000, 110);
-    text_draw_a(s, right - tw, 24, &font_clock, hm, TEXT_HI, 235);
-    int dw = text_width(&font_title, date);
-    int dy = 24 + font_clock.line_h - 6;
-    text_draw_a(s, right - dw + 1, dy + 1, &font_title, date, 0x000000, 140);
-    text_draw(s, right - dw, dy, &font_title, date, TEXT);
+    const struct font *cf = desk_clock_font();
+    int right = W - MAX(28, SC(48));
+    int top = SC(26);
+    int tw = text_width(cf, hm);
+    text_draw_a(s, right - tw + 2, top + 2, cf, hm, 0x000000, 110);
+    text_draw_a(s, right - tw, top, cf, hm, TEXT_HI, 235);
+    int dw = text_width(&font_date20, date);
+    int dy = top + cf->line_h - SC(5);                 /* Studio: clock 26, date 144 at 1080 */
+    text_draw_a(s, right - dw + 1, dy + 1, &font_date20, date, 0x000000, 140);
+    text_draw(s, right - dw, dy, &font_date20, date, TEXT_DIM);
 }
 
 /* ---- drawing ---- */
@@ -1844,17 +1851,22 @@ static void build_wallpaper(void)
     wallpaper_render(wallpaper, W, H, wallpaper_preset);
 }
 
-#define LOCK_LOGO 48                         /* lock-screen logo box, px */
-static int lock_logo_cy(void) { return H - 92; }
+/* WP-273: the lock-screen logo is the unlock button: ring diameter 308 px at 1080 (28.5% of the
+ * height), exactly centred. gfx_lumos_logo's maroon ring is 0.911 of its size argument wide. */
+static int lock_logo_d(void) { return H * 308 / 1080; }
+static int lock_logo_size(void) { return lock_logo_d() * 1000 / 911; }
+static bool lock_logo_hit(int x, int y)
+{
+    int r = lock_logo_d() / 2, dx = x - W / 2, dy = y - H / 2;
+    return dx * dx + dy * dy <= r * r;
+}
 static void draw_icons(struct surface *s);
 static void draw_rail(struct surface *s);
 static bool boot_hide_logo;                   /* the boot sequence still owns the rail logo */
 
-/* Lock screen (docs/design/rail.md #5): bg.base with the wallpaper glow,
- * Inter 72 Light clock centred, the date below, the LumOS icon +
- * "LumOS" caps at the bottom. Any key/click fades the desktop in (240ms,
- * driven by gui_mouse/gui_app_key clearing `locked`; see draw_lock_screen's
- * caller in compose()). */
+/* Lock screen (WP-273, LumOS Studio): the wallpaper dimmed, the logo core (no dots, no name)
+ * exactly centred as the unlock button, the date bottom left and the clock bottom right on one
+ * baseline. Any key / a click on the logo fades the desktop in (see gui_mouse / gui_app_key). */
 static void draw_lock_screen(struct surface *s, bool with_logo)
 {
     for (int y = 0; y < H; y++)
@@ -1863,20 +1875,34 @@ static void draw_lock_screen(struct surface *s, bool with_logo)
 
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
-    char hm[8], date[24];
+    static const char *const wd[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char *const mo[12] = { "January", "February", "March", "April", "May", "June", "July",
+                                        "August", "September", "October", "November", "December" };
+    char hm[8], date[48];
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
-    ksnprintf(date, sizeof date, "%02u.%02u.%04u", tm.day, tm.month, tm.year);
+    int mi = tm.month >= 1 && tm.month <= 12 ? (int)tm.month - 1 : 0;
+    ksnprintf(date, sizeof date, "%s, %u %s", wd[weekday_of((int)tm.year, mi + 1, (int)tm.day)], tm.day, mo[mi]);
 
-    int cy = H / 2 - 110;
-    text_draw_center(s, (struct rect){ 0, cy, W, font_clock.line_h }, &font_clock, hm, TEXT_HI);
-    text_draw_center(s, (struct rect){ 0, cy + font_clock.line_h + 6, W, 20 }, &font_ui, date, TEXT_DIM);
+    const struct font *cf = H >= 900 ? &font_big75 : &font_big54;
+    const struct font *df = H >= 900 ? &font_date30 : &font_date22;
+    int mx_ = MAX(24, SC(40)), mb = MAX(22, SC(36));
+    int base = H - mb - cf->descent;                          /* shared baseline */
+    text_draw(s, W - mx_ - text_width(cf, hm), base - cf->ascent, cf, hm, TEXT_HI);
+    text_draw(s, mx_, base - df->ascent, df, date, TEXT_DIM);
 
-    /* the LumOS icon (maroon + white, WP-232) with its name below; the boot sequence flies the
-     * logo to exactly this slot, so it is left out while the sequence still owns the logo */
-    if (with_logo)
-        gfx_lumos_logo(s, W * 4, lock_logo_cy() * 8, LOCK_LOGO * 8, LOGO_ICON_Q8, NULL, 0, 255);
-    text_draw_center(s, (struct rect){ 0, lock_logo_cy() + LOCK_LOGO / 2 + 10, W, font_caps.line_h }, &font_caps,
-                     "LumOS", TEXT_DIM);
+    /* the LumOS icon (maroon ring + white centre, WP-232), the unlock button; the boot sequence
+     * leaves it out of its own lock-screen backdrop */
+    if (with_logo) {
+        int sz8 = lock_logo_size() * 8;
+        if (lock_logo_hit(mx, my)) {                          /* hover: the ring brightens */
+            gfx_disc8(s, W * 4, H * 4, (int)((int64_t)38 * sz8 * LOGO_ICON_Q8 / (200 * 256)), 0xA23244, 255);
+            gfx_disc8(s, W * 4, H * 4, (int)((int64_t)29 * sz8 * LOGO_ICON_Q8 / (200 * 256)), 0xFFFFFF, 255);
+        } else {
+            gfx_lumos_logo(s, W * 4, H * 4, sz8, LOGO_ICON_Q8, NULL, 0, 255);
+        }
+        const struct image *c = &cursors[lock_logo_hit(mx, my) ? CURSOR_HAND : CURSOR_ARROW];
+        gfx_image(s, mx - c->hx, my - c->hy, c, 255);
+    }
 }
 
 /* ---- WP-232: the LumOS boot sequence ----
@@ -2408,7 +2434,7 @@ static void draw_rail(struct surface *s)
 #define STATUS_PAD  16
 static struct rect status_sheet_rect(void)
 {
-    int h = 356;
+    int h = 306;                                 /* WP-273: follows the content (tiles, 2 sliders, 3 buttons) */
     int y = H - RAIL_STATUS_H - h - 8;
     if (y < 8)
         y = 8;
@@ -2419,21 +2445,58 @@ static struct rect status_row(int y, int h)
     struct rect r = status_sheet_rect();
     return (struct rect){ r.x + STATUS_PAD, r.y + y, r.w - 2 * STATUS_PAD, h };
 }
-static struct rect status_net_row(void)      { return status_row(38, 22); }
-static struct rect status_net_settings(void) { return status_row(64, 18); }
-static struct rect status_sound_slider(void)
+static struct rect status_tile_rect(int i)       /* three 92x66 tiles, gap 6 */
 {
-    struct rect r = status_row(126, 18);
-    r.w -= 40;                                   /* room for the mute button */
-    return r;
+    struct rect r = status_row(14, 66);
+    return (struct rect){ r.x + i * 98, r.y, 92, 66 };
 }
-static struct rect status_mute_rect(void)
+static struct rect status_sound_slider(void) { return status_row(115, 18); }
+static struct rect status_disp_slider(void)  { return status_row(165, 18); }
+static struct rect status_power_row(int i)   { return status_row(198 + i * 34, 28); }
+
+static bool airplane_mode;                       /* in memory only: Wi-Fi radio switched off */
+static char status_hint[56];                     /* a short note above the sheet ("Not supported yet") */
+static uint64_t status_hint_t0;
+#define STATUS_HINT_MS 2500
+static void status_set_hint(const char *msg)
 {
-    struct rect r = status_row(126, 18);
-    return (struct rect){ r.x + r.w - 28, r.y - 5, 28, 28 };
+    strlcpy(status_hint, msg, sizeof status_hint);
+    status_hint_t0 = timer_ticks();
 }
-static struct rect status_disp_slider(void)  { return status_row(190, 18); }
-static struct rect status_power_row(int i)   { return status_row(254 + i * 34, 28); }
+
+/* Quick-settings tile click: 0 Wi-Fi (disconnect / reconnect to the saved network), 1 Bluetooth
+ * (not supported yet), 2 Airplane mode (Wi-Fi radio off / on). */
+static void status_tile_click(int i)
+{
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof wst);
+    int rc = wifi_ctl(WIFI_STATUS, &wst, 1);
+    if (i == 1) {
+        status_set_hint("Bluetooth: not supported yet");
+    } else if (i == 2) {
+        int on = airplane_mode;                  /* airplane on -> radio on */
+        if (rc < 0 || wst.state == WIFI_S_NONE) {
+            status_set_hint("No Wi-Fi card found");
+            return;
+        }
+        if (wifi_ctl(WIFI_RADIO, &on, 0) < 0) {
+            status_set_hint("Wi-Fi radio is not available");
+            return;
+        }
+        airplane_mode = !airplane_mode;
+        if (!airplane_mode && wifi_ctl(WIFI_RECONNECT, NULL, 0) == 0)
+            status_set_hint("Reconnecting to Wi-Fi");
+    } else {
+        if (rc < 0 || wst.state == WIFI_S_NONE)
+            status_set_hint("No Wi-Fi card found");
+        else if (airplane_mode)
+            status_set_hint("Turn off Airplane mode first");
+        else if (wst.state == WIFI_S_CONNECTED || wst.state == WIFI_S_CONNECTING)
+            wifi_ctl(WIFI_DISCONNECT, NULL, 0);
+        else if (wst.state == WIFI_S_IDLE && wifi_ctl(WIFI_RECONNECT, NULL, 0) < 0)
+            status_set_hint("No saved network yet");
+    }
+}
 
 static void slider_set_from_mouse(int index, int x)
 {
@@ -2475,9 +2538,8 @@ static void draw_speaker(struct surface *s, int x, int y, bool slashed, uint32_t
     }
 }
 
-/* Status sheet (docs/design/rail.md #5): Network (current SSID/state +
- * "Settings..."), Sound (visual-only slider: no audio driver exists yet),
- * Display (brightness slider, visual), Power (Lock/Restart/Shut down). */
+/* Status sheet (WP-273, LumOS Studio): Wi-Fi / Bluetooth / Airplane tiles, Sound and Display
+ * sliders, then Lock / Restart / Shut down. */
 static void draw_status_sheet(struct surface *s)
 {
     struct rect r = status_sheet_rect();
@@ -2492,62 +2554,60 @@ static void draw_status_sheet(struct surface *s)
     int slide = (STATUS_W + 16) * (256 - e) / 256;
     int ox = r.x - slide;
 
-    gfx_shadow(s, ox, r.y + 4, r.w, r.h, PANEL_RADIUS, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
-    gfx_rrect(s, ox, r.y, r.w, r.h, PANEL_RADIUS, RAIL_BG, 255);
-    gfx_rrect_outline(s, ox, r.y, r.w, r.h, PANEL_RADIUS, EDGE_PANEL, 255);
+    gfx_shadow(s, ox, r.y + 4, r.w, r.h, 14, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
+    gfx_rrect(s, ox, r.y, r.w, r.h, 14, RAIL_BG, 255);
+    gfx_rrect_outline(s, ox, r.y, r.w, r.h, 14, EDGE_PANEL, 255);
     int dx = ox - r.x;   /* everything below is drawn relative to r, then shifted by dx while sliding */
 
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 16, &font_caps, "NETWORK", TEXT_DIM);
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
-    wifi_ctl(WIFI_STATUS, &wst, 1);
-    struct rect nr = status_net_row();
-    nr.x += dx;
-    int wifi_icon = wst.state == WIFI_S_CONNECTED ? ICON_WIFI3 : ICON_WIFI0;
-    gfx_image_tint(s, nr.x, nr.y, &icons[wifi_icon][ICON_16], TEXT_DIM, 255);
-    const char *net_label = wst.state == WIFI_S_CONNECTED ? wst.ssid :
-                             wst.state == WIFI_S_NONE ? "No Wi-Fi card" : "Not connected";
-    text_draw(s, nr.x + 26, nr.y + 2, &font_ui, net_label, TEXT);
-    struct rect ns = status_net_settings();
-    ns.x += dx;
-    bool ns_hv = hot.kind == T_STATUS_NETSET;
-    text_draw(s, ns.x, ns.y, &font_ui, "Settings...", ns_hv ? TEXT_HI : ACCENT);
+    int wrc = wifi_ctl(WIFI_STATUS, &wst, 1);
+    static const char *const tile_names[3] = { "Wi-Fi", "Bluetooth", "Airplane" };
+    for (int i = 0; i < 3; i++) {
+        struct rect tr = status_tile_rect(i);
+        tr.x += dx;
+        bool hv = hot.kind == T_STATUS_TILE && hot.index == i;
+        bool on = i == 0 ? (wrc >= 0 && wst.state == WIFI_S_CONNECTED && !airplane_mode) : i == 2 ? airplane_mode : false;
+        uint32_t bg = on ? rgb_mix(RAISED_BG, ACCENT, 70) : RAISED_BG;
+        gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 16, bg, hv ? 255 : 215);
+        if (on)
+            gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 16, ACCENT, 140);
+        uint32_t fg = i == 1 ? TEXT_FAINT : on ? ACCENT : hv ? TEXT_HI : TEXT;
+        int icon = i == 0 ? ICON_WIFI3 : i == 1 ? ICON_BLUETOOTH : ICON_PLANE;
+        gfx_image_tint(s, tr.x + (tr.w - 24) / 2, tr.y + 10, &icons[icon][ICON_40], fg, 255);
+        text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, tile_names[i],
+                         i == 1 ? TEXT_FAINT : on ? ACCENT : TEXT_DIM);
+    }
 
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 108, &font_caps, "SOUND", TEXT_DIM);
-    struct rect sr = status_sound_slider();
-    sr.x += dx;
     struct audio_info ainfo;
     audio_get_info(&ainfo);
     bool have_audio = ainfo.state != AUDIO_S_NONE;
-    draw_slider(s, sr, audio_master() * 10, have_audio, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
-    struct rect mr = status_mute_rect();
-    mr.x += dx;
-    gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, CTRL_RADIUS, RAISED_BG, hot.kind == T_STATUS_MUTE ? 255 : 200);
-    draw_speaker(s, mr.x + 6, mr.y + 6, audio_muted() || !have_audio, hot.kind == T_STATUS_MUTE ? TEXT_HI : TEXT);
-    char vl[40];
-    if (!have_audio)
-        ksnprintf(vl, sizeof vl, "No audio device");
-    else if (audio_muted())
-        ksnprintf(vl, sizeof vl, "Muted");
-    else
-        ksnprintf(vl, sizeof vl, "Volume %d%%", audio_master());
-    text_draw(s, sr.x, sr.y + 22, &font_ui, vl, have_audio && !audio_muted() ? TEXT_DIM : TEXT_FAINT);
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 97, &font_caps, "SOUND", TEXT_DIM);
+    struct rect sr = status_sound_slider();
+    sr.x += dx;
+    draw_slider(s, sr, audio_muted() ? 0 : audio_master() * 10, have_audio, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
 
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 172, &font_caps, "DISPLAY", TEXT_DIM);
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 147, &font_caps, "DISPLAY", TEXT_DIM);
     struct rect dr = status_disp_slider();
     dr.x += dx;
     draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
 
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 236, &font_caps, "POWER", TEXT_DIM);
     static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
     static const char *const power_labels[3] = { "Lock", "Restart", "Shut down" };
     for (int i = 0; i < 3; i++) {
         struct rect pr = status_power_row(i);
         pr.x += dx;
         bool hv = hot.kind == T_STATUS_POWER && hot.index == i;
-        gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, CTRL_RADIUS, RAISED_BG, hv ? 255 : 200);
-        gfx_image_tint(s, pr.x + 10, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], TEXT, 255);
-        text_draw(s, pr.x + 34, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, power_labels[i], TEXT);
+        gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 14, RAISED_BG, hv ? 255 : 200);
+        gfx_image_tint(s, pr.x + 14, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], TEXT, 255);
+        text_draw(s, pr.x + 40, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, power_labels[i], TEXT);
+    }
+    if (status_hint[0] && timer_ticks() - status_hint_t0 < STATUS_HINT_MS) {      /* hint pill above the sheet */
+        int hw = text_width(&font_ui, status_hint) + 28;
+        gfx_rrect(s, r.x + dx + (r.w - hw) / 2, r.y - 38, hw, 28, 14, RAISED_BG, 245);
+        gfx_rrect_outline(s, r.x + dx + (r.w - hw) / 2, r.y - 38, hw, 28, 14, EDGE_PANEL, 255);
+        text_draw_center(s, (struct rect){ r.x + dx + (r.w - hw) / 2, r.y - 38 + (28 - font_ui.line_h) / 2, hw, font_ui.line_h },
+                         &font_ui, status_hint, TEXT);
     }
 }
 
@@ -2861,14 +2921,13 @@ static struct target hit_test(int x, int y)
         for (int i = 0; i < 3; i++)
             if (rect_contains(status_power_row(i), x, y))
                 return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };
-        if (rect_contains(status_mute_rect(), x, y))
-            return (struct target){ T_STATUS_MUTE, 0, 0, 0, status_mute_rect() };
+        for (int i = 0; i < 3; i++)
+            if (rect_contains(status_tile_rect(i), x, y))
+                return (struct target){ T_STATUS_TILE, i, 0, 0, status_tile_rect(i) };
         if (rect_contains(rect_inset(status_sound_slider(), -6), x, y))
             return (struct target){ T_STATUS_SLIDER, 0, 0, 0, status_sound_slider() };
         if (rect_contains(rect_inset(status_disp_slider(), -6), x, y))
             return (struct target){ T_STATUS_SLIDER, 1, 0, 0, status_disp_slider() };
-        if (rect_contains(status_net_settings(), x, y))
-            return (struct target){ T_STATUS_NETSET, 0, 0, 0, status_net_settings() };
         if (rect_contains(status_sheet_rect(), x, y))
             return (struct target){ T_STATUS_SHEET, -1, 0, 0, status_sheet_rect() };
     }
@@ -2930,7 +2989,7 @@ static bool hover_visual(struct target t)
 {
     return t.kind == T_ICON || t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS ||
            t.kind == T_RAIL_STATUS || t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER ||
-           t.kind == T_STATUS_NETSET || t.kind == T_MENU_ITEM ||
+           t.kind == T_STATUS_TILE || t.kind == T_MENU_ITEM ||
            (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
 }
 
@@ -2953,8 +3012,8 @@ static int shape_for(struct target t)
     if (t.kind == T_CMDBAR)
         return CURSOR_TEXT;
     if (t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS || t.kind == T_RAIL_STATUS ||
-        t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER || t.kind == T_STATUS_NETSET ||
-        t.kind == T_STATUS_SLIDER || t.kind == T_STATUS_MUTE || t.kind == T_MENU_ITEM ||
+        t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER || t.kind == T_STATUS_TILE ||
+        t.kind == T_STATUS_SLIDER || t.kind == T_MENU_ITEM ||
         (t.kind == T_WIN && (t.part == P_CLOSE || t.part == P_MAX || t.part == P_MIN)))
         return CURSOR_HAND;
     return CURSOR_ARROW;
@@ -3019,7 +3078,7 @@ static void click(void)
         return;
     }
     if (status_open && t.kind != T_RAIL_STATUS && t.kind != T_STATUS_SHEET && t.kind != T_STATUS_POWER &&
-        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_NETSET && t.kind != T_STATUS_MUTE) {
+        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_TILE) {
         set_status(false);
     }
     if (t.kind != T_ICON && selected_icon >= 0) {
@@ -3078,16 +3137,10 @@ static void click(void)
         slider_set_from_mouse(t.index, mx);
         add_damage(status_sheet_rect());
         break;
-    case T_STATUS_MUTE:
-        audio_set_mute(2);
-        if (!audio_muted())
-            audio_sound(SND_TICK);
+    case T_STATUS_TILE:
+        status_tile_click(t.index);
         add_damage(status_sheet_rect());
         add_damage(rail_status_rect());
-        break;
-    case T_STATUS_NETSET:
-        set_status(false);
-        gui_launch(APP_SETTINGS);
         break;
     case T_ICON:
         if (dbl) {
@@ -3206,7 +3259,12 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         return;                                 /* WP-232: input waits for the boot sequence */
     if (locked) {
         mbuttons = buttons;
-        if (down && !was_down) {
+        if (dx || dy) {                         /* WP-273: track the pointer for the logo button */
+            mx = clampi(mx + dx, 0, W - 1);
+            my = clampi(my + dy, 0, H - 1);
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        if (down && !was_down && lock_logo_hit(mx, my)) {
             locked = false;
             audio_sound(SND_UNLOCK);
             add_damage((struct rect){ 0, 0, W, H });
@@ -3357,6 +3415,14 @@ void gui_tick(void)
         else
             animating = true;
         add_damage((struct rect){ 0, 0, W, H });
+    }
+    if (status_hint[0]) {
+        if (timer_ticks() - status_hint_t0 < STATUS_HINT_MS + FRAME_MS) {
+            animating = true;
+            add_damage(rect_inset(status_sheet_rect(), -48));
+        } else {
+            status_hint[0] = 0;
+        }
     }
     if (osd_on) {
         animating = true;

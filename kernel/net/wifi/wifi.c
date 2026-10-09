@@ -13,6 +13,8 @@
 #include <crypto.h>
 #include <gui.h>
 #include <monis/theme.h>
+#include <stdarg.h>
+#include "wifi_sup.h"
 
 #define NRX     40                  /* 40 descriptors of 96 bytes fit in one page */
 #define NTX     40
@@ -90,6 +92,8 @@ static uint64_t deadline, last_beacon;
 static int tries;
 static char want_ssid[33];
 static uint8_t pmk[32];
+static char last_ssid[33];                     /* WP-273: the network of the last WIFI_CONNECT, for WIFI_RECONNECT */
+static bool radio_off;                         /* WP-273: airplane mode */
 static bool secure;
 static struct bss cur;
 static uint16_t aid, seqno;
@@ -111,6 +115,7 @@ static struct {
     unsigned tx_data, tx_acked;
     unsigned fail_logged;
 } cnt;
+static bool rx_pn_reset_pending;
 static bool tx_next_data;                       /* the frame tx_frame() is about to queue is a data frame */
 static bool txd_data[NTX];
 static uint8_t rsn_ie[22];
@@ -127,27 +132,82 @@ static int rate_idx, rate_fail, rate_good;
 
 static struct netdev wdev;
 
+/* ---- link supervision state and the link event ring (WP-265) ---- */
+static struct wsup sup;
+static struct wsnd snd;
+static bool pending_user;                      /* the connect in progress was asked for by a WIFI_CONNECT call */
+static bool auto_active;                       /* recovering from a drop on our own */
+static bool auto_fast;                         /* first attempt: straight back to the known AP, no scan */
+static unsigned auto_tries;
+static uint64_t auto_at;                       /* when the next automatic attempt starts (0 = none) */
+static unsigned lk_tx_fail, lk_dec_fail, lk_probe_ack, lk_deauth, lk_assoc_ok;
+static bool tx_next_probe;
+static bool txd_probe[NTX];
+static unsigned tx_fail_run;
+
+#define WLOG_LINES 64
+#define WLOG_W     100
+static char wlog_buf[WLOG_LINES][WLOG_W];
+static unsigned wlog_seq;
+
+static void wlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void wlog(const char *fmt, ...)
+{
+    char *line = wlog_buf[wlog_seq % WLOG_LINES];
+    uint64_t t = timer_ticks();
+    int n = ksnprintf(line, WLOG_W, "[%u.%03u] ", (unsigned)(t / 1000), (unsigned)(t % 1000));
+    if (n < 0 || n >= WLOG_W)
+        n = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    kvsnprintf(line + n, (size_t)(WLOG_W - n), fmt, ap);
+    va_end(ap);
+    wlog_seq++;
+}
+
+/* the last link events, oldest first, then the counters; for `wifi log` */
+size_t wifi_log_dump(char *buf, size_t cap)
+{
+    size_t n = 0;
+    unsigned first = wlog_seq > WLOG_LINES ? wlog_seq - WLOG_LINES : 0;
+    for (unsigned q = first; q < wlog_seq; q++) {
+        const char *l = wlog_buf[q % WLOG_LINES];
+        size_t len = strlen(l);
+        if (n + len + 2 > cap)
+            break;
+        memcpy(buf + n, l, len);
+        n += len;
+        buf[n++] = '\n';
+    }
+    char tail[256];
+    ksnprintf(tail, sizeof tail,
+              "counters: beacons %u missed %u losses %u deauths %u assoc ok %u tx fail %u decrypt fail %u probe acks %u\n"
+              "polls %u, max poll gap %u ms, gaps over %d ms: %u\n",
+              sup.beacons, sup.missed, sup.losses, lk_deauth, lk_assoc_ok, lk_tx_fail, lk_dec_fail, lk_probe_ack,
+              sup.polls, sup.max_gap, WSUP_POLL_CAP_MS, sup.long_gaps);
+    size_t tl = strlen(tail);
+    if (n + tl < cap) {
+        memcpy(buf + n, tail, tl);
+        n += tl;
+        buf[n] = 0;
+    }
+    return n;
+}
+
 void net_dhcp_counts(unsigned *discover, unsigned *offer, unsigned *ack);   /* net.c */
 
 static void set_state(int s, const char *msg)
 {
-    int prev = state;
     state = s;
+    if (s != S_UP)
+        sup.armed = false;
     if (msg) {
         strlcpy(message, msg, sizeof message);
         kprintf("wifi: %s\n", msg);
+        wlog("%s", msg);
     }
-    /* docs/design/rail.md #5: "Wi-Fi connect/disconnect events if easy" --
-     * a toast tinted with the Wi-Fi/network glyph's own colour (there is no
-     * dedicated "network" app accent, so this borrows the info tone rather
-     * than an app-specific one). */
-    if (s == S_UP && prev != S_UP) {
-        char body[64];
-        ksnprintf(body, sizeof body, "Connected to %s", want_ssid);
-        gui_notify_sound("Wi-Fi", body, THEME_INFO, SND_WIFI);
-    } else if (s == S_IDLE && prev == S_UP) {
-        gui_notify("Wi-Fi", "Disconnected", THEME_INFO);
-    }
+    /* WP-265: no toast and no sound here any more. Link loss is silent, and connected() decides whether
+     * the "Wi-Fi connected" sound plays (user connects only, 10 minute debounce). */
 }
 
 static int freq_of(int ch)
@@ -247,6 +307,18 @@ static void tx_reap(void)
             hw.tx_ok++;
         if (txd_data[tx_head] && acked)
             cnt.tx_acked++;
+        if (txd_probe[tx_head] && acked) {
+            lk_probe_ack++;
+            if (state == S_UP)
+                wsup_heard(&sup, false);       /* the AP acknowledged our null frame: it is there */
+        }
+        if ((txd_data[tx_head] || txd_probe[tx_head]) && !acked) {
+            lk_tx_fail++;
+            if (++tx_fail_run == 8)
+                wlog("tx: 8 frames in a row not acked (rate %u kbps)", rates[rate_idx].kbps);
+        } else if (acked) {
+            tx_fail_run = 0;
+        }
         if (state == S_UP)
             rate_feedback(acked);
         tx_head = (tx_head + 1) % NTX;
@@ -262,11 +334,14 @@ static int tx_frame(const void *frame, size_t len, int rate, bool noack)
     unsigned next = (tx_tail + 1) % NTX;
     if (next == tx_head) {
         tx_next_data = false;
+        tx_next_probe = false;
         return -EAGAIN;
     }
     memcpy(txbuf[tx_tail], frame, len);
     hw.tx_tries++;
     txd_data[tx_tail] = tx_next_data;
+    txd_probe[tx_tail] = tx_next_probe;
+    tx_next_probe = false;
     if (tx_next_data)
         cnt.tx_data++;
     tx_next_data = false;
@@ -368,9 +443,34 @@ static void send_deauth(void)
     tx_frame(f, n, AR_RATE_1M, false);
 }
 
+/* a directed probe of the AP we are associated with: a null data frame (acked by the AP's MAC) and a
+ * directed probe request (answered with a probe response); either one counts as "heard" */
+static void probe_ap(void)
+{
+    uint8_t f[40];
+    struct hdr80211 *h = (struct hdr80211 *)f;
+    h->fc = FC_DATA | 0x0040 | FC_TODS;
+    h->dur = 0;
+    memcpy(h->a1, cur.bssid, 6);
+    memcpy(h->a2, hw.mac, 6);
+    memcpy(h->a3, cur.bssid, 6);
+    h->seq = (uint16_t)((seqno++ & 0xFFF) << 4);
+    tx_next_probe = true;
+    tx_frame(f, sizeof *h, AR_RATE_1M, false);
+    uint8_t g[96];
+    size_t n = mgmt_header(g, ST_PROBE_REQ, cur.bssid, cur.bssid);
+    size_t sl = strlen(cur.ssid);
+    g[n++] = 0;
+    g[n++] = (uint8_t)sl;
+    memcpy(g + n, cur.ssid, sl);
+    n += sl;
+    n += put_rates(g + n);
+    tx_frame(g, n, AR_RATE_1M, false);
+}
+
 /* ---- scanning ---- */
 
-static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t len, int rssi, int ch_heard)
+static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t len, int rssi, int ch_heard, bool is_beacon)
 {
     if (len < 12)
         return;
@@ -406,9 +506,10 @@ static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t l
                 size_t n = (size_t)(v[p] | v[p + 1] << 8);
                 p += 2;
                 for (size_t k = 0; k < n && p + 4 <= l; k++, p += 4) {
-                    if (!memcmp(v + p, "\x00\x0F\xAC\x04", 4))
-                        pair_ccmp = b.pw_ccmp = true;
-                    else if (!memcmp(v + p, "\x00\x0F\xAC\x02", 4))
+                    if (!memcmp(v + p, "\x00\x0F\xAC\x04", 4)) {
+                        b.pw_ccmp = true;
+                        pair_ccmp = true;
+                    } else if (!memcmp(v + p, "\x00\x0F\xAC\x02", 4))
                         b.pw_tkip = true;
                 }
             }
@@ -450,8 +551,13 @@ static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t l
         }
     }
     bsses[slot] = b;
-    if (state >= S_AUTH && !memcmp(b.bssid, cur.bssid, 6))
+    if (state >= S_AUTH && !memcmp(b.bssid, cur.bssid, 6)) {
         last_beacon = b.seen;
+        if (state == S_UP) {
+            wsup_set_beacon_interval(&sup, (uint32_t)(body[8] | body[9] << 8));
+            wsup_heard(&sup, is_beacon);
+        }
+    }
 }
 
 /* One line of receive/transmit statistics, shown by `wifi status` (in the
@@ -515,10 +621,36 @@ static void start_scan(void)
 
 /* ---- connecting ---- */
 
+static void auto_schedule(uint64_t now)
+{
+    if (!want_ssid[0] || !auto_active)
+        return;
+    if (++auto_tries > WSUP_AUTO_MAX) {
+        auto_active = false;
+        auto_at = 0;
+        wlog("autoconnect: giving up after %u attempts", WSUP_AUTO_MAX);
+        return;
+    }
+    auto_fast = auto_tries == 1;
+    auto_at = now + wsup_backoff_ms(auto_tries);
+    wlog("autoconnect: attempt %u in %u ms%s", auto_tries, wsup_backoff_ms(auto_tries), auto_fast ? " (same AP, no scan)" : "");
+}
+
 static void fail(const char *why)
 {
     have_ptk = have_gtk = false;
     set_state(S_IDLE, why);
+    auto_schedule(timer_ticks());
+}
+
+/* the link went away without the user asking: remember to come back, silently */
+static void link_drop(const char *why)
+{
+    if (state == S_UP)
+        pending_user = false;
+    auto_active = true;
+    auto_tries = 0;
+    fail(why);
 }
 
 static bool pick_bss(void)
@@ -563,6 +695,7 @@ static void begin_connect(uint64_t now)
     memset(rx_pn_min, 0, sizeof rx_pn_min);
     memset(rx_gpn_min, 0, sizeof rx_gpn_min);
     memset(&cnt, 0, sizeof cnt);
+    rx_pn_reset_pending = false;
     if (!tune(cur.channel)) {
         fail("the radio failed to tune");
         return;
@@ -580,11 +713,29 @@ static void begin_connect(uint64_t now)
 
 static void connected(void)
 {
+    if (state == S_UP) {                       /* a repeated message 3 or a PTK rekey: the link stayed up */
+        wlog("keys installed again (rekey)");
+        return;
+    }
     char msg[80];
     ksnprintf(msg, sizeof msg, "connected to %s", cur.ssid);
     set_state(S_UP, msg);
+    wsup_arm(&sup, true);
     ksnprintf(wdev.name, sizeof wdev.name, "Wi-Fi %s", cur.ssid);
     net_set_active(&wdev);
+    bool user = pending_user, was_auto = auto_active;
+    pending_user = false;
+    auto_active = false;
+    auto_at = 0;
+    auto_tries = 0;
+    bool play = wsnd_decide(&snd, user, timer_ticks());
+    wlog("keys installed, link up; sound %s (%s)", play ? "played" : "silent",
+         play ? "user connect" : was_auto ? "automatic reconnect" : user ? "within 10 minutes of the last" : "not requested");
+    if (play) {
+        char body[64];
+        ksnprintf(body, sizeof body, "Connected to %s", want_ssid);
+        gui_notify_sound("Wi-Fi", body, THEME_INFO, SND_WIFI);
+    }
 }
 
 /* ---- CCMP ---- */
@@ -796,9 +947,14 @@ static void eapol_input(uint8_t *f, size_t len)
         derive_ptk();
         memcpy(last_replay, k->replay, 8);
         replay_seen = true;
-        set_state(S_KEYS, "authenticating (WPA2)");
+        if (state == S_UP) {
+            wlog("PTK rekey message 1: link kept up");
+            rx_pn_reset_pending = true;
+        } else {
+            set_state(S_KEYS, "authenticating (WPA2)");
+            deadline = timer_ticks() + 3000;
+        }
         send_eapol(KI_PAIRWISE | KI_MIC | 2, k->replay, snonce, rsn_ie, sizeof rsn_ie, be16(k->keylen));
-        deadline = timer_ticks() + 3000;
         return;
     }
     if (!(info & KI_MIC))
@@ -808,25 +964,38 @@ static void eapol_input(uint8_t *f, size_t len)
     eapol_mic(f, total, mic);
     if (crypto_memcmp(mic, got, 16)) {
         kprintf("wifi: EAPOL-Key MIC mismatch\n");
+        wlog("handshake: EAPOL-Key MIC mismatch");
         return;
     }
     memcpy(last_replay, k->replay, 8);
     uint8_t plain[256];
     size_t plen = 0;
     if ((info & KI_ENCDATA) && dlen >= 16 && dlen <= sizeof plain + 8 && dlen % 8 == 0) {
-        if (aes_key_unwrap(kek, data, dlen, plain))
+        if (aes_key_unwrap(kek, data, dlen, plain)) {
+            wlog("handshake: key data unwrap failed");
             return;
+        }
         plen = dlen - 8;
     }
     if ((info & KI_PAIRWISE) && (info & KI_INSTALL) && (info & KI_ACK)) {      /* message 3 */
-        if (!take_gtk(plain, plen))
+        if (!take_gtk(plain, plen)) {
             kprintf("wifi: message 3 carried no group key\n");
+            wlog("handshake: message 3 carried no group key");
+        }
         send_eapol(KI_PAIRWISE | KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0);
         have_ptk = true;
+        if (rx_pn_reset_pending) {             /* a rekeyed PTK restarts the AP's packet numbers */
+            rx_pn_reset_pending = false;
+            memset(rx_pn_min, 0, sizeof rx_pn_min);
+        }
         connected();
     } else if (!(info & KI_PAIRWISE) && (info & KI_ACK)) {                    /* group key update */
-        if (take_gtk(plain, plen))
+        if (take_gtk(plain, plen)) {
             send_eapol(KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0);
+            wlog("group key update ok (id %d)", gtk_id);
+        } else {
+            wlog("handshake: group key update carried no key");
+        }
     }
 }
 
@@ -837,6 +1006,8 @@ static void data_input(uint8_t *f, size_t len)
     uint16_t fc = (uint16_t)(f[0] | f[1] << 8);
     if ((fc & (FC_TODS | FC_FROMDS)) != FC_FROMDS || memcmp(f + 10, cur.bssid, 6))
         return;
+    if (state == S_UP)
+        wsup_heard(&sup, false);               /* any data frame from the AP proves it is there */
     if ((fc & 0x00F0) & 0x0040)
         return;                                /* null (no data) frames */
     size_t hl = hdr_len(fc);
@@ -860,6 +1031,8 @@ static void data_input(uint8_t *f, size_t len)
                 cnt.dec_fail_g++;
             else
                 cnt.dec_fail_p++;
+            if (++lk_dec_fail % 32 == 1)
+                wlog("decrypt fail #%u (%s, %s)", lk_dec_fail, group ? "group" : "pairwise", why);
             if (cnt.fail_logged < 3) {
                 cnt.fail_logged++;
                 uint64_t pnv = (uint64_t)f[hl] | (uint64_t)f[hl + 1] << 8 | (uint64_t)f[hl + 4] << 16 |
@@ -910,11 +1083,13 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
     size_t blen = len - 24;
     int ch = state == S_SCAN ? scan_ch : cur.channel;
     if (st == ST_BEACON || st == ST_PROBE_RESP) {
-        parse_beacon(h, body, blen, rssi, ch);
+        parse_beacon(h, body, blen, rssi, ch, st == ST_BEACON);
         return;
     }
     if (state < S_AUTH || memcmp(h->a3, cur.bssid, 6) || memcmp(h->a1, hw.mac, 6))
         return;
+    if (state == S_UP)
+        wsup_heard(&sup, false);
     if (st == ST_AUTH && state == S_AUTH && blen >= 6) {
         uint16_t seq = (uint16_t)(body[2] | body[3] << 8), status = (uint16_t)(body[4] | body[5] << 8);
         if (seq != 2)
@@ -938,6 +1113,8 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
             return;
         }
         aid = (uint16_t)((body[4] | body[5] << 8) & 0x3FFF);
+        lk_assoc_ok++;
+        wlog("assoc ok, aid %u, %s", aid, secure ? "waiting for keys" : "open network");
         ar9285_set_bssid(&hw, cur.bssid, aid);
         if (secure) {
             set_state(S_KEYS, "waiting for the access point's keys");
@@ -948,13 +1125,11 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
     } else if (st == ST_DEAUTH || st == ST_DISASSOC) {
         uint16_t reason = blen >= 2 ? (uint16_t)(body[0] | body[1] << 8) : 0;
         char msg[64];
+        lk_deauth++;
+        wlog("%s rx, reason %u, was state %d, %u ms since beacon", st == ST_DEAUTH ? "deauth" : "disassoc", reason,
+             state, (unsigned)(now - last_beacon));
         ksnprintf(msg, sizeof msg, "disconnected by the access point (reason %u)", reason);
-        fail(msg);
-        if (state == S_IDLE && want_ssid[0]) {
-            tries = 0;
-            scan_return = 1;                   /* try again */
-            deadline = now + 2000;
-        }
+        link_drop(msg);
     }
 }
 
@@ -1013,6 +1188,31 @@ void wifi_poll(void)
     uint64_t now = timer_ticks();
     rx_poll(now);
     tx_reap();
+    /* link supervision: counts only time in which this function ran (see wifi_sup.h) */
+    int sv = wsup_poll(&sup, now);
+    if (state == S_UP) {
+        if (sv == WSUP_PROBE) {
+            wlog("silent %u ms (%u beacon intervals), max poll gap %u: probe %u", sup.silent_ms,
+                 sup.silent_ms / sup.beacon_ms, sup.max_gap, sup.probes);
+            probe_ap();
+        } else if (sv == WSUP_LOST) {
+            wlog("beacon loss: %u ms silent, %u ms since beacon (wall), %u ms since poll, %u probes unanswered",
+                 sup.silent_ms, (unsigned)(now - last_beacon), (unsigned)(now - sup.last_poll), sup.probes);
+            link_drop("connection lost (no beacons)");
+            return;
+        }
+    }
+    {
+        static unsigned d0, o0, a0;
+        unsigned d, o, a;
+        net_dhcp_counts(&d, &o, &a);
+        if (d != d0 || o != o0 || a != a0) {
+            wlog("dhcp: discover %u offer %u ack %u", d, o, a);
+            d0 = d;
+            o0 = o;
+            a0 = a;
+        }
+    }
     if (now < deadline)
         return;
     switch (state) {
@@ -1020,11 +1220,22 @@ void wifi_poll(void)
         scan_next(now);
         break;
     case S_IDLE:
+        deadline = now + 1000;
         if (scan_return) {
             scan_return = 0;
             begin_connect(now);
+        } else if (auto_at && now >= auto_at && want_ssid[0]) {
+            auto_at = 0;
+            wlog("autoconnect: attempt %u starts", auto_tries);
+            if (auto_fast && pick_bss()) {
+                begin_connect(now);
+            } else {
+                scan_return = 1;
+                start_scan();
+            }
         }
-        deadline = now + 1000;
+        if (state == S_IDLE && auto_at)
+            deadline = auto_at > now ? auto_at : now + 100;
         break;
     case S_AUTH:
         if (++tries > 4) {
@@ -1047,11 +1258,6 @@ void wifi_poll(void)
                            "the access point did not start the WPA2 handshake");
         break;
     case S_UP:
-        if (now - last_beacon > 10000) {       /* out of range */
-            fail("connection lost");
-            scan_return = 1;
-            start_scan();
-        }
         deadline = now + 1000;
         break;
     }
@@ -1124,16 +1330,22 @@ int wifi_ctl(int op, void *arg, size_t count)
                       "decrypt ok %u pairwise %u group, fail %u pairwise %u group, replay %u\n"
                       "to IP stack %u, tx data %u, acked %u\n"
                       "AP ciphers %s/%s (pairwise/group), GTK id %d %s\n"
-                      "DHCP discover %u, offer %u, ack %u\n",
+                      "DHCP discover %u, offer %u, ack %u\n"
+                      "max poll gap %u ms, beacons %u missed %u, losses %u, deauths %u\n"
+                      "last link event: %s\n",
                       cnt.rx_data, cnt.rx_ucast, cnt.rx_group, cnt.rx_prot,
                       cnt.dec_ok_p, cnt.dec_ok_g, cnt.dec_fail_p, cnt.dec_fail_g, cnt.replay,
                       cnt.to_ip, cnt.tx_data, cnt.tx_acked,
                       state >= S_AUTH ? pw : "-", state >= S_AUTH ? gr : "-", gtk_id,
-                      have_gtk ? "installed" : "not installed", disc, offer, ack);
+                      have_gtk ? "installed" : "not installed", disc, offer, ack,
+                      sup.max_gap, sup.beacons, sup.missed, sup.losses, lk_deauth,
+                      wlog_seq ? wlog_buf[(wlog_seq - 1) % WLOG_LINES] : "(none)");
         }
         return 0;
     }
     case WIFI_SCAN:
+        if (radio_off)
+            return -ENETDOWN;
         if (state == S_SCAN)
             return 0;
         if (state != S_IDLE)
@@ -1155,11 +1367,18 @@ int wifi_ctl(int op, void *arg, size_t count)
     }
     case WIFI_CONNECT: {
         const struct wifi_connect *c = arg;
+        if (radio_off)
+            return -ENETDOWN;
         if (state != S_IDLE && state != S_UP)
             return -EBUSY;
         if (state == S_UP)
             send_deauth();
+        auto_active = false;
+        auto_at = 0;
+        pending_user = true;
+        wlog("user connect to %s", c->ssid);
         strlcpy(want_ssid, c->ssid, sizeof want_ssid);
+        strlcpy(last_ssid, c->ssid, sizeof last_ssid);
         size_t plen = strnlen(c->passphrase, sizeof c->passphrase);
         secure = plen > 0;
         if (secure) {
@@ -1178,13 +1397,62 @@ int wifi_ctl(int op, void *arg, size_t count)
         }
         return 0;
     }
-    case WIFI_DISCONNECT:
+    case WIFI_RECONNECT:
+        if (radio_off)
+            return -ENETDOWN;
+        if (!last_ssid[0])
+            return -ENOENT;
+        if (state != S_IDLE)
+            return -EBUSY;
+        wlog("user reconnect to %s", last_ssid);
+        auto_active = false;
+        auto_at = 0;
+        pending_user = true;
+        strlcpy(want_ssid, last_ssid, sizeof want_ssid);
+        build_rsn_ie();
+        tries = 0;
+        if (pick_bss()) {
+            begin_connect(timer_ticks());
+        } else {
+            scan_return = 1;
+            start_scan();
+        }
+        return 0;
+    case WIFI_RADIO: {
+        bool off = !*(const int *)arg;
+        if (off == radio_off)
+            return 0;
+        radio_off = off;
+        if (off) {
+            if (state >= S_AUTH)
+                send_deauth();
+            wlog("radio off (airplane mode)");
+            want_ssid[0] = 0;
+            scan_return = 0;
+            auto_active = false;
+            auto_at = 0;
+            pending_user = false;
+            fail("airplane mode");
+        } else {
+            wlog("radio on");
+        }
+        return 0;
+    }
+    case WIFI_DISCONNECT: {
+        bool was_up = state == S_UP;
         if (state >= S_AUTH)
             send_deauth();
+        wlog("user disconnect");
         want_ssid[0] = 0;
         scan_return = 0;
+        auto_active = false;
+        auto_at = 0;
+        pending_user = false;
         fail("disconnected");
+        if (was_up)
+            gui_notify("Wi-Fi", "Disconnected", THEME_INFO);   /* only when the user asked for it */
         return 0;
+    }
     }
     return -EINVAL;
 }

@@ -53,7 +53,7 @@ enum {
     ICON_BATTERY, ICON_VOLUME, ICON_MOON, ICON_BACK, ICON_FORWARD, ICON_RELOAD, ICON_HOME, ICON_PLUS,
     ICON_DOWNLOAD, ICON_IMAGE, ICON_MUSIC, ICON_TRASH, ICON_PALETTE, ICON_APPS, ICON_CLOCK,
     ICON_ACCESS, ICON_DISPLAY, ICON_LIST, ICON_TILES, ICON_UP, ICON_CHIP, ICON_CHECK, ICON_SORT,
-    ICON_MINES, ICON_CARDS, ICON_TILES2048,
+    ICON_MINES, ICON_CARDS, ICON_TILES2048, ICON_BLUETOOTH, ICON_PLANE,
     ICON_COUNT
 };
 /* Historical slot names: actual rendered pixel sizes are 28/24/20/16 (the
@@ -75,9 +75,11 @@ extern const struct app_icon app_icons[];
 extern const int app_icons_n;
 extern const struct image cursors[CURSOR_COUNT];
 extern const struct image cursor_wait_frames[8];   /* spinner animation, 8 frames */
-extern const struct font font_ui, font_ui_bold, font_title, font_large, font_mono;
+extern const struct font font_ui, font_ui_bold, font_title, font_large, font_huge, font_mono;
 extern const struct font font_caps, font_section, font_clock;         /* Inter: 11 caps, 20 section, 72 lock clock */
-extern const struct font font_jbm11, font_jbm13, font_jbm15;          /* JetBrains Mono: rail time/day, numeric UI */
+/* kernel-only big Inter faces (build/gen/bigfonts.c): digit/ASCII subsets for the desktop and lock-screen clock and date */
+extern const struct font font_big102, font_big75, font_big54, font_date30, font_date22, font_date20;
+extern const struct font font_jbm11, font_jbm13, font_jbm15;         /* JetBrains Mono: rail time/day, numeric UI */
 /* Extended UTF-8 web fonts (build/gen/webfonts.c, libgui.a only -- the
  * kernel does not link them). */
 extern const struct font font_text, font_text_bold, font_text_italic, font_text_mono;
