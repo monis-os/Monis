@@ -92,6 +92,8 @@ static uint64_t deadline, last_beacon;
 static int tries;
 static char want_ssid[33];
 static uint8_t pmk[32];
+static char last_ssid[33];                     /* WP-273: the network of the last WIFI_CONNECT, for WIFI_RECONNECT */
+static bool radio_off;                         /* WP-273: airplane mode */
 static bool secure;
 static struct bss cur;
 static uint16_t aid, seqno;
@@ -1341,6 +1343,8 @@ int wifi_ctl(int op, void *arg, size_t count)
         return 0;
     }
     case WIFI_SCAN:
+        if (radio_off)
+            return -ENETDOWN;
         if (state == S_SCAN)
             return 0;
         if (state != S_IDLE)
@@ -1362,6 +1366,8 @@ int wifi_ctl(int op, void *arg, size_t count)
     }
     case WIFI_CONNECT: {
         const struct wifi_connect *c = arg;
+        if (radio_off)
+            return -ENETDOWN;
         if (state != S_IDLE && state != S_UP)
             return -EBUSY;
         if (state == S_UP)
@@ -1371,6 +1377,7 @@ int wifi_ctl(int op, void *arg, size_t count)
         pending_user = true;
         wlog("user connect to %s", c->ssid);
         strlcpy(want_ssid, c->ssid, sizeof want_ssid);
+        strlcpy(last_ssid, c->ssid, sizeof last_ssid);
         size_t plen = strnlen(c->passphrase, sizeof c->passphrase);
         secure = plen > 0;
         if (secure) {
@@ -1386,6 +1393,47 @@ int wifi_ctl(int op, void *arg, size_t count)
         } else {
             scan_return = 1;
             start_scan();
+        }
+        return 0;
+    }
+    case WIFI_RECONNECT:
+        if (radio_off)
+            return -ENETDOWN;
+        if (!last_ssid[0])
+            return -ENOENT;
+        if (state != S_IDLE)
+            return -EBUSY;
+        wlog("user reconnect to %s", last_ssid);
+        auto_active = false;
+        auto_at = 0;
+        pending_user = true;
+        strlcpy(want_ssid, last_ssid, sizeof want_ssid);
+        build_rsn_ie();
+        tries = 0;
+        if (pick_bss()) {
+            begin_connect(timer_ticks());
+        } else {
+            scan_return = 1;
+            start_scan();
+        }
+        return 0;
+    case WIFI_RADIO: {
+        bool off = !*(const int *)arg;
+        if (off == radio_off)
+            return 0;
+        radio_off = off;
+        if (off) {
+            if (state >= S_AUTH)
+                send_deauth();
+            wlog("radio off (airplane mode)");
+            want_ssid[0] = 0;
+            scan_return = 0;
+            auto_active = false;
+            auto_at = 0;
+            pending_user = false;
+            fail("airplane mode");
+        } else {
+            wlog("radio on");
         }
         return 0;
     }
