@@ -20,14 +20,3 @@ context_switch:
     pop rbx
     pop rbp
     ret
-
-; WP-250: first instruction of a kernel thread (kthread_create): r12 = function, r13 = argument.
-; The thread owns the BKL it was switched in with; a function that returns ends up in a cli/hlt loop.
-global kthread_first_run
-kthread_first_run:
-    mov rdi, r13
-    call r12
-.dead:
-    cli
-    hlt
-    jmp .dead

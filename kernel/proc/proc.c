@@ -86,30 +86,6 @@ static struct task *task_alloc(const char *name)
     return t;
 }
 
-extern void kthread_first_run(void);   /* switch.asm */
-static void task_link(struct task *t);
-
-/* WP-250: a kernel thread. Its first context_switch "returns" into kthread_first_run (switch.asm) with
- * r12 = fn, r13 = arg. It starts with the BKL held (depth 1, IF=0): schedule() only switches with the lock held. */
-struct task *kthread_create(const char *name, void (*fn)(void *), void *arg, int pin_cpu)
-{
-    struct task *t = task_alloc(name);
-    if (!t)
-        return NULL;
-    t->kthread = true;
-    t->cpu_pin = pin_cpu >= 0 ? pin_cpu + 1 : 0;
-    t->tf = NULL;
-    uint64_t top = ((uint64_t)t->kstack + KSTACK_SIZE) & ~15ULL;
-    uint64_t *slot = (uint64_t *)(top - 24);        /* after the ret, rsp = top - 16: call-aligned */
-    *slot = (uint64_t)kthread_first_run;
-    uint64_t *f = slot - 6;                          /* popped as r15 r14 r13 r12 rbx rbp */
-    f[0] = 0; f[1] = 0; f[2] = (uint64_t)arg; f[3] = (uint64_t)fn; f[4] = 0; f[5] = 0;
-    t->ksp = (uint64_t)f;
-    t->state = TASK_READY;
-    task_link(t);
-    return t;
-}
-
 static void task_free(struct task *t)
 {
     sighand_unref(t->sighand);
@@ -1057,7 +1033,7 @@ int proc_kill(int pid, int sig)
         return -EPERM;
     struct task *rep = NULL;
     for (struct task *t = task_list; t; t = t->next) {
-        if (t->tgid == pid && !t->kthread && t->state != TASK_ZOMBIE && t->state != TASK_DEAD) {
+        if (t->tgid == pid && t->state != TASK_ZOMBIE && t->state != TASK_DEAD) {
             rep = t;
             break;
         }
