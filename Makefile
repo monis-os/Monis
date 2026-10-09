@@ -550,7 +550,7 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress $(shell find third_party/linux-sysroot -type f 2>/dev/null)
+$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress $(shell find third_party/linux-sysroot -type f 2>/dev/null) $(wildcard third_party/iwlwifi-fw/LICENCE*)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
@@ -558,6 +558,8 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 > @mkdir -p $(B)/rootfs/etc && nm -n $(B)/monis.elf | awk '$$2 ~ /^[Tt]$$/ { print $$1, $$3 }' > $(B)/rootfs/etc/ksyms
 > @cp $(PROG_BIN) $(B)/rootfs/bin/
 > @cp -r $(B)/rootfs-netsurf/usr/share/fonts/. $(B)/rootfs/usr/share/fonts/
+> @# WP-260: only the 2 KB Intel licence goes in the base initrd; the 4 MB firmware lives in the lazy payload (/linux/lib/firmware)
+> @if [ -f third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware ]; then mkdir -p $(B)/rootfs/usr/share/doc/iwlwifi; cp third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware $(B)/rootfs/usr/share/doc/iwlwifi/; fi
 > @if [ -f $(B)/bin/fileutils ]; then for a in $(FILEUTILS); do cp $(B)/bin/fileutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/fileutils; fi
 > @if [ -f $(B)/bin/sysutils ]; then for a in $(SYSUTILS); do cp $(B)/bin/sysutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/sysutils; fi
 > @cp third_party/linux-bin/busybox $(B)/rootfs/linux/bin/busybox
@@ -581,10 +583,12 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 # WP-216: the payload image (Firefox, CJK font, big sysroot libraries). Not unpacked at boot.
 PAYLOAD      := $(B)/payload.img
 PAYLOAD_KEEP := third_party/linux-bin/monis-wayland
-PAYLOAD_SRC  := $(shell find third_party/firefox-esr/ third_party/cjk-font/ third_party/linux-sysroot -type f 2>/dev/null)
+IWL_FW       := $(wildcard third_party/iwlwifi-fw/*.ucode)   # WP-260: Intel Wi-Fi firmware, read lazily from /linux/lib/firmware
+PAYLOAD_SRC  := $(shell find third_party/firefox-esr/ third_party/cjk-font/ third_party/linux-sysroot -type f 2>/dev/null) $(IWL_FW)
 $(PAYLOAD): scripts/mkpayload.py $(PAYLOAD_KEEP) $(PAYLOAD_SRC)
 > @python3 scripts/mkpayload.py build --out $@ --sysroot third_party/linux-sysroot --keep $(PAYLOAD_KEEP) \
 >   --tree /linux/opt/firefox=third_party/firefox-esr \
+>   $(foreach f,$(IWL_FW),--file /linux/lib/firmware/$(notdir $(f))=$(f)) \
 >   --file /linux/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc=third_party/cjk-font/NotoSansCJK-Regular.ttc
 
 $(ISO): $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) boot/grub.cfg
@@ -608,10 +612,10 @@ $(BIOS_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @sed -e '/payload/d' boot/grub.cfg > $(B)/iso-bios/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-bios > $(B)/grub-mkrescue-bios.log 2>&1 || (cat $(B)/grub-mkrescue-bios.log; exit 1)
 
-# WP-226: BIOS USB image that boots straight into the USB read benchmark (grub.cfg entry 7).
+# WP-226: BIOS USB image that boots straight into the USB read benchmark (grub.cfg entry 8).
 BENCH_ISO := $(B)/monis-bench.iso
 BENCH_IMG := $(B)/monis-bench.img
-BENCH_ENTRY ?= set default=7
+BENCH_ENTRY ?= set default=8
 $(BENCH_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @echo "  ISO     $@"
 > @rm -rf $(B)/iso-bench && mkdir -p $(B)/iso-bench/boot/grub
@@ -629,7 +633,7 @@ $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @rm -rf $(B)/iso-test && mkdir -p $(B)/iso-test/boot/grub
 > @objcopy --strip-debug $(B)/monis.elf $(B)/iso-test/boot/monis.elf
 > @cp $(B)/initrd-test.tar $(B)/iso-test/boot/initrd.tar
-> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=5/' -e 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(TEST_CMDLINE)|' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
+> @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=6/' -e 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(TEST_CMDLINE)|' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
 
 $(USB_IMG): $(BIOS_ISO) $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkusbimg.py
@@ -681,7 +685,7 @@ $(B)/BOOTX64.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) boot/grub-efi.cfg sc
 > @bash scripts/mkstandalone_efi.sh $@ boot/grub-efi.cfg $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR) $(PAYLOAD)
 
 $(EFI_TEST_CFG): boot/grub-efi.cfg
-> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=5/' $< > $@
+> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=6/' $< > $@
 
 $(B)/BOOTX64-test.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) $(EFI_TEST_CFG) scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
 > @echo "  EFI     $@"

@@ -55,7 +55,7 @@ static int no_card(struct wifi_status *st)
         exit(1);
     }
     if (st->state == WIFI_S_NONE) {
-        printf("No supported Wi-Fi card (Atheros AR9285 only)\n");
+        printf("No supported Wi-Fi card (Atheros AR9285 and Intel AX201 only)\n");
         if (st->message[0])
             printf("%s\n", st->message);
         printf("(run `lspci` to see every chip in this machine)\n");
@@ -260,9 +260,29 @@ static int cmd_disconnect(void)
     return 0;
 }
 
+/* the Intel driver keeps the last 64 lines of its bring-up log; this prints them */
+static int cmd_log(void)
+{
+    static char buf[8192];
+    int n = wifi(WIFI_LOG, buf, sizeof buf - 1);
+    if (n < 0) {
+        perror("wifi: log");
+        return 1;
+    }
+    if (n == 0) {
+        printf("(no Intel Wi-Fi driver log)\n");
+        return 0;
+    }
+    buf[n] = 0;
+    fputs(buf, stdout);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "status";
+    if (!strcmp(cmd, "log"))
+        return cmd_log();
     if (!strcmp(cmd, "status"))
         return cmd_status();
     if (!strcmp(cmd, "scan"))
@@ -271,6 +291,6 @@ int main(int argc, char **argv)
         return cmd_connect(argc, argv);
     if (!strcmp(cmd, "disconnect"))
         return cmd_disconnect();
-    fprintf(stderr, "usage: wifi [status|scan|connect SSID [PASSWORD]|disconnect]\n");
+    fprintf(stderr, "usage: wifi [status|log|scan|connect SSID [PASSWORD]|disconnect]\n");
     return 1;
 }

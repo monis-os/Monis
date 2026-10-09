@@ -374,6 +374,7 @@ enum { SND_STARTUP, SND_UNLOCK, SND_LOCK, SND_NOTIFY, SND_ERROR, SND_TICK, SND_T
 #define WIFI_RESULTS    3   /* arg: struct wifi_bss[count]; returns how many       */
 #define WIFI_CONNECT    4   /* arg: struct wifi_connect *                         */
 #define WIFI_DISCONNECT 5
+#define WIFI_LOG        6   /* arg: char buffer, count = its size; returns bytes (the Intel driver's last 64 log lines) */
 
 #define WIFI_OPEN        0
 #define WIFI_WPA2        1

@@ -1,0 +1,6 @@
+# source: https://deb.debian.org/debian/pool/non-free-firmware/f/firmware-nonfree/firmware-iwlwifi_20250410-2_all.deb
+# package sha256 (from the Debian trixie/non-free-firmware Packages index): ec0e18c0214abb1402b244c41e8f6769ffb3f4d75486536c007c5bef95f08cf5
+bdc85f14cdc205c2bff8e28414d61be8321e6b6e0e10de5fb99c8a734d18f73a  iwlwifi-Qu-b0-hr-b0-77.ucode
+6700304ccaadbdb7a1f4a807f72d972bfdd0706eb4f5540829e37e86ccfa1284  iwlwifi-Qu-c0-hr-b0-77.ucode
+cfc64671f738affebf3452fafb79b58de75cf1ad0e5e587404bfa1d7529d63a4  iwlwifi-QuZ-a0-hr-b0-77.ucode
+105fbc99ebe9af912bc1b7527f041bdeb08132e396c5e46a01c4ae1d3fe1cc89  LICENCE.iwlwifi_firmware

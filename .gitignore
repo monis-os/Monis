@@ -5,3 +5,5 @@ build/
 *.log
 third_party/firefox-esr/
 third_party/cjk-font/
+third_party/iwlwifi-fw/*.ucode
+third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware
