@@ -10,7 +10,6 @@
 #include "fs.h"
 #include "mm.h"
 #include "smp.h"
-#include "usb.h"
 #include "multiboot2.h"
 
 struct pstat { uint64_t n, cyc, extra, max; };
@@ -208,13 +207,6 @@ static int gen_perf(char *b, size_t cap, const struct pdata *d)
     W("  blit to fb: %lu calls, %lu KiB, %lu us = %lu MB/s\n", (unsigned long)d->blit.n,
       (unsigned long)(d->blit_bytes >> 10), (unsigned long)us(d->blit.cyc),
       (unsigned long)(d->blit.cyc ? d->blit_bytes * mhz / d->blit.cyc : 0));
-    {
-        uint64_t eto, eh, erec;
-        int edead;
-        ehci_stats(&eto, &eh, &erec, &edead);
-        W("usb: ehci timeouts %lu, halts %lu, recoveries %lu, dead controllers %d\n", (unsigned long)eto, (unsigned long)eh,
-          (unsigned long)erec, edead);
-    }
     W("page faults: %lu, %lu us total (avg %lu us, max %lu us)\n", (unsigned long)d->fault.n, (unsigned long)us(d->fault.cyc),
       (unsigned long)(d->fault.n ? us(d->fault.cyc) / d->fault.n : 0), (unsigned long)us(d->fault.max));
     static const char *const nn[PN_N] = { "pagecache fill (pages)", "usb read cmds (KiB)", "execve", "kmalloc", "pmm_alloc" };
@@ -318,8 +310,6 @@ static void prof_stop_report(void)
  * shows up within ffwatch=<ms> (default 300 s) the kernel prints everything needed to find a stuck wait: per-CPU
  * state, /proc/smp, BKL stats, the perf window, every task with its wait channel, the page-cache windows in flight,
  * the USB device lock and the last 40 kernel log lines. Wait channels are addresses: resolve with `nm monis.elf`. */
-extern int pagecache_io_text(char *buf, size_t n);
-extern int msd_busy_now(void);
 static long hang_atoi(const char *s)
 {
     long v = 0;
@@ -351,8 +341,8 @@ static void hang_dump(uint64_t waited_ms)
         b = kmalloc(HANG_BUF);
     if (!b)
         return;
-    kprintf("HANGDUMP begin: no Firefox window after %lu ms (tick %lu, sched_gen %u, msd_busy %d)\n", (unsigned long)waited_ms,
-            (unsigned long)timer_ticks(), sched_gen, msd_busy_now());
+    kprintf("HANGDUMP begin: no Firefox window after %lu ms (tick %lu, sched_gen %u)\n", (unsigned long)waited_ms,
+            (unsigned long)timer_ticks(), sched_gen);
     for (int i = 0; i < ncpus_online; i++) {
         struct cpu *c = &cpus[i];
         kprintf("HANGDUMP cpu%d: cur pid %d (%s) state %d idle_flag %u kicked %u need_resched %d bkl_depth %u lapic_ticks %lu\n", i,
@@ -365,8 +355,6 @@ static void hang_dump(uint64_t waited_ms)
     hang_print("bkl", b);
     gen_perf(b, HANG_BUF, &P);
     hang_print("perf", b);
-    pagecache_io_text(b, HANG_BUF);
-    hang_print("pagecache", b);
     tasks_text(b, HANG_BUF);
     hang_print("task", b);
     size_t n = klog_size(), off = n > 6000 ? n - 6000 : 0;
@@ -433,12 +421,6 @@ bool prof_proc_refresh(const char *path)
         char t[40];
         int tn = ksnprintf(t, sizeof t, "%s = %d\n", path + 11, *flag);
         vfs_write_file(path, t, (size_t)tn);
-        return true;
-    }
-    if (!strcmp(path, "/proc/usbstat")) {
-        char ub[1024];
-        int un = usb_stat_text(ub, sizeof ub);
-        vfs_write_file(path, ub, un);
         return true;
     }
     if (!strcmp(path, "/proc/tasks")) {

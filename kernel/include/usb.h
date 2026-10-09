@@ -30,7 +30,6 @@ struct usb_dev {
     char name[40];
     char ctl[16];               /* "xhci 00:14.0" */
     char path[24];              /* "3" or "3.2" (root port . hub ports) */
-    uint8_t config;             /* WP-252: SET_CONFIGURATION value, replayed after an EHCI recovery */
 };
 
 #define USB_OK       0
@@ -51,13 +50,6 @@ int ehci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value
                  void *data, uint16_t len);
 int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len);   /* WP-226: chained qTDs, up to ~1 MiB */
 const char *ehci_name(struct ehci *h);
-bool ehci_reset_port(struct ehci *h, int i);
-bool ehci_recover(struct ehci *h);                  /* WP-252: reset the controller and replay the enumeration */
-bool ehci_need_recover(struct ehci *h);
-void ehci_inject_next(void);                        /* WP-252: the next bulk transfer never starts (self-test) */
-void ehci_stats(uint64_t *timeouts, uint64_t *halts, uint64_t *recoveries, int *dead);
-bool usb_hc_failed(struct usb_dev *d);              /* the controller of d timed out and wants a recovery */
-bool usb_hc_recover(struct usb_dev *d);
 
 /* xhci.c: USB 3 host controllers (WP-233). Polled event ring, one sync transfer at a time. */
 void xhci_init_all(void);
@@ -78,7 +70,7 @@ int xhci_fix_ep0(struct usb_dev *d, uint16_t mps);
 void xhci_free_device(struct usb_dev *d);
 
 /* usb.c: enumeration, hubs, the table behind /proc/usb */
-int usb_enumerate(struct ehci *h, int depth, struct usb_dev *parent, uint8_t port);   /* port: root port or hub port, 1-based */
+int usb_enumerate(struct ehci *h, int depth);
 int usb_enumerate_xhci(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed, uint8_t rootport);
 int usb_device_count(void);
 void usb_publish(void);                         /* rewrite /proc/usb */

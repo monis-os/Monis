@@ -361,8 +361,9 @@ def cmd_ffloop(a, qemu):
             if not why:
                 why = 'desktop did not come up'
         if not why:
+            time.sleep(20)
             key('ret')
-            time.sleep(4)
+            time.sleep(5)
         for run in range(1, a.runs + 1):
             if why:
                 break
@@ -390,6 +391,12 @@ def cmd_ffloop(a, qemu):
             time.sleep(6)
             key('ctrl-q')
             time.sleep(25)
+    if why and mon.sock:
+        try:
+            mon.cmd('screendump ' + os.path.join(a.outdir, 'last.ppm'))
+            time.sleep(1)
+        except OSError:
+            pass
     secs = int(time.time() - t0)
     t = text()
     stop(p)
