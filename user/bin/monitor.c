@@ -60,6 +60,38 @@ static const char *state_name(uint32_t s)
     }
 }
 
+/* WP-274: friendly process names. Known names first, then Firefox helpers, then a
+ * generic cleanup (strip "-bin" and trailing digits, capitalise). */
+static const struct { const char *raw, *nice; } NICE[] = {
+    { "firefox-bin", "Firefox" }, { "firefox", "Firefox" }, { "monis-wayland", "Display" },
+    { "terminal", "Terminal" }, { "warmd", "Preloader" }, { "audiod", "Audio" },
+    { "timesync", "Time sync" }, { "init", "System" }, { "selftest", "Self test" },
+};
+static const char *FF_HELPERS[] = { "Web Content", "GPU", "Socket", "Privileged", "Isolated", "RDD", "Utility",
+                                    "WebExtensions", "forkserver", "Data Decoder", "Isolated Servic" };
+
+static void friendly_name(const char *raw, char *out, size_t cap)
+{
+    for (unsigned i = 0; i < sizeof NICE / sizeof NICE[0]; i++)
+        if (strcmp(raw, NICE[i].raw) == 0) {
+            snprintf(out, cap, "%s", NICE[i].nice);
+            return;
+        }
+    for (unsigned i = 0; i < sizeof FF_HELPERS / sizeof FF_HELPERS[0]; i++)
+        if (strncmp(raw, FF_HELPERS[i], strlen(FF_HELPERS[i])) == 0) {
+            snprintf(out, cap, "Firefox helper");
+            return;
+        }
+    snprintf(out, cap, "%s", raw);
+    size_t n = strlen(out);
+    if (n > 4 && strcmp(out + n - 4, "-bin") == 0)
+        out[n -= 4] = 0;
+    while (n > 1 && out[n - 1] >= '0' && out[n - 1] <= '9')
+        out[--n] = 0;
+    if (out[0] >= 'a' && out[0] <= 'z')
+        out[0] = (char)(out[0] - 32);
+}
+
 /* Draw a rounded progress bar filled to pct (0..100). */
 static void draw_bar(struct surface *s, struct rect r, unsigned pct)
 {
@@ -171,7 +203,9 @@ static struct rect draw_table(struct ui *ui, struct rect r)
         snprintf(pidb, sizeof(pidb), "%d", p->pid);
         int ty = rr.y + (ROWH - 2 - font_ui.line_h) / 2;
         text_draw(&clip, hdr.x + 12, ty, &font_ui, pidb, UI_TEXT);
-        text_draw_fit(&clip, namex, ty, statex - namex - 8, &font_ui, p->name, UI_TEXT);
+        char nice[64];
+        friendly_name(p->name, nice, sizeof nice);
+        text_draw_fit(&clip, namex, ty, statex - namex - 8, &font_ui, nice, UI_TEXT);
         uint32_t sc = p->state == PROC_RUNNING ? UI_GOOD : p->state == PROC_ZOMBIE ? UI_DANGER : UI_DIM;
         text_draw(&clip, statex, ty, &font_ui, state_name(p->state), sc);
         char memb[24];

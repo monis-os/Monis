@@ -1,10 +1,15 @@
 /* user/bin/2048.c - 2048, the sliding-tile puzzle, in the Rail look.
  * Arrow keys / WASD or a mouse swipe; slide, merge and pop animations (~60 fps while
- * something moves, no wakeups otherwise); score, best score (/home/.games/2048), one undo. */
+ * something moves, no wakeups otherwise); score, best score (/home/.games/2048), undo on Ctrl+Z / U (no button). */
 #include "games.h"
 
 #define N 4
-#define HDR_H 100
+#define MARGIN 24                         /* every outer margin */
+#define HDR_Y  MARGIN                     /* header row y = 24..74 */
+#define HDR_H  50
+#define BOARD_Y (HDR_Y + HDR_H + 24)      /* 98 */
+#define DESIGN_W 480
+#define DESIGN_H 554                      /* 98 + 432 + 24 */
 #define SLIDE_MS 110
 #define POP_MS 110
 
@@ -31,8 +36,8 @@ static int saved_best = -1;
 /* ---- geometry ---- */
 static struct rect board_rect(void)
 {
-    int side = g_clamp(g_min(win.s.w - 32, win.s.h - HDR_H - 20), 160, 720);
-    return (struct rect){ (win.s.w - side) / 2, HDR_H + (win.s.h - HDR_H - side) / 2, side, side };
+    int side = g_clamp(g_min(win.s.w - 2 * MARGIN, win.s.h - BOARD_Y - MARGIN), 160, 720);
+    return (struct rect){ (win.s.w - side) / 2, BOARD_Y, side, side };
 }
 static int gap_px(struct rect b) { return g_clamp(b.w / 40, 5, 14); }
 static int tile_px(struct rect b) { return (b.w - 5 * gap_px(b)) / N; }
@@ -42,8 +47,14 @@ static void tile_xy(struct rect b, int r, int c, int *x, int *y)
     *x = b.x + g + c * (t + g);
     *y = b.y + g + r * (t + g);
 }
-static struct rect undo_rect(void) { return (struct rect){ 20, 60, 84, 30 }; }
-static struct rect new_rect(void)  { return (struct rect){ 112, 60, 104, 30 }; }
+/* header row: title, "New game" 14 px after it (78x39, centred in the row), SCORE and BEST pills at the right */
+static struct rect new_rect(void)
+{
+    int x = MARGIN + text_width(&font_huge, "2048") + 14;
+    return (struct rect){ x, HDR_Y + (HDR_H - 39) / 2, 78, 39 };
+}
+static struct rect best_rect(void)  { return (struct rect){ win.s.w - MARGIN - 100, HDR_Y, 100, HDR_H }; }
+static struct rect score_rect(void) { return (struct rect){ win.s.w - MARGIN - 210, HDR_Y, 100, HDR_H }; }
 
 /* ---- game logic ---- */
 static void spawn(void)
@@ -239,7 +250,6 @@ static void on_event(const struct win_event *ev)
         break;
     case WEV_MOUSE_DOWN:
         mx = ev->x; my = ev->y;
-        if (g_in(undo_rect(), mx, my)) { do_undo(); break; }
         if (g_in(new_rect(), mx, my)) { new_game(); break; }
         if (over && g_in(over_btn(1, 0), mx, my)) { new_game(); break; }
         if (won && !keep_going) {
@@ -289,23 +299,20 @@ static void draw_tile(struct surface *s, struct rect b, int x, int y, int e, int
 static void draw_stat(struct surface *s, struct rect r, const char *label, int v)
 {
     gfx_rrect(s, r.x, r.y, r.w, r.h, THEME_RADIUS_CONTROL, G_RAISED, 255);
-    text_draw_center(s, (struct rect){ r.x, r.y + 5, r.w, 14 }, &font_caps, label, G_DIM);
+    text_draw_center(s, (struct rect){ r.x, r.y + 7, r.w, 14 }, &font_caps, label, G_DIM);
     char buf[16];
     snprintf(buf, sizeof buf, "%d", v);
-    text_draw_center(s, (struct rect){ r.x, r.y + 20, r.w, 22 }, &font_jbm15, buf, G_TEXT_HI);
+    text_draw_center(s, (struct rect){ r.x, r.y + 23, r.w, 22 }, &font_jbm15, buf, G_TEXT_HI);
 }
 
 static void draw(void)
 {
     struct surface *s = &win.s;
     gfx_fill(s, 0, 0, s->w, s->h, G_BG);
-    text_draw(s, 20, 12, &font_large, "2048", G_TEXT_HI);
-    int w = 88;
-    draw_stat(s, (struct rect){ s->w - 16 - w, 12, w, 44 }, "BEST", best);
-    draw_stat(s, (struct rect){ s->w - 16 - 2 * w - 8, 12, w, 44 }, "SCORE", score);
-    g_button(s, undo_rect(), "Undo", g_in(undo_rect(), mx, my), false, can_undo);
-    g_button(s, new_rect(), "New game", g_in(new_rect(), mx, my), false, true);
-    g_text_right(s, s->w - 16, 68, &font_ui, "Arrows or swipe to slide", G_FAINT);
+    text_draw(s, MARGIN, HDR_Y + (HDR_H - font_huge.line_h) / 2, &font_huge, "2048", G_ACCENT);
+    draw_stat(s, score_rect(), "SCORE", score);
+    draw_stat(s, best_rect(), "BEST", best);
+    g_button(s, new_rect(), "New game", g_in(new_rect(), mx, my), true, true);
 
     struct rect b = board_rect();
     gfx_rrect(s, b.x, b.y, b.w, b.h, 12, G_RAIL, 255);
@@ -365,16 +372,16 @@ static void draw(void)
     }
 
     int shape = CURSOR_ARROW;
-    if (g_in(new_rect(), mx, my) || (can_undo && g_in(undo_rect(), mx, my)))
+    if (g_in(new_rect(), mx, my))
         shape = CURSOR_HAND;
     g_cursor(&win, &cursor_cur, shape);
 }
 
 int main(void)
 {
-    if (win_open(&win, "2048", 520, 640, ICON_TILES2048, WIN_RESIZABLE) < 0)
+    if (win_open(&win, "2048", DESIGN_W, DESIGN_H, ICON_TILES2048, WIN_RESIZABLE) < 0)
         return 0;
-    g_min_size(&win, 360, 470);
+    g_min_size(&win, 440, 520);
     g_seed();
     games_load("2048", &best, 1);
     saved_best = best;

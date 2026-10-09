@@ -46,6 +46,7 @@ UI_FONTS = [
     ("font_title", "Inter-SemiBold.ttf", 15),
     ("font_section", "Inter-SemiBold.ttf", 20),
     ("font_large", "Inter-SemiBold.ttf", 28),
+    ("font_huge", "Inter-SemiBold.ttf", 36),     # WP-274: 2048 title
     ("font_clock", "Inter-Regular.ttf", 72),
     ("font_mono", "JetBrainsMono-Regular.ttf", 13),
     ("font_jbm11", "JetBrainsMono-Regular.ttf", 11),

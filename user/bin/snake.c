@@ -7,6 +7,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <monis.h>
 #include <monis/abi.h>
 
@@ -191,9 +193,40 @@ static void spawn_food(void) {
     }
 }
 
+/* WP-274: "Score: N" at the top left, "High Score: N" right-aligned to the arena's right edge */
 static void draw_score(int cur_score, int best, int delay_ms) {
-    printf("\033[2;%dH\033[1;37m Score: %-5d   Best: %-5d   Speed: %3dms\033[0m   \033[K",
-           ARENA_LEFT, cur_score, best, delay_ms);
+    (void)delay_ms;
+    char left[32], right[32], line[96];
+    snprintf(left, sizeof(left), "Score: %d", cur_score);
+    snprintf(right, sizeof(right), "High Score: %d", best);
+    int total = ARENA_W + 2;
+    int gap = total - (int)strlen(left) - (int)strlen(right);
+    if (gap < 1) gap = 1;
+    snprintf(line, sizeof(line), "%s%*s%s", left, gap, "", right);
+    printf("\033[2;%dH\033[1;37m%s\033[0m\033[K", ARENA_LEFT, line);
+}
+
+/* High score, persisted in /home/.games/snake (one integer, same place as the other games) */
+static void hs_load(void) {
+    char buf[32];
+    int fd = open("/home/.games/snake", O_RDONLY);
+    if (fd < 0) return;
+    int n = (int)read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return;
+    buf[n] = 0;
+    int v = atoi(buf);
+    if (v > 0) best_score = v;
+}
+
+static void hs_save(void) {
+    char buf[32];
+    mkdir("/home/.games", 0777);
+    int fd = open("/home/.games/snake", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    int n = snprintf(buf, sizeof(buf), "%d\n", best_score);
+    if (write(fd, buf, (size_t)n) < 0) { /* best effort */ }
+    close(fd);
 }
 
 static void draw_arena(void) {
@@ -356,6 +389,7 @@ static int run_game(void) {
             score += 10;
             if (score > best_score) {
                 best_score = score;
+                hs_save();
             }
             int foods_eaten = score / 10;
             delay = 120 - (foods_eaten / 5) * 10;
@@ -419,6 +453,7 @@ int main(void) {
     fflush(stdout);
 
     srand((unsigned int)uptime_ms());
+    hs_load();
 
     while (1) {
         int restart = run_game();

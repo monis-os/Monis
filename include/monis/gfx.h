@@ -75,7 +75,7 @@ extern const struct app_icon app_icons[];
 extern const int app_icons_n;
 extern const struct image cursors[CURSOR_COUNT];
 extern const struct image cursor_wait_frames[8];   /* spinner animation, 8 frames */
-extern const struct font font_ui, font_ui_bold, font_title, font_large, font_mono;
+extern const struct font font_ui, font_ui_bold, font_title, font_large, font_huge, font_mono;
 extern const struct font font_caps, font_section, font_clock;         /* Inter: 11 caps, 20 section, 72 lock clock */
 /* kernel-only big Inter faces (build/gen/bigfonts.c): digit/ASCII subsets for the desktop and lock-screen clock and date */
 extern const struct font font_big102, font_big75, font_big54, font_date30, font_date22, font_date20;

@@ -127,6 +127,7 @@ void smp_ipi(int cpu, uint8_t vector);
 bool bkl_trylock(uint64_t ctx);          /* WP-247: take the BKL only if it is free right now */
 uint32_t bkl_drop(void);              /* WP-247: give the BKL back for a pure hardware wait; returns the depth to restore */
 void bkl_retake(uint32_t depth);
+void bkl_watch_hold(int delta);      /* WP-270: +1/-1 around a bounded hardware wait done with the BKL held: the watchdog stands down */
 void bkl_pause(void);                 /* WP-247: for contexts that cannot sleep: give the BKL away for a moment, then take it back */
 extern uint64_t st_tick_deferred, st_tick_forced, tick_pend_since;
 #define TICK_DEFER_MAX_MS 10

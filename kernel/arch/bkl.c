@@ -60,6 +60,13 @@ static void raw_print(const char *s)
     __atomic_store_n(&raw_lock, 0, __ATOMIC_RELEASE);
 }
 
+static volatile int wd_hold;           /* WP-270: >0 while the owner waits on hardware with a timeout (USB bulk wait) */
+
+void bkl_watch_hold(int delta)
+{
+    __atomic_fetch_add(&wd_hold, delta, __ATOMIC_RELAXED);
+}
+
 static uint64_t watch_ms = 2000;       /* bklwatch=<ms> overrides; always on */
 
 void bkl_options(void)
@@ -141,12 +148,17 @@ void bkl_enter(uint64_t ctx)
     uint32_t my = __atomic_fetch_add(&bkl_next, 1, __ATOMIC_ACQUIRE);
     bool contended = __atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE) != my;
     uint32_t spins = 0;
+    uint64_t tw = t0;
     while (__atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE) != my) {
         cpu_relax();
         if (c->flush_pending)
             tlb_flush_if_pending();
-        if (limit && (++spins & 0x3FF) == 0 && rdtsc() - t0 > limit && !in_panic)
-            bkl_watchdog(c, rdtsc() - t0);
+        if (limit && (++spins & 0x3FF) == 0 && !in_panic) {
+            if (__atomic_load_n(&wd_hold, __ATOMIC_RELAXED))
+                tw = rdtsc();                   /* WP-270: the owner is in a bounded hardware wait: restart the clock */
+            else if (rdtsc() - tw > limit)
+                bkl_watchdog(c, rdtsc() - t0);
+        }
     }
     bkl_acquired(c, ctx, t0, rdtsc(), contended);
 }
