@@ -550,7 +550,7 @@ $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
-$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress $(shell find third_party/linux-sysroot -type f 2>/dev/null)
+$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress $(shell find third_party/linux-sysroot -type f 2>/dev/null) $(wildcard third_party/iwlwifi-fw/*)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
@@ -558,6 +558,8 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 > @mkdir -p $(B)/rootfs/etc && nm -n $(B)/monis.elf | awk '$$2 ~ /^[Tt]$$/ { print $$1, $$3 }' > $(B)/rootfs/etc/ksyms
 > @cp $(PROG_BIN) $(B)/rootfs/bin/
 > @cp -r $(B)/rootfs-netsurf/usr/share/fonts/. $(B)/rootfs/usr/share/fonts/
+> @# WP-260: Intel Wi-Fi firmware (scripts/fetch-iwlwifi-fw.sh) goes to /lib/firmware; skipped silently when absent
+> @if ls third_party/iwlwifi-fw/*.ucode >/dev/null 2>&1; then mkdir -p $(B)/rootfs/lib/firmware $(B)/rootfs/usr/share/doc/iwlwifi; cp third_party/iwlwifi-fw/*.ucode $(B)/rootfs/lib/firmware/; if [ -f third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware ]; then cp third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware $(B)/rootfs/usr/share/doc/iwlwifi/; fi; fi
 > @if [ -f $(B)/bin/fileutils ]; then for a in $(FILEUTILS); do cp $(B)/bin/fileutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/fileutils; fi
 > @if [ -f $(B)/bin/sysutils ]; then for a in $(SYSUTILS); do cp $(B)/bin/sysutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/sysutils; fi
 > @cp third_party/linux-bin/busybox $(B)/rootfs/linux/bin/busybox

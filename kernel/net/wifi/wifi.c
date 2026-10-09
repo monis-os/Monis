@@ -9,6 +9,7 @@
 #include "lib.h"
 #include "arch.h"
 #include "ar9285.h"
+#include "../iwlwifi/iwl.h"
 #include <crypto.h>
 #include <gui.h>
 #include <monis/theme.h>
@@ -1006,6 +1007,7 @@ static void rx_poll(uint64_t now)
 
 void wifi_poll(void)
 {
+    iwl_poll();
     if (!present)
         return;
     uint64_t now = timer_ticks();
@@ -1083,6 +1085,8 @@ static void wdev_poll(struct netdev *d)
 
 int wifi_ctl(int op, void *arg, size_t count)
 {
+    if (iwl_seen())
+        return iwl_ctl(op, arg, count);
     if (!present)
         return -ENODEV;
     switch (op) {
@@ -1192,7 +1196,7 @@ static char diag[96] = "wifi: not initialised";
 
 const char *wifi_diag(void)
 {
-    return diag;
+    return iwl_seen() ? iwl_diag() : diag;
 }
 
 static const char *vendor_name(uint16_t v)
@@ -1269,6 +1273,10 @@ void wifi_init(void)
     }
     if (!wl) {
         diag_fail("wifi: no wireless PCI device found (check Fn+F2 / BIOS WLAN switch)");
+        return;
+    }
+    if (iwl_match(wl->dev.vendor, wl->dev.device)) {      /* Intel AX200/AX201/AX211: kernel/net/iwlwifi */
+        iwl_probe(wl);
         return;
     }
     if (wl->dev.vendor != 0x168C || wl->dev.device != 0x002B) {

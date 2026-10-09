@@ -435,7 +435,10 @@ static void page_network(struct cc *c)
         snprintf(line, sizeof line, "%s", st.message[0] ? st.message : "Not connected");
     bool scanning = st.state == WIFI_S_SCANNING, connecting = st.state == WIFI_S_CONNECTING;
     bool connected = st.state == WIFI_S_CONNECTED;
-    struct rect r = card(c, 68, "Wi-Fi", line, connected ? 250 : 130);
+    char wtitle[48] = "Wi-Fi";
+    if (!strncmp(st.chip, "Intel", 5))                  /* WP-260: Intel driver, stage A shows the chip and its state */
+        snprintf(wtitle, sizeof wtitle, "Wi-Fi (%s)", st.chip);
+    struct rect r = card(c, 68, wtitle, line, connected ? 250 : 130);
     struct rect b = ctrl(r, 110, 34);
     b.y = r.y + (r.h - 34) / 2;
     if (ui_button(ui, 500, b, scanning ? "Scanning..." : "Scan", !connected) && !scanning)

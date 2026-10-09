@@ -11,6 +11,7 @@
 #include "gfx.h"
 #include "persist.h"
 #include "net.h"
+#include "../net/iwlwifi/iwl.h"
 #include "audio.h"
 #include "linux.h"
 #include <monis/tz.h>
@@ -734,6 +735,18 @@ SYSCALL(sys_wifi)
         buf->c.passphrase[sizeof buf->c.passphrase - 1] = 0;
         r = wifi_ctl(op, &buf->c, 1);
         memset(&buf->c, 0, sizeof buf->c);     /* don't leave the password around */
+    } else if (op == WIFI_LOG) {
+        size_t n = MIN((size_t)a3, (size_t)8192);
+        char *kb = n ? kmalloc(n) : NULL;
+        if (!kb || !uok(a2, n, true)) {
+            kfree(kb);
+            kfree(buf);
+            return n ? -EFAULT : -EINVAL;
+        }
+        size_t w = iwl_seen() ? iwl_log_dump(kb, n) : 0;
+        memcpy((void *)a2, kb, w);
+        kfree(kb);
+        r = (int64_t)w;
     } else {
         r = wifi_ctl(op, NULL, 0);
     }

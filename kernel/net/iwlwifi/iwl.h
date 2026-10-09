@@ -1,0 +1,22 @@
+/* Intel AX201 (and family) Wi-Fi driver, stage A: firmware boot and a first host command
+ * exchange. No scanning, no association. See docs/design/ax201.md. */
+#pragma once
+#include "types.h"
+#include "pci.h"
+
+/* true if this PCI function is an Intel Wi-Fi chip this driver knows (stage A only drives the
+ * "Qu/QuZ" CNVi family, 8086:06F0 among them; the others are recognised and left alone) */
+bool iwl_match(uint16_t vendor, uint16_t device);
+/* bring the chip up as far as possible; never panics, never blocks longer than the bounded waits */
+void iwl_probe(const struct pci_info *e);
+/* a card of this family was found (even if it failed to start) */
+bool iwl_seen(void);
+bool iwl_running(void);
+/* timer tick: drain firmware notifications */
+void iwl_poll(void);
+/* SYS_WIFI back end; same contract as wifi_ctl() */
+int iwl_ctl(int op, void *arg, size_t count);
+/* one line: why there is no working Wi-Fi (for `wifi status` when the state is NONE) */
+const char *iwl_diag(void);
+/* the last 64 log lines, oldest first, newline separated; returns bytes written */
+size_t iwl_log_dump(char *buf, size_t cap);
