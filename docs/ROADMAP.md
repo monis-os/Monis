@@ -69,6 +69,28 @@ Name is now **LumOS** (branding spec: owner-approved logo and boot chime, see me
 | 6 | NVIDIA open kernel module port + Mesa/Vulkan bridge | hardest item |
 | 6 | WCL beta: DXVK/VKD3D games on the Tulpar | target God of War 2018 |
 
+## Autonomous run (started 2026-10-09, owner at school, cannot reply)
+
+Rules: main stays buildable, every merge needs make test PASS (SMP=1 and SMP=4); work in worktrees, one or two
+agents at a time (usage limit); never write to internal disks; downloads only from official sources (Debian,
+upstream project releases); nothing pushed to any remote; do not change the approved boot sequence or logo; only
+work that can be fully tested in QEMU (no blind hardware drivers); one final image for the owner at the end of
+the batch; if something fails three times, stop that item and record why here.
+
+Queue, in order (mark each line DONE with the commit when finished):
+1. WP-231 Firefox and Linux-app audio (ALSA path, QEMU WAV capture proves it)
+2. WP-250 SMP 3a: tick workload off the IRQ path (kernel thread), allocator spinlocks
+3. WP-251 SMP 3b: page fault path and scheduler run-queue locks; stop when BKL spin is under 10% in a Firefox
+   launch or Firefox at -smp 4 is 25% faster than -smp 1 in QEMU
+4. WP-252 hardware-profile tests: make test-k52jc (Westmere 2c/4t, 3G, pc + EHCI, 1366x768) and make
+   test-tulpar (Skylake-class 6c/12t, 16G, q35 + xHCI + OVMF, 1920x1080), plus a 30 minute soak
+5. WP-253 Turkish: Unicode keyboard path, Turkish Q and F layouts, language catalogue, detection toast
+6. V1 path, QEMU-testable parts: Java (Debian OpenJDK) on the Linux layer, Mesa llvmpipe OpenGL through Wayland,
+   pointer lock for camera control, launcher
+
+Log (newest first):
+- 2026-10-09: queue created.
+
 ## Ideas (to evaluate)
 - "Monis Store"-style app catalog that installs Debian packages into the Linux sysroot.
 - Command bar plugins: unit/currency conversion, file search across /home, recent files, settings
