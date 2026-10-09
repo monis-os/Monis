@@ -25,7 +25,7 @@ ICONS = [
     "battery", "volume", "moon", "back", "forward", "reload", "home", "plus",
     "download", "image", "music", "trash", "palette", "apps", "clock", "access", "display",
     "list", "tiles", "up", "chip", "check", "sort",
-    "mines", "cards", "tiles2048",
+    "mines", "cards", "tiles2048", "bluetooth", "plane",
 ]
 # Actual rendered pixel sizes for slots ICON_48/ICON_40/ICON_32/ICON_16 (the
 # enum slot names are historical; the Rail spec renders icons at 28/24/20 for
@@ -290,6 +290,12 @@ def draw_icon(name, size):
         p.line([(5, 12.5), (10, 17.5), (19, 7)], 2.4)
     elif name == "sort":
         p.fill_poly([(12, 6), (16.5, 11.5), (7.5, 11.5)])
+    elif name == "bluetooth":
+        p.line([(6.5, 7.5), (17, 16.5), (12, 21), (12, 3), (17, 7.5), (6.5, 16.5)], 1.9)
+    elif name == "plane":
+        p.poly_outline([(12, 2.5), (13.6, 4.2), (13.6, 9.6), (21, 14), (21, 16.2), (13.6, 13.6),
+                        (13.6, 18.4), (16, 20), (16, 21.5), (12, 20.4), (8, 21.5), (8, 20),
+                        (10.4, 18.4), (10.4, 13.6), (3, 16.2), (3, 14), (10.4, 9.6), (10.4, 4.2)], 1.8)
     elif name == "battery":
         p.rrect(3, 7, 19, 17, 2.5, width=2.0)
         p.d.rectangle(p.box(19.5, 10.5, 21.5, 13.5), fill=WHITE)
