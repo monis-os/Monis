@@ -12,6 +12,7 @@
 #include "lib.h"
 #include "arch.h"
 #include "sched.h"
+#include "multiboot2.h"
 #include <monis/abi.h>
 
 #define MAX_SECTORS   240                       /* 120 KiB per command: 30 pages */
@@ -42,17 +43,22 @@ static struct {
 
 int usb_stat_text(char *buf, size_t cap)
 {
+    uint64_t eto, eh, erec;
+    int edead;
+    ehci_stats(&eto, &eh, &erec, &edead);
     uint64_t rkbs = st.rus ? st.rbytes * 1000000 / st.rus / 1024 : 0;       /* KiB per second */
     uint64_t cpm = st.rbytes ? st.rcmds * 1048576 / st.rbytes : 0;
     return ksnprintf(buf, cap,
                      "read_bytes:  %lu\nread_cmds:   %lu\nread_us:     %lu\nread_MBps:   %lu.%02lu\n"
                      "read_cmds_per_MiB: %lu\ndirect_dma_cmds: %lu\nwrite_bytes: %lu\nwrite_cmds:  %lu\n"
-                     "write_us:    %lu\nerrors:      %lu\nretries:     %lu\nbackoffs:    %lu\n",
+                     "write_us:    %lu\nerrors:      %lu\nretries:     %lu\nbackoffs:    %lu\n"
+                     "ehci_timeouts: %lu\nehci_halts:  %lu\nehci_recoveries: %lu\nehci_dead:   %d\n",
                      (unsigned long)st.rbytes, (unsigned long)st.rcmds, (unsigned long)st.rus,
                      (unsigned long)(rkbs / 1024), (unsigned long)((rkbs % 1024) * 100 / 1024),
                      (unsigned long)cpm, (unsigned long)st.direct_cmds, (unsigned long)st.wbytes,
                      (unsigned long)st.wcmds, (unsigned long)st.wus, (unsigned long)st.errs,
-                     (unsigned long)st.retries, (unsigned long)st.backoffs);
+                     (unsigned long)st.retries, (unsigned long)st.backoffs, (unsigned long)eto, (unsigned long)eh,
+                     (unsigned long)erec, edead);
 }
 
 void usb_stat_log(const char *when)
@@ -78,6 +84,11 @@ static void msd_lock(void)
         else
             bkl_pause();                  /* WP-247: idle/boot context cannot sleep; let a waiter that dropped the BKL finish */
     }
+}
+
+int msd_busy_now(void)
+{
+    return msd_busy;
 }
 
 static void msd_unlock(void)
@@ -122,6 +133,9 @@ static void clear_halt(struct msd *m, struct usb_ep *ep, uint8_t addr)
 
 static void reset_recovery(struct msd *m)
 {
+    /* WP-252: a transfer timed out and the controller was stopped: reset it and bring the bus back first. */
+    if (usb_hc_failed(m->dev))
+        usb_hc_recover(m->dev);
     usb_control(m->dev, 0x21, 0xFF, 0, m->iface, NULL, 0);   /* Bulk-Only Mass Storage Reset */
     mdelay(10);
     clear_halt(m, m->in, m->ep_in_addr);
@@ -332,6 +346,48 @@ void msd_detach(struct usb_dev *d)
             kprintf("USB storage: %s removed (reads fail from now on)\n", d->path);
 }
 
+/* WP-252: boot option "usbtest": write and read back 64 KiB at the end of the stick while the next bulk transfer is
+ * made to hang (EHCI only). The command must survive through the controller recovery and the retry, and the data
+ * must match. DESTROYS the last 2 MiB of the stick: only for test sticks. */
+static void msd_selftest(struct msd *m)
+{
+    if (!m->dev->hc) {
+        kprintf("USBTEST: SKIP (not an EHCI device)\n");
+        return;
+    }
+    uint8_t *w = kmalloc(65536), *r = kmalloc(65536);
+    if (!w || !r || m->blocks < 8192) {
+        kprintf("USBTEST: SKIP (no memory or stick too small)\n");
+        kfree(w);
+        kfree(r);
+        return;
+    }
+    uint64_t to0, h0, rec0, to1, h1, rec1;
+    int dead;
+    ehci_stats(&to0, &h0, &rec0, &dead);
+    int bad = 0;
+    for (int cycle = 0; cycle < 1; cycle++) {              /* two faults = two recoveries; a third within 60 s would (by design) give up */
+        uint64_t lba = m->blocks - 4096 + (uint64_t)cycle * 256;
+        for (int i = 0; i < 65536; i++)
+            w[i] = (uint8_t)(i * 7 + cycle * 13 + (i >> 8));
+        memset(r, 0, 65536);
+        ehci_inject_next();                         /* the CBW of the write never completes */
+        int rw1 = msd_write(m, lba, 128, w);
+        ehci_inject_next();                         /* and of the read */
+        int rr = msd_read(m, lba, 128, r);
+        bool same = !memcmp(w, r, 65536);
+        kprintf("USBTEST: cycle %d: write %d, read %d, data %s\n", cycle, rw1, rr, same ? "ok" : "WRONG");
+        if (rw1 || rr || !same)
+            bad++;
+    }
+    ehci_stats(&to1, &h1, &rec1, &dead);
+    bool counted = to1 - to0 >= 2 && rec1 - rec0 >= 2 && !dead;
+    kprintf("USBTEST: %s (%lu timeouts, %lu recoveries, %d controller(s) dead)\n", !bad && counted ? "PASS" : "FAIL",
+            (unsigned long)(to1 - to0), (unsigned long)(rec1 - rec0), dead);
+    kfree(w);
+    kfree(r);
+}
+
 int msd_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_in, uint8_t ep_in_addr,
                struct usb_ep *ep_out, uint8_t ep_out_addr)
 {
@@ -395,5 +451,7 @@ int msd_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_in, uint8_t e
         blk_set_read_pages(bi, msd_read_pages);
     boot_ok("USB storage: %s, %lu MiB (up to %u KiB per command)", name, (unsigned long)(m->blocks >> 11),
             m->max_sectors / 2);
+    if (cmdline_has("usbtest"))
+        msd_selftest(m);
     return 0;
 }

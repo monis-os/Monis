@@ -737,7 +737,7 @@ PROFILE_TIMEOUT ?= 900
 SOAK_MIN        ?= 30
 TULPAR_MEM      ?= 8G
 PROF            := python3 scripts/smp_profile.py
-K52JC_QEMU      := -machine pc -cpu Westmere -smp 4,sockets=1,cores=2,threads=2 -m 3G -accel tcg,thread=multi -vga std \
+K52JC_QEMU      := -machine pc -cpu Westmere -smp 4,sockets=1,cores=2,threads=2 -m 3G -accel tcg,thread=multi -vga none -device VGA,edid=on,xres=1366,yres=768 \
                    -no-reboot -nic user,model=e1000 $(QEMU_AUDIO) -device usb-ehci,id=ehci \
                    -drive if=none,id=stick,format=raw,file=$(PROFDIR)/stick.img -device usb-storage,bus=ehci.0,drive=stick
 TULPAR_QEMU     := -machine q35 -cpu Skylake-Client -smp 12,sockets=1,cores=6,threads=2 -m $(TULPAR_MEM) -accel tcg,thread=multi \
@@ -772,10 +772,10 @@ $(B)/monis-desk-%.iso: $(ISO) boot/grub.cfg
 > @sed -e 's/^set default=.*/set default=$*/' boot/grub.cfg > $(B)/iso-desk-$*/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-desk-$* > $(B)/grub-mkrescue-desk-$*.log 2>&1 || (cat $(B)/grub-mkrescue-desk-$*.log; exit 1)
 
-test-k52jc: $(TEST_ISO) $(PROFDIR)/stick.img
+test-k52jc: $(B)/monis-test-usbtest.iso $(PROFDIR)/stick.img
 > @mkdir -p $(PROFDIR)
-> @$(PROF) test --name "K52JC" --cpus 4 --log $(PROFDIR)/k52jc.log --timeout $(PROFILE_TIMEOUT) --summary $(PROFDIR)/summary.tsv -- \
->   $(QEMU) $(K52JC_QEMU) -cdrom $(TEST_ISO) $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/k52jc.log
+> @$(PROF) test --name "K52JC" --cpus 4 --expect "USBTEST: PASS" --log $(PROFDIR)/k52jc.log --timeout $(PROFILE_TIMEOUT) --summary $(PROFDIR)/summary.tsv -- \
+>   $(QEMU) $(K52JC_QEMU) -cdrom $(B)/monis-test-usbtest.iso $(QEMU_EXTRA) -display none -serial file:$(PROFDIR)/k52jc.log
 
 test-tulpar: $(EFI_TEST_IMG) $(B)/monis-efi-test-x2apic.img $(UEFI_VARS_RUN)
 > @mkdir -p $(PROFDIR)

@@ -72,6 +72,8 @@ struct fs_info {
     int users;
 };
 
+int tasks_text(char *buf, size_t n);          /* WP-252: /proc/tasks, hang dump */
+
 struct task {
     uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, must stay first */
     int pid, ppid, pgid;
