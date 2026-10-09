@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <image.h>
 #include <monis.h>
+#include "fileicons.h"
 
 #define MAX_ENTRIES 512
 #define MAX_HIST    24
@@ -30,6 +31,7 @@ struct entry {
     bool dir;
     int kind;
     bool sel;
+    int icon;                       /* FI_* category (fileicons.h) */
 };
 
 static char cwd[PATH_MAX] = "/home";
@@ -112,41 +114,6 @@ static int classify(const char *name, bool dir, const char *dirpath)
     if (strncmp(dirpath, "/bin", 4) == 0 || strncmp(dirpath, "/linux/bin", 10) == 0)
         return K_EXEC;
     return K_FILE;
-}
-
-static uint32_t kind_color(int k)
-{
-    switch (k) {
-    case K_FOLDER:  return THEME_ACCENT;
-    case K_IMAGE:   return 0x60A5FA;
-    case K_VIDEO:   return 0xA78BFA;
-    case K_AUDIO:   return 0xF472B6;
-    case K_DOC:     return 0x94A3B8;
-    case K_ARCHIVE: return 0xFB923C;
-    case K_CODE:    return 0x34D399;
-    case K_EXEC:    return 0xA3E635;
-    default:        return 0x8C8F97;
-    }
-}
-
-static const char *kind_badge(const struct entry *e)
-{
-    static char b[8];
-    switch (e->kind) {
-    case K_IMAGE: case K_VIDEO: case K_AUDIO: case K_DOC: case K_ARCHIVE: case K_CODE: {
-        const char *x = ext_of(e->name);
-        if (!x[0])
-            break;
-        size_t i = 0;
-        for (; x[i] && i < 4; i++)
-            b[i] = (x[i] >= 'a' && x[i] <= 'z') ? (char)(x[i] - 32) : x[i];
-        b[i] = 0;
-        return b;
-    }
-    case K_EXEC: return "APP";
-    default: break;
-    }
-    return "";
 }
 
 static const char *kind_label(const struct entry *e)
@@ -283,13 +250,16 @@ static bool reload(void)
         char full[PATH_MAX];
         join_path(full, sizeof full, cwd, ent->d_name);
         struct stat st;
+        unsigned xbit = 0;
         e->dir = ent->d_type == DT_DIR;
         if (stat(full, &st) == 0) {
             e->size = st.st_size;
             e->mtime = st.st_mtime;
             e->dir = S_ISDIR(st.st_mode);
+            xbit = st.st_mode;
         }
         e->kind = classify(e->name, e->dir, cwd);
+        e->icon = fi_category(ext_of(e->name), e->dir, !e->dir && (xbit & 0111) != 0);
         nentries++;
     }
     closedir(d);
@@ -719,42 +689,14 @@ static void run_menu_action(struct ui *ui, int id)
 
 /* ---- file icons --------------------------------------------------------- */
 
-/* Procedural file-type glyphs in the Rail style: a dark page with a coloured
- * type badge, or an amber folder. size is the icon box (square). */
+/* Per-type vector icons live in fileicons.h (the extension table is there). The grid
+ * passes a 64 px slot; the artwork is 48 px, centred in it. */
 static void draw_file_icon(struct surface *s, int x, int y, int size, const struct entry *e)
 {
-    uint32_t col = kind_color(e->kind);
-    if (e->kind == K_FOLDER) {
-        int w = size * 92 / 100, h = size * 70 / 100;
-        int fx = x + (size - w) / 2, fy = y + (size - h) / 2 + size / 12;
-        int r = size / 9 + 1;
-        gfx_rrect(s, fx, fy - size / 9, w * 42 / 100, size / 4, r, rgb_mix(col, 0x000000, 70), 255);   /* tab */
-        gfx_rrect(s, fx, fy, w, h, r, rgb_mix(col, 0x000000, 70), 255);                                /* back */
-        gfx_rrect(s, fx, fy + h / 5, w, h - h / 5, r, col, 255);                                       /* front */
-        return;
-    }
-    int pw = size * 76 / 100, ph = size * 92 / 100;
-    int px = x + (size - pw) / 2, py = y + (size - ph) / 2;
-    int r = size / 12 + 1;
-    gfx_rrect(s, px, py, pw, ph, r, 0x2C2E34, 255);
-    gfx_rrect_outline(s, px, py, pw, ph, r, rgb_mix(0x2C2E34, 0xFFFFFF, 40), 255);
-    int fold = size * 24 / 100;
-    gfx_rrect(s, px + pw - fold, py, fold, fold, r, rgb_mix(0x2C2E34, col, 90), 255);
-    gfx_fill(s, px + pw - fold, py + fold - 1, fold - r, 1, rgb_mix(0x2C2E34, 0xFFFFFF, 40));
-    if (size >= 40) {
-        const char *b = kind_badge(e);
-        int bh = size * 26 / 100, bw = pw - 8;
-        int bx = px + 4, by = py + ph - bh - 5;
-        gfx_rrect(s, bx, by, bw, bh, 4, col, 255);
-        if (b[0])
-            text_draw_center(s, (struct rect){ bx, by, bw, bh }, &font_caps, b, 0x101114);
-        /* little text lines above the badge */
-        for (int k = 0; k < 2; k++)
-            gfx_fill(s, px + 8, py + size * 26 / 100 + k * 6 + 6, pw - 16 - (k ? 10 : 0), 2, rgb_mix(0x2C2E34, 0xFFFFFF, 55));
-    } else {
-        int bh = size * 28 / 100;
-        gfx_rrect(s, px + 3, py + ph - bh - 3, pw - 6, bh, 3, col, 255);
-    }
+    int sz = size == 64 ? 48 : size;
+    int off = (size - sz) / 2;
+    const char *ext = ext_of(e->name);
+    fi_draw(s, x + off, y + off, sz, e->icon, ext);
 }
 
 static void blit_thumb(struct surface *s, struct rect box, const struct bitmap *bm)
@@ -1010,7 +952,7 @@ static void draw_sidebar(struct ui *ui, int h)
 static void draw_empty(struct surface *s, struct rect area)
 {
     int cx = area.x + area.w / 2, cy = area.y + area.h / 2 - 30;
-    struct entry fe = { "", 0, 0, true, K_FOLDER, false };
+    struct entry fe = { "", 0, 0, true, K_FOLDER, false, FI_FOLDER };
     draw_file_icon(s, cx - 36, cy - 48, 72, &fe);
     gfx_blend(s, cx - 36, cy - 48, 72, 72, THEME_SURFACE_WINDOW, 150);
     const char *msg = search[0] ? "No results" : in_trash() ? "Trash is empty" : "This folder is empty";
