@@ -34,11 +34,13 @@ int pipe_create(struct file **rd, struct file **wr)
     return 0;
 }
 
-ssize_t pipe_read(struct pipe *p, void *buf, size_t n)
+ssize_t pipe_read(struct pipe *p, void *buf, size_t n, bool nonblock)
 {
     while (p->count == 0) {
         if (p->writers == 0)
             return 0;
+        if (nonblock)
+            return -EAGAIN;
         if (current->killed)
             return -EINTR;
         if (signal_check_interrupt())
@@ -56,7 +58,7 @@ ssize_t pipe_read(struct pipe *p, void *buf, size_t n)
     return (ssize_t)done;
 }
 
-ssize_t pipe_write(struct pipe *p, const void *buf, size_t n)
+ssize_t pipe_write(struct pipe *p, const void *buf, size_t n, bool nonblock)
 {
     const uint8_t *in = buf;
     size_t done = 0;
@@ -64,6 +66,10 @@ ssize_t pipe_write(struct pipe *p, const void *buf, size_t n)
         if (p->readers == 0)
             return done ? (ssize_t)done : -EPIPE;
         if (p->count == PIPE_SIZE) {
+            if (nonblock) {
+                wakeup(p);
+                return done ? (ssize_t)done : -EAGAIN;
+            }
             wakeup(p);
             if (current->killed)
                 return done ? (ssize_t)done : -EINTR;

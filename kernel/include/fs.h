@@ -132,8 +132,8 @@ void payload_bench(uint32_t mib);          /* WP-226 */
 
 /* pipe.c */
 int pipe_create(struct file **rd, struct file **wr);
-ssize_t pipe_read(struct pipe *p, void *buf, size_t n);
-ssize_t pipe_write(struct pipe *p, const void *buf, size_t n);
+ssize_t pipe_read(struct pipe *p, void *buf, size_t n, bool nonblock);
+ssize_t pipe_write(struct pipe *p, const void *buf, size_t n, bool nonblock);
 void pipe_close(struct pipe *p, bool write_end);
 size_t pipe_avail(struct pipe *p);
 uint32_t pipe_poll(struct pipe *p, bool write_end);

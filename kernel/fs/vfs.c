@@ -477,7 +477,7 @@ ssize_t vfs_read(struct file *f, void *buf, size_t n)
         return sock_recvfrom(f->sock, buf, n, NULL);
     }
     if (f->pipe)
-        return f->pipe_write ? -EBADF : pipe_read(f->pipe, buf, n);
+        return f->pipe_write ? -EBADF : pipe_read(f->pipe, buf, n, f->flags & O_NONBLOCK);
     struct inode *i = f->ino;
     if (i->dev)
         return i->dev->read ? i->dev->read(f, buf, n) : -EINVAL;
@@ -559,7 +559,7 @@ ssize_t vfs_write(struct file *f, const void *buf, size_t n)
         return sock_sendto(f->sock, buf, n, NULL);
     }
     if (f->pipe)
-        return f->pipe_write ? pipe_write(f->pipe, buf, n) : -EBADF;
+        return f->pipe_write ? pipe_write(f->pipe, buf, n, f->flags & O_NONBLOCK) : -EBADF;
     struct inode *i = f->ino;
     if (i->dev)
         return i->dev->write ? i->dev->write(f, buf, n) : -EINVAL;
