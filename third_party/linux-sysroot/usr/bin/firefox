@@ -12,4 +12,6 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg} WAYLAND_DISPLAY=${WAYLAND_DI
 P=/tmp/.mozilla-monis   # not /home: /home is snapshotted to the 64 MiB data partition
 mkdir -p "$P" "$XDG_RUNTIME_DIR" /tmp
 cp /linux/usr/share/monis/firefox-user.js "$P/user.js"
+# test hook (WP-231): `echo URL > /tmp/firefox-url` makes the next argument-less start open that page
+[ $# -eq 0 ] && [ -s /tmp/firefox-url ] && set -- "$(cat /tmp/firefox-url)"
 exec "$FF/firefox-bin" --no-remote --profile "$P" "$@"
