@@ -253,6 +253,7 @@ def cmd_desktop(a, qemu):
     if not mon.sock:
         why = 'cannot reach the QEMU monitor'
     else:
+        seq_n, seq_t = 0, time.time()
         while time.time() - t0 < a.timeout:
             time.sleep(2)
             text = clean(log)
@@ -262,17 +263,15 @@ def cmd_desktop(a, qemu):
             if p.poll() is not None:
                 why = 'QEMU exited'
                 break
-            if re.search(r'Starting the desktop', text) and re.search(r'BOOTSEQ e=\d+ done|Desktop ready|desktop ready', text):
+            # the boot sequence (animation + chime) is over when BOOTSEQ lines stop coming after the chime line
+            n = len(re.findall(r'BOOTSEQ e=\d+', text))
+            if n != seq_n:
+                seq_n, seq_t = n, time.time()
+            elif n and 'boot chime:' in text and time.time() - seq_t > 8:
                 ready = True
                 break
-            if 'Starting the desktop' in text and time.time() - t0 > a.timeout - 5:
-                break
         if not why and not ready:
-            text = clean(log)
-            # the end of the boot sequence is the last BOOTSEQ line; accept once the desktop started and the log is quiet
-            ready = 'Starting the desktop' in text
-            if not ready:
-                why = 'desktop did not start in %d s' % a.timeout
+            why = 'boot sequence did not finish in %d s' % a.timeout
     shot = os.path.join(a.outdir, 'desktop.ppm')
     if mon.sock and not why:
         time.sleep(a.settle)
