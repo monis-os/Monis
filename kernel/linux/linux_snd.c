@@ -19,7 +19,7 @@
 #include "audio.h"
 #include "monis/abi.h"
 
-#define SND_LOG 1
+#define SND_LOG 0   /* 1 = trace opens and failing ioctls on the serial port */
 
 /* ---- ioctl numbers (matched by type and number; the size field is not checked) ---- */
 #define IO_TYPE(r) (((r) >> 8) & 0xFF)
