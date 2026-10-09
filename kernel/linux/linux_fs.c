@@ -182,7 +182,13 @@ static struct file *proc_gen(const char *path, const char *rest)
     } else if (!strcmp(path, "/sys/devices/system/cpu/kernel_max")) {
         w = ksnprintf(buf, 2048, "%d\n", MAX_CPUS - 1);
     } else if (!strcmp(path, "/proc/usbstat"))
-        w = usb_stat_text(buf, 2048);
+    {
+        kfree(buf);                     /* WP-270: counters plus the first failure dumps need more room */
+        buf = kmalloc(8192);
+        if (!buf)
+            return NULL;
+        w = usb_stat_text(buf, 8192);
+    }
     else if (!strcmp(path, "/proc/meminfo")) {
         uint64_t tot = pmm_total_pages() * 4, fr = pmm_free_pages() * 4;
         struct pagecache_stats pc;

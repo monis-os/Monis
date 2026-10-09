@@ -166,6 +166,20 @@ static void pc_io_end(int slot)
     wakeup(&pc_io_chan);
 }
 
+/* WP-252: the windows being read right now (hang dump) */
+int pagecache_io_text(char *buf, size_t n)
+{
+    int w = 0, used = 0;
+    for (int i = 0; i < PC_IO_MAX && w < (int)n - 80; i++)
+        if (pcio[i].ino) {
+            w += ksnprintf(buf + w, n - w, "pcio slot %d: inode %p pages %lu..+%lu\n", i, (void *)pcio[i].ino,
+                           (unsigned long)pcio[i].start, (unsigned long)pcio[i].n);
+            used++;
+        }
+    w += ksnprintf(buf + w, n - w, "pcio: %d windows in flight, chan %p\n", used, (void *)&pc_io_chan);
+    return w;
+}
+
 uint64_t pagecache_get(struct inode *ino, uint64_t idx)
 {
     uint64_t fr;
