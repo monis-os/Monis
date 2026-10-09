@@ -116,6 +116,8 @@ struct task {
     int on_cpu;                  /* WP-246: CPU running this task, -1 when none */
     int last_cpu;                /* CPU it ran on last (scheduler affinity hint), -1 = none yet */
     uint32_t bkl_depth;          /* BKL nesting while switched out; the running value lives in struct cpu */
+    bool kthread;                /* WP-250: kernel thread: no user mm, never returns to user mode, not killable */
+    int cpu_pin;                 /* WP-250: 0 = any CPU, n = only CPU n-1 (the tick thread is pinned to the BSP) */
 
     struct task *next;
 };
@@ -151,6 +153,11 @@ void sleep_ms(uint64_t ms);
 struct task *task_find(int pid);
 int task_count(void);
 NORETURN void idle_loop(void);
+/* WP-250: kernel threads. They run on their own kernel stack under the BKL like a task inside a syscall (IF=0),
+ * sleep with sleep_on/wakeup, and show up in the task list under their name. */
+struct task *kthread_create(const char *name, void (*fn)(void *), void *arg, int pin_cpu);
+void ktick_start(void);          /* the BSP-pinned tick thread: gui, usb, net, persist, tty status */
+void ktick_poke(void);           /* BSP, BKL held: run the tick thread soon (no-op unless it sleeps) */
 
 /* proc.c */
 int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, int ppid);
