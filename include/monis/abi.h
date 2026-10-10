@@ -201,7 +201,8 @@ struct storage_info {
     uint64_t generation;
     uint64_t saved_at;      /* seconds since 1970                      */
     uint32_t dirty;         /* changes not saved yet                   */
-    uint32_t reserved;
+    uint16_t save_state;    /* WP-292: 0 saved, 1 saving, 2 failed and retrying */
+    uint16_t save_fails;    /* consecutive failed save attempts        */
     char     device[48];
 };
 

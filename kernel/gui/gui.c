@@ -1305,11 +1305,11 @@ static void power_action(int which)
 {
     if (which == 0) {
         message_screen("Restarting...", "Saving your files");
-        persist_save();
+        persist_flush();
         power_reboot();
     }
     message_screen("Shutting down...", "Saving your files");
-    persist_save();
+    persist_flush();
     power_off();
     message_screen("It is now safe to turn off your computer.", "Hold the power button for a few seconds");
     cli();
@@ -3126,6 +3126,7 @@ static void click(void)
         if (t.index == 0) {                      /* Lock: back to the lock screen */
             set_status(false);
             locked = true;
+            persist_flush();
             audio_sound(SND_LOCK);
             add_damage((struct rect){ 0, 0, W, H });
         } else {
