@@ -225,10 +225,111 @@ def s_lowbat():
     return lowpass(x, 2600)[: int(0.40 * SR)]
 
 
+# ---- WP-293: the rest of the system sound scheme ------------------------------------------
+# Same family as above: soft sine / two-operator FM bells, short exponential decays, a little
+# filtered noise for the window motion sounds.  Original compositions, nothing sampled.
+# Routine UI sounds (click, menu, window) are mixed quieter than the event sounds.
+
+
+def s_shutdown():
+    """The startup chord played backwards in spirit: a falling open chord that settles, ~1.4 s."""
+    x = []
+    for at, semi, vol in [(0.00, 14, 0.55), (0.16, 9, 0.62), (0.34, 5, 0.72), (0.56, 0, 0.82), (0.82, -7, 0.95)]:
+        mix_into(x, tone(note(semi), 0.9, tau=0.30, fm_ratio=2.0, fm_index=0.8, fm_tau=0.10, amp=vol, harm=0.10), at)
+    return echo(x, 0.19, 0.55, 0.4, lp=0.35)[: int(1.45 * SR)]
+
+
+def s_win_open():
+    x = []
+    mix_into(x, tone(note(7), 0.14, attack=0.004, tau=0.05, fm_ratio=3.5, fm_index=0.6, fm_tau=0.02, amp=0.8), 0.0)
+    mix_into(x, tone(note(14), 0.18, attack=0.004, tau=0.06, fm_ratio=3.5, fm_index=0.5, fm_tau=0.02, amp=1.0), 0.055)
+    return echo(x, 0.07, 0.45, 0.2, lp=0.4)[: int(0.26 * SR)]
+
+
+def s_win_close():
+    x = []
+    mix_into(x, tone(note(14), 0.12, attack=0.004, tau=0.045, fm_ratio=3.5, fm_index=0.5, fm_tau=0.02, amp=0.8), 0.0)
+    mix_into(x, tone(note(7), 0.16, attack=0.004, tau=0.055, fm_ratio=3.5, fm_index=0.5, fm_tau=0.02, amp=1.0), 0.05)
+    return echo(x, 0.07, 0.45, 0.18, lp=0.4)[: int(0.24 * SR)]
+
+
+def s_win_min():
+    x = noise(0.14, 2600, 500, amp=0.5, attack=0.01, tau=0.05)
+    mix_into(x, tone(note(3), 0.12, attack=0.005, tau=0.04, amp=0.7), 0.0)
+    return x[: int(0.20 * SR)]
+
+
+def s_win_restore():
+    x = noise(0.14, 500, 2600, amp=0.5, attack=0.03, tau=0.07)
+    mix_into(x, tone(note(10), 0.12, attack=0.005, tau=0.04, amp=0.7), 0.05)
+    return x[: int(0.22 * SR)]
+
+
+def s_menu_open():
+    x = tone(note(17), 0.12, attack=0.003, tau=0.028, fm_ratio=2.0, fm_index=0.4, fm_tau=0.015, amp=1.0)
+    return echo(x, 0.05, 0.4, 0.15, lp=0.4)[: int(0.14 * SR)]
+
+
+def s_menu_select():
+    x = tone(note(19), 0.10, attack=0.002, tau=0.022, fm_ratio=2.0, fm_index=0.4, fm_tau=0.012, amp=1.0)
+    mix_into(x, tone(note(24), 0.06, attack=0.002, tau=0.014, amp=0.35), 0.0)
+    return x[: int(0.11 * SR)]
+
+
+def s_click():
+    x = tone(note(12), 0.08, attack=0.001, tau=0.009, fm_ratio=2.0, fm_index=0.3, fm_tau=0.006, amp=1.0)
+    return x[: int(0.08 * SR)]
+
+
+def s_warning():
+    """Exclamation: the same soft bell twice, the second a touch lower in level."""
+    x = []
+    mix_into(x, tone(note(4), 0.18, tau=0.08, fm_ratio=2.76, fm_index=0.8, fm_tau=0.05, amp=1.0), 0.0)
+    mix_into(x, tone(note(4), 0.22, tau=0.10, fm_ratio=2.76, fm_index=0.7, fm_tau=0.05, amp=0.8), 0.19)
+    return lowpass(echo(x, 0.1, 0.45, 0.2, lp=0.4), 3000)[: int(0.52 * SR)]
+
+
+def s_question():
+    x = []
+    mix_into(x, tone(note(5), 0.16, tau=0.07, fm_ratio=2.0, fm_index=0.5, fm_tau=0.04, amp=0.85), 0.0)
+    mix_into(x, tone(note(12), 0.30, tau=0.14, fm_ratio=2.0, fm_index=0.5, fm_tau=0.05, amp=1.0), 0.14)
+    return echo(x, 0.12, 0.5, 0.25, lp=0.4)[: int(0.50 * SR)]
+
+
+def s_info():
+    x = tone(note(19), 0.26, attack=0.004, tau=0.11, fm_ratio=2.0, fm_index=0.6, fm_tau=0.05, amp=1.0)
+    return echo(x, 0.11, 0.5, 0.25, lp=0.4)[: int(0.40 * SR)]
+
+
+def s_wifi_off():
+    x = []
+    for at, semi, vol in [(0.00, 14, 0.8), (0.07, 11, 0.85), (0.14, 7, 1.0)]:
+        mix_into(x, tone(note(semi), 0.18, tau=0.07, fm_ratio=2.0, fm_index=0.5, fm_tau=0.04, amp=vol), at)
+    return echo(x, 0.1, 0.5, 0.25, lp=0.4)[: int(0.38 * SR)]
+
+
+def s_complete():
+    """Task complete: a fifth rising to the octave, marimba-like, then a short shimmer."""
+    x = []
+    mix_into(x, tone(note(2), 0.20, attack=0.004, tau=0.08, fm_ratio=3.5, fm_index=0.7, fm_tau=0.03, amp=0.85), 0.0)
+    mix_into(x, tone(note(9), 0.22, attack=0.004, tau=0.09, fm_ratio=3.5, fm_index=0.7, fm_tau=0.03, amp=0.9), 0.10)
+    mix_into(x, tone(note(14), 0.34, attack=0.004, tau=0.14, fm_ratio=3.5, fm_index=0.6, fm_tau=0.04, amp=1.0), 0.20)
+    return echo(x, 0.12, 0.5, 0.3, lp=0.4)[: int(0.58 * SR)]
+
+
+# RMS targets (dBFS) of the sounding part where they differ from the -15.5 default.
+LEVEL = {"win_open": -20.0, "win_close": -20.5, "win_min": -22.0, "win_restore": -22.0, "menu_open": -22.5,
+         "menu_select": -22.5, "click": -26.0, "info": -17.0}
+
+
 SOUNDS = {
     "startup": s_startup, "unlock": s_unlock, "lock": s_lock, "notify": s_notify, "error": s_error,
     "tick": s_tick, "trash": s_trash, "usb_in": s_usb_in, "usb_out": s_usb_out, "wifi": s_wifi,
     "shot": s_shot, "lowbat": s_lowbat,
+    # WP-293 (appended: the noise generator's state, hence the older files, stays unchanged)
+    "shutdown": s_shutdown, "win_open": s_win_open, "win_close": s_win_close, "win_min": s_win_min,
+    "win_restore": s_win_restore, "menu_open": s_menu_open, "menu_select": s_menu_select, "click": s_click,
+    "warning": s_warning, "question": s_question, "info": s_info, "wifi_off": s_wifi_off, "complete": s_complete,
 }
 
 
@@ -237,7 +338,7 @@ def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "rootfs", "usr", "share", "sounds", "rail")
     os.makedirs(out, exist_ok=True)
     for name, fn in SOUNDS.items():
-        pcm = finish(fn())
+        pcm = finish(fn(), rms_target_db=LEVEL.get(name, -15.5))
         path = os.path.join(out, name + ".wav")
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
