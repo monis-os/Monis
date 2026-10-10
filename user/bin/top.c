@@ -1,5 +1,6 @@
 /* top: a live view of the running processes, refreshed every second. q quits. */
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
@@ -18,7 +19,7 @@ static const char *state_name(uint32_t s)
     switch (s) {
     case PROC_RUNNING:  return "\x1b[1;32mrunning \x1b[0m";
     case PROC_READY:    return "\x1b[32mready   \x1b[0m";
-    case PROC_SLEEPING: return "sleeping";
+    case PROC_SLEEPING: return T("sleeping");
     default:            return "\x1b[31mzombie  \x1b[0m";
     }
 }
@@ -91,9 +92,9 @@ int main(void)
                    p->pid, p->ppid, state_name(p->state), (unsigned long)(p->mem >> 10),
                    rows[i].pct10 / 10, rows[i].pct10 % 10,
                    t / 60000, t / 1000 % 60, t / 10 % 100,
-                   p->name, p->pid == 0 ? " (idle)" : "");
+                   p->name, p->pid == 0 ? N_(" (idle)") : "");
         }
-        printf("\x1b[J\x1b[24;1H\x1b[7m q: quit \x1b[0m");
+        printf("\x1b[J\x1b[24;1H\x1b[7m %s \x1b[0m", T("q: quit"));
         fflush(stdout);
         first = false;
 

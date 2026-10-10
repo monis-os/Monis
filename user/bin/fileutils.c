@@ -7,6 +7,7 @@
  */
 
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -164,7 +165,7 @@ static void list_directory(const char *applet, const char *dir_path, int opt_l, 
     LsItem *items = malloc(cap * sizeof(LsItem));
     if (!items) {
         closedir(d);
-        fprintf(stderr, "%s: out of memory\n", applet);
+        fprintf(stderr, T("%s: out of memory\n"), applet);
         exit(1);
     }
 
@@ -178,7 +179,7 @@ static void list_directory(const char *applet, const char *dir_path, int opt_l, 
             LsItem *ni = realloc(items, cap * sizeof(LsItem));
             if (!ni) {
                 closedir(d);
-                fprintf(stderr, "%s: out of memory\n", applet);
+                fprintf(stderr, T("%s: out of memory\n"), applet);
                 exit(1);
             }
             items = ni;
@@ -280,7 +281,7 @@ static int applet_ls(int argc, char **argv, const char *applet) {
                 else if (argv[i][j] == 'a') opt_a = 1;
                 else if (argv[i][j] == '1') opt_1 = 1;
                 else {
-                    fprintf(stderr, "%s: invalid option -- '%c'\n", applet, argv[i][j]);
+                    fprintf(stderr, T("%s: invalid option -- '%c'\n"), applet, argv[i][j]);
                     exit(1);
                 }
             }
@@ -464,7 +465,7 @@ static int applet_mkdir(int argc, char **argv, const char *applet) {
             if (strcmp(argv[i], "-p") == 0) opt_p = 1;
             else if (strcmp(argv[i], "--") == 0) { i++; break; }
             else {
-                fprintf(stderr, "%s: invalid option -- '%s'\n", applet, argv[i]);
+                fprintf(stderr, T("%s: invalid option -- '%s'\n"), applet, argv[i]);
                 exit(1);
             }
         } else {
@@ -472,7 +473,7 @@ static int applet_mkdir(int argc, char **argv, const char *applet) {
         }
     }
     if (i >= argc) {
-        fprintf(stderr, "%s: missing operand\n", applet);
+        fprintf(stderr, T("%s: missing operand\n"), applet);
         exit(1);
     }
     for (; i < argc; i++) {
@@ -518,7 +519,7 @@ static int applet_mkdir(int argc, char **argv, const char *applet) {
 
 static int applet_rmdir(int argc, char **argv, const char *applet) {
     if (argc <= 1) {
-        fprintf(stderr, "%s: missing operand\n", applet);
+        fprintf(stderr, T("%s: missing operand\n"), applet);
         exit(1);
     }
     for (int i = 1; i < argc; i++) {
@@ -578,7 +579,7 @@ static int applet_rm(int argc, char **argv, const char *applet) {
                 if (argv[i][j] == 'r' || argv[i][j] == 'R') opt_r = 1;
                 else if (argv[i][j] == 'f') opt_f = 1;
                 else {
-                    fprintf(stderr, "%s: invalid option -- '%c'\n", applet, argv[i][j]);
+                    fprintf(stderr, T("%s: invalid option -- '%c'\n"), applet, argv[i][j]);
                     exit(1);
                 }
             }
@@ -587,7 +588,7 @@ static int applet_rm(int argc, char **argv, const char *applet) {
         }
     }
     if (i >= argc && !opt_f) {
-        fprintf(stderr, "%s: missing operand\n", applet);
+        fprintf(stderr, T("%s: missing operand\n"), applet);
         exit(1);
     }
     for (; i < argc; i++) {
@@ -602,7 +603,7 @@ static int applet_rm(int argc, char **argv, const char *applet) {
 
 static int applet_touch(int argc, char **argv, const char *applet) {
     if (argc <= 1) {
-        fprintf(stderr, "%s: missing file operand\n", applet);
+        fprintf(stderr, T("%s: missing file operand\n"), applet);
         exit(1);
     }
     for (int i = 1; i < argc; i++) {
@@ -752,7 +753,7 @@ static void cp_item(const char *applet, const char *src, const char *dst, int op
         }
 
         if (self_copy) {
-            fprintf(stderr, "%s: cannot copy a directory into itself\n", applet);
+            fprintf(stderr, T("%s: cannot copy a directory into itself\n"), applet);
             exit(1);
         }
 
@@ -784,7 +785,7 @@ static int applet_cp(int argc, char **argv, const char *applet) {
             for (int j = 1; argv[i][j]; j++) {
                 if (argv[i][j] == 'r' || argv[i][j] == 'R') opt_r = 1;
                 else {
-                    fprintf(stderr, "%s: invalid option -- '%c'\n", applet, argv[i][j]);
+                    fprintf(stderr, T("%s: invalid option -- '%c'\n"), applet, argv[i][j]);
                     exit(1);
                 }
             }
@@ -794,14 +795,14 @@ static int applet_cp(int argc, char **argv, const char *applet) {
     }
     int num_args = argc - i;
     if (num_args < 2) {
-        fprintf(stderr, "%s: missing file operand\n", applet);
+        fprintf(stderr, T("%s: missing file operand\n"), applet);
         exit(1);
     }
     const char *dst = argv[argc - 1];
     struct stat dst_st;
     int dst_is_dir = (stat(dst, &dst_st) == 0 && S_ISDIR(dst_st.st_mode));
     if (num_args > 2 && !dst_is_dir) {
-        fprintf(stderr, "%s: target '%s' is not a directory\n", applet, dst);
+        fprintf(stderr, T("%s: target '%s' is not a directory\n"), applet, dst);
         exit(1);
     }
     for (int k = i; k < argc - 1; k++) {
@@ -826,14 +827,14 @@ static int applet_mv(int argc, char **argv, const char *applet) {
     if (i < argc && strcmp(argv[i], "--") == 0) i++;
     int num_args = argc - i;
     if (num_args < 2) {
-        fprintf(stderr, "%s: missing file operand\n", applet);
+        fprintf(stderr, T("%s: missing file operand\n"), applet);
         exit(1);
     }
     const char *dst = argv[argc - 1];
     struct stat dst_st;
     int dst_is_dir = (stat(dst, &dst_st) == 0 && S_ISDIR(dst_st.st_mode));
     if (num_args > 2 && !dst_is_dir) {
-        fprintf(stderr, "%s: target '%s' is not a directory\n", applet, dst);
+        fprintf(stderr, T("%s: target '%s' is not a directory\n"), applet, dst);
         exit(1);
     }
     for (int k = i; k < argc - 1; k++) {
@@ -912,7 +913,7 @@ static int applet_wc(int argc, char **argv, const char *applet) {
                 else if (argv[i][j] == 'w') opt_w = 1;
                 else if (argv[i][j] == 'c') opt_c = 1;
                 else {
-                    fprintf(stderr, "%s: invalid option -- '%c'\n", applet, argv[i][j]);
+                    fprintf(stderr, T("%s: invalid option -- '%c'\n"), applet, argv[i][j]);
                     exit(1);
                 }
             }
@@ -947,7 +948,7 @@ static int applet_wc(int argc, char **argv, const char *applet) {
         print_wc_row(opt_l, opt_w, opt_c, l, w, c, path);
     }
     if (num_files > 1) {
-        print_wc_row(opt_l, opt_w, opt_c, tot_l, tot_w, tot_c, "total");
+        print_wc_row(opt_l, opt_w, opt_c, tot_l, tot_w, tot_c, T("total"));
     }
     return 0;
 }
@@ -972,7 +973,7 @@ static int applet_head(int argc, char **argv, const char *applet) {
             } else if (isdigit((unsigned char)argv[i][1])) {
                 n_lines = atol(&argv[i][1]);
             } else {
-                fprintf(stderr, "%s: invalid option -- '%s'\n", applet, argv[i]);
+                fprintf(stderr, T("%s: invalid option -- '%s'\n"), applet, argv[i]);
                 exit(1);
             }
         } else {
@@ -1061,7 +1062,7 @@ static int applet_tail(int argc, char **argv, const char *applet) {
             } else if (isdigit((unsigned char)argv[i][1])) {
                 n_lines = atol(&argv[i][1]);
             } else {
-                fprintf(stderr, "%s: invalid option -- '%s'\n", applet, argv[i]);
+                fprintf(stderr, T("%s: invalid option -- '%s'\n"), applet, argv[i]);
                 exit(1);
             }
         } else {
@@ -1120,7 +1121,7 @@ static int applet_grep(int argc, char **argv, const char *applet) {
                 else if (argv[i][j] == 'n') opt_n = 1;
                 else if (argv[i][j] == 'c') opt_c = 1;
                 else {
-                    fprintf(stderr, "%s: invalid option -- '%c'\n", applet, argv[i][j]);
+                    fprintf(stderr, T("%s: invalid option -- '%c'\n"), applet, argv[i][j]);
                     exit(1);
                 }
             }
@@ -1129,7 +1130,7 @@ static int applet_grep(int argc, char **argv, const char *applet) {
         }
     }
     if (i >= argc) {
-        fprintf(stderr, "%s: missing pattern\n", applet);
+        fprintf(stderr, T("%s: missing pattern\n"), applet);
         exit(1);
     }
     const char *pattern = argv[i++];
@@ -1260,7 +1261,7 @@ static int applet_hexdump(int argc, char **argv, const char *applet) {
                 i++;
                 break;
             } else {
-                fprintf(stderr, "%s: invalid option -- '%s'\n", applet, argv[i]);
+                fprintf(stderr, T("%s: invalid option -- '%s'\n"), applet, argv[i]);
                 exit(1);
             }
         } else {
@@ -1354,7 +1355,7 @@ static int applet_seq(int argc, char **argv, const char *applet) {
     if (i < argc && strcmp(argv[i], "--") == 0) i++;
     int count = argc - i;
     if (count < 1 || count > 3) {
-        fprintf(stderr, "%s: extra or missing operand\n", applet);
+        fprintf(stderr, T("%s: extra or missing operand\n"), applet);
         exit(1);
     }
     long long first = 1;
@@ -1371,7 +1372,7 @@ static int applet_seq(int argc, char **argv, const char *applet) {
         last = atoll(argv[i + 2]);
     }
     if (step == 0) {
-        fprintf(stderr, "%s: zero step value\n", applet);
+        fprintf(stderr, T("%s: zero step value\n"), applet);
         exit(1);
     }
     if (step > 0) {
@@ -1409,7 +1410,7 @@ int main(int argc, char **argv) {
     const char *applet = get_applet_name(argv[0]);
     if (strcmp(applet, "fileutils") == 0) {
         if (argc < 2) {
-            fprintf(stderr, "fileutils: missing applet name\n");
+            fprintf(stderr, T("fileutils: missing applet name\n"));
             return 1;
         }
         argv++;
@@ -1436,6 +1437,6 @@ int main(int argc, char **argv) {
     if (strcmp(applet, "true") == 0) return applet_true(argc, argv, applet);
     if (strcmp(applet, "false") == 0) return applet_false(argc, argv, applet);
 
-    fprintf(stderr, "%s: applet not found\n", applet);
+    fprintf(stderr, T("%s: applet not found\n"), applet);
     return 1;
 }
