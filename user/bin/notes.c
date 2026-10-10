@@ -8,6 +8,7 @@
 
 #include <gui.h>
 #include <monis/i18n.h>
+#include <monis/utf8.h>
 #include <monis.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -143,14 +144,32 @@ static int total_lines(void)
 
 /* ---- caret movement and edits ---- */
 
-static void move_left(void)  { if (cur > 0) cur--; want_col = -1; caret_moved = 1; }
-static void move_right(void) { if (cur < D.len) cur++; want_col = -1; caret_moved = 1; }
+/* WP-290: the text is UTF-8; the caret, columns and deletions work on whole characters */
+static int col_of(int ls, int off) { return utf8_count(D.buf + ls, off - ls); }
+static int off_of_col(int ls, int le, int col)
+{
+    int o = ls;
+    while (col > 0 && o < le) {
+        uint32_t cp;
+        o += utf8_next(D.buf + o, le - o, &cp);
+        col--;
+    }
+    return o;
+}
+static int char_len_at(int off)
+{
+    uint32_t cp;
+    return utf8_next(D.buf + off, D.len - off, &cp);
+}
+
+static void move_left(void)  { if (cur > 0) cur = utf8_prev(D.buf, cur); want_col = -1; caret_moved = 1; }
+static void move_right(void) { if (cur < D.len) cur += char_len_at(cur); want_col = -1; caret_moved = 1; }
 static void move_home(void)  { cur = line_start(cur); want_col = -1; caret_moved = 1; }
 static void move_end(void)   { cur = line_end(cur); want_col = -1; caret_moved = 1; }
 
 static void move_vert(int dlines)
 {
-    int col = cur - line_start(cur);
+    int col = col_of(line_start(cur), cur);
     if (want_col < 0)
         want_col = col;
     int line = line_number_of(cur) + dlines;
@@ -158,10 +177,7 @@ static void move_vert(int dlines)
         line = 0;
     int nls = offset_of_line(line);
     int nle = line_end(nls);
-    int ncol = want_col;
-    if (nls + ncol > nle)
-        ncol = nle - nls;
-    cur = nls + ncol;
+    cur = off_of_col(nls, nle, want_col);
     caret_moved = 1;
 }
 
@@ -177,8 +193,9 @@ static void insert_text(const char *s, int n)
 static void do_backspace(void)
 {
     if (cur > 0) {
-        doc_delete(&D, cur - 1, 1);
-        cur--;
+        int p = utf8_prev(D.buf, cur);
+        doc_delete(&D, p, cur - p);
+        cur = p;
         modified = 1;
         want_col = -1;
         caret_moved = 1;
@@ -188,7 +205,7 @@ static void do_backspace(void)
 static void do_delete_fwd(void)
 {
     if (cur < D.len) {
-        doc_delete(&D, cur, 1);
+        doc_delete(&D, cur, char_len_at(cur));
         modified = 1;
         want_col = -1;
         caret_moved = 1;
@@ -208,9 +225,7 @@ static void click_at(int mx, int my, struct rect ta, int gutter_w, int cw, int l
     int col = col_off + (mx - ta.x - gutter_w) / cw;
     if (col < 0)
         col = 0;
-    if (ls + col > le)
-        col = le - ls;
-    cur = ls + col;
+    cur = off_of_col(ls, le, col);
     want_col = -1;
     caret_moved = 1;
 }
@@ -413,9 +428,10 @@ static void draw(struct ui *ui)
             move_vert(visible_rows);
         else if (k == WK_DELETE)
             do_delete_fwd();
-        else if (k >= 32 && k < 256) {
-            char ch = (char)k;
-            insert_text(&ch, 1);
+        else if (ui_char(ui)) {
+            char ch[4];
+            int n = utf8_encode(ui_char(ui), ch);
+            insert_text(ch, n);
         }
         if (ui_hover(ui, ta) && ui->pressed)
             click_at(ui->mx, ui->my, ta, gutter_w, cw, lh);
@@ -426,7 +442,7 @@ static void draw(struct ui *ui)
     nl = total_lines();
     int caret_line = line_number_of(cur);
     int caret_ls = line_start(cur);
-    int caret_col = cur - caret_ls;
+    int caret_col = col_of(caret_ls, cur);
 
     if (caret_moved) {
         if (caret_col < col_off)
@@ -462,13 +478,13 @@ static void draw(struct ui *ui)
         snprintf(numbuf, sizeof(numbuf), "%d", line + 1);
         int nw = text_width(&font_mono, numbuf);
         text_draw(&clip, ta.x + gutter_w - 8 - nw, y, &font_mono, numbuf, UI_DIM);
-        int linelen = le - ls;
-        if (col_off < linelen) {
-            int n = linelen - col_off;
+        int from = off_of_col(ls, le, col_off);
+        if (from < le) {
+            int n = le - from;
             if (n > 512)
-                n = 512;
+                n = utf8_trunc(D.buf + from, 512);       /* never cut a character in half */
             char tmp[513];
-            memcpy(tmp, D.buf + ls + col_off, n);
+            memcpy(tmp, D.buf + from, n);
             tmp[n] = 0;
             text_draw(&clip, ta.x + gutter_w, y, &font_mono, tmp, UI_TEXT);
         }
@@ -499,7 +515,7 @@ static void draw(struct ui *ui)
     snprintf(lc, sizeof(lc), T("Ln %d, Col %d"), caret_line + 1, caret_col + 1);
     text_draw(s, 10, ty, &font_ui, lc, UI_DIM);
     char cc[32];
-    snprintf(cc, sizeof(cc), T("%d chars"), D.len);
+    snprintf(cc, sizeof(cc), T("%d chars"), utf8_count(D.buf, D.len));
     text_draw(s, 160, ty, &font_ui, cc, UI_DIM);
     const char *msg = status_err[0] ? status_err : (modified ? T("Unsaved changes") : T("Saved"));
     uint32_t mc = status_err[0] ? UI_DANGER : UI_DIM;

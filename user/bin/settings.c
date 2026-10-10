@@ -8,6 +8,8 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <gui.h>
+#include <monis/utf8.h>
+#include <monis/keymap.h>
 #include <monis.h>
 #include <monis/wallpaper.h>
 #include <monis/tz.h>
@@ -30,7 +32,7 @@ static const int page_icons[PG_COUNT] = {
 
 static int cur_page = PG_SYSTEM;
 static int cur_wallpaper = 0;
-static int cur_keymap = KEYMAP_US;
+static int cur_keymap = KEYMAP_TR;          /* default: Turkish Q */
 static int cur_lang = LANG_TR;          /* lang= (WP-291): Turkish unless the file says "en" */
 static int show_icons = 0;
 static int show_clock = 1;
@@ -84,7 +86,12 @@ static void load_settings(void)
             if (cur_wallpaper < 0 || cur_wallpaper >= WALLPAPER_COUNT)
                 cur_wallpaper = 0;
         } else if (strncmp(line, "keymap=", 7) == 0) {
-            cur_keymap = strncmp(line + 7, "tr", 2) == 0 ? KEYMAP_TR : KEYMAP_US;
+            char kn[12];
+            snprintf(kn, sizeof kn, "%s", line + 7);
+            kn[strcspn(kn, "\r\n")] = 0;
+            int kl = kbd_layout_parse(kn);
+            if (kl >= 0)
+                cur_keymap = kl;
         } else if (strncmp(line, "lang=", 5) == 0) {
             cur_lang = i18n_from_code(line + 5);
         } else if (strncmp(line, "show_icons=", 11) == 0) {
@@ -116,7 +123,7 @@ static void save_settings(void)
     if (!f)
         return;
     fprintf(f, "wallpaper=%d\n", cur_wallpaper);
-    fprintf(f, "keymap=%s\n", cur_keymap == KEYMAP_TR ? "tr" : "us");
+    fprintf(f, "keymap=%s\n", kbd_layout_name(cur_keymap));
     fprintf(f, "lang=%s\n", i18n_code(cur_lang));
     fprintf(f, "show_icons=%d\n", show_icons);
     fprintf(f, "clock=%d\n", show_clock);
@@ -172,7 +179,7 @@ static int apply_only(void)
     FILE *f = fopen(SETTINGS_PATH, "r");
     if (f) {
         fclose(f);
-        ioctl(0, TIOCSKEYMAP, (unsigned long)cur_keymap);
+        ioctl(0, TIOCSKEYMAP, (unsigned long)cur_keymap | KEYMAP_SAVED);
     }
     sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)show_icons);
     sys_win_ctl(0, WINCTL_SHOW_CLOCK, (unsigned long)show_clock);
@@ -743,21 +750,7 @@ static void fmt_offset(char *out, size_t n, int off)
 
 static bool ci_has(const char *hay, const char *needle)
 {
-    size_t nl = strlen(needle);
-    for (; *hay; hay++) {
-        size_t i = 0;
-        while (i < nl && hay[i]) {
-            char a = hay[i], b = needle[i];
-            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-            if (a != b)
-                break;
-            i++;
-        }
-        if (i == nl)
-            return true;
-    }
-    return false;
+    return utf8_contains_fold(hay, needle);        /* WP-290 */
 }
 
 #define ZROW_H 40
@@ -930,10 +923,11 @@ static void page_time(struct cc *c)
     zone_picker(c, cur);
     text_draw(c->s, c->x + 4, c->y + 8, &font_caps, T("KEYBOARD LAYOUT"), THEME_TEXT_DIM);
     c->y += 34;
-    static const char *const labels[2] = { "English (US)", "Turkish (Q)" };
-    static const char *const descs[2] = { "QWERTY, the standard US layout", "Turkish Q layout with AltGr characters" };
-    static const int maps[2] = { KEYMAP_US, KEYMAP_TR };
-    for (int i = 0; i < 2; i++) {
+    static const char *const labels[3] = { "English (US)", "Turkish Q", "Turkish F" };
+    static const char *const descs[3] = { "QWERTY, the standard US layout", "The standard Turkish layout with AltGr characters",
+                                          "The Turkish F layout" };
+    static const int maps[3] = { KEYMAP_US, KEYMAP_TR, KEYMAP_TRF };
+    for (int i = 0; i < 3; i++) {
         struct rect row = card(c, 68, labels[i], descs[i], 60);
         bool sel = cur_keymap == maps[i];
         struct rect dot = { row.x + row.w - 20 - 22, row.y + (row.h - 22) / 2, 22, 22 };

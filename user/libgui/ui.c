@@ -1,6 +1,7 @@
 /* A small immediate-mode toolkit: every frame the program redraws its window
  * and asks each widget whether it was used. */
 #include <gui.h>
+#include <monis/utf8.h>
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -59,6 +60,7 @@ void ui_feed(struct ui *ui, const struct win_event *ev)
         break;
     case WEV_KEY:
         ui->key = ev->key;
+        ui->cp = ev->cp;
         ui->mods = ev->mods;
         break;
     case WEV_WHEEL:
@@ -99,6 +101,7 @@ void ui_end(struct ui *ui)
     ui->rpressed = false;
     ui->pressed = ui->released = ui->dbl = false;
     ui->key = 0;
+    ui->cp = 0;
     ui->wheel = 0;
     if (!ui->down)
         ui->active = 0;
@@ -185,20 +188,25 @@ bool ui_textbox(struct ui *ui, int id, struct rect r, char *buf, int cap, const 
     bool enter = false;
     if (ui_hover(ui, r))
         ui_cursor(ui, CURSOR_TEXT);
-    if (focused && ui->key && (!ui->modal || ui->in_modal)) {
+    if (focused && (ui->key || ui->cp) && (!ui->modal || ui->in_modal)) {
         int len = (int)strlen(buf);
         int k = ui->key;
         if (k == '\b' || k == 127) {
             if (len)
-                buf[len - 1] = 0;
+                buf[utf8_prev(buf, len)] = 0;               /* WP-290: one character */
             ui->key = 0;
         } else if (k == '\n' || k == '\r') {
             enter = true;
             ui->key = 0;
-        } else if (k >= 32 && k < 256 && k != 127 && len < cap - 1) {
-            buf[len] = (char)k;
-            buf[len + 1] = 0;
+        } else if (ui_char(ui)) {
+            char u[4];
+            int n = utf8_encode(ui_char(ui), u);
+            if (len + n < cap) {
+                memcpy(buf + len, u, (size_t)n);
+                buf[len + n] = 0;
+            }
             ui->key = 0;
+            ui->cp = 0;
         }
     }
     /* docs/design/rail.md #7: text fields are surface.raised, 1px line,

@@ -476,21 +476,48 @@ void text_glyph(struct surface *s, int x, int y, const struct font *f, uint8_t c
     draw_glyph_idx(s, x, y, f, ch, c);
 }
 
+static int glyph_index(const struct font *f, uint32_t cp);
+int utf8_next(const char *s, int n, uint32_t *cp);
+
+/* WP-290: all byte-string text functions decode UTF-8. A stray byte >= 0x80 that
+ * is not part of a valid sequence keeps its old meaning (code page 437 glyph). */
+static int str_glyph(const struct font *f, const char *s, int *used)
+{
+    uint8_t b = (uint8_t)*s;
+    if (b < 0x80) {
+        *used = 1;
+        return b;
+    }
+    uint32_t cp;
+    int n = (int)strnlen(s, 4);
+    int l = utf8_next(s, n, &cp);
+    if (cp == 0xFFFD && l == 1) {      /* legacy CP437 byte */
+        *used = 1;
+        return b;
+    }
+    *used = l;
+    return glyph_index(f, cp);
+}
+
 int text_width(const struct font *f, const char *str)
 {
-    int w = 0;
-    for (; *str; str++)
-        w += f->glyphs[(uint8_t)*str].adv;
+    int w = 0, l;
+    while (*str) {
+        w += f->glyphs[str_glyph(f, str, &l)].adv;
+        str += l;
+    }
     return w;
 }
 
 int text_draw_a(struct surface *s, int x, int y, const struct font *f, const char *str, uint32_t c, int alpha)
 {
-    int x0 = x;
-    for (; *str; str++) {
-        const struct glyph *g = &f->glyphs[(uint8_t)*str];
+    int x0 = x, l;
+    while (*str) {
+        int gi = str_glyph(f, str, &l);
+        str += l;
+        const struct glyph *g = &f->glyphs[gi];
         if (alpha >= 255) {
-            text_glyph(s, x, y, f, (uint8_t)*str, c);
+            draw_glyph_idx(s, x, y, f, gi, c);
         } else if (g->w) {
             const uint8_t *bits = f->bits + g->off;
             for (int r = 0; r < g->h; r++)
@@ -512,13 +539,15 @@ int text_draw_fit(struct surface *s, int x, int y, int maxw, const struct font *
     if (text_width(f, str) <= maxw)
         return text_draw(s, x, y, f, str, c);
     int dots = text_width(f, "...");
-    int w = 0, x0 = x;
-    for (; *str; str++) {
-        int adv = f->glyphs[(uint8_t)*str].adv;
+    int w = 0, x0 = x, l;
+    while (*str) {
+        int gi = str_glyph(f, str, &l);
+        int adv = f->glyphs[gi].adv;
         if (w + adv + dots > maxw)
             break;
-        text_glyph(s, x0 + w, y, f, (uint8_t)*str, c);
+        draw_glyph_idx(s, x0 + w, y, f, gi, c);
         w += adv;
+        str += l;
     }
     return w + text_draw(s, x0 + w, y, f, "...", c);
 }
@@ -565,6 +594,22 @@ static const struct { uint16_t cp; uint8_t byte; } cp437_rev[158] = {
     {0x2640,12}, {0x2642,11}, {0x2660,6}, {0x2663,5}, {0x2665,3}, {0x2666,4},
     {0x266A,13}, {0x266B,14},
 };
+
+/* CP437 byte (>= 0x80, or a symbol >= 0x10) for a code point, 0 if CP437 has none; used by the terminal */
+int cp437_from_cp(uint32_t cp)
+{
+    int lo = 0, hi = (int)(sizeof(cp437_rev) / sizeof(cp437_rev[0])) - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (cp437_rev[mid].cp == cp)
+            return cp437_rev[mid].byte >= 0x10 ? cp437_rev[mid].byte : 0;
+        if (cp437_rev[mid].cp < cp)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return 0;
+}
 
 int utf8_next(const char *s, int n, uint32_t *cp)
 {

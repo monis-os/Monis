@@ -3,6 +3,7 @@
  * sortable columns, file-type icons with coloured badges, image thumbnails, a
  * Trash, context menus and modal confirmation sheets. Built on libgui. */
 #include <gui.h>
+#include <monis/utf8.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -197,7 +198,7 @@ static int cmp_entry(const void *pa, const void *pb)
     case SORT_SIZE: r = a->size < b->size ? -1 : a->size > b->size; break;
     }
     if (!r)
-        r = strcasecmp(a->name, b->name);
+        r = utf8_cmp_tr(a->name, b->name);          /* WP-290: Turkish alphabetical order */
     else if (!sort_asc)
         r = -r;
     if (sort_key == SORT_NAME && !sort_asc)
@@ -207,11 +208,7 @@ static int cmp_entry(const void *pa, const void *pb)
 
 static bool contains_ci(const char *hay, const char *needle)
 {
-    size_t nl = strlen(needle);
-    for (; *hay; hay++)
-        if (strncasecmp(hay, needle, nl) == 0)
-            return true;
-    return nl == 0;
+    return utf8_contains_fold(hay, needle);        /* WP-290: ignores case and diacritics, Turkish i */
 }
 
 static void free_thumbs(void)

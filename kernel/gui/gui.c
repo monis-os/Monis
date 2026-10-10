@@ -18,6 +18,8 @@
 #include "net.h"
 #include "audio.h"
 #include <monis/theme.h>
+#include <monis/utf8.h>
+#include <monis/keymap.h>
 #include <monis/wallpaper.h>
 #include <monis/i18n.h>
 
@@ -528,7 +530,12 @@ static void render_cell(struct gwin *w, int col, int row, bool cursor)
     }
     int px = PAD_X + col * 8, py = PAD_Y + row * 16;
     gfx_fill(&w->content, px, py, 8, 16, bg);
-    if (ch >= 0xB0 && ch <= 0xDF) {
+    uint32_t slot_cp = ch < 0x20 ? term_cp_for_slot(ch) : 0;     /* WP-290: Turkish letters etc. */
+    if (slot_cp) {
+        char u[4];
+        int n = utf8_encode(slot_cp, u);
+        text_draw_utf8(&w->content, px, py, &font_mono, u, n, fg);
+    } else if (ch >= 0xB0 && ch <= 0xDF) {
         gfx_char_t(&w->content, px, py, ch, fg, 1, 255);        /* box drawing: pixel exact */
     } else if (ch > ' ') {
         text_glyph(&w->content, px, py, &font_mono, ch, fg);
@@ -1097,16 +1104,7 @@ void gui_close_focused(void)
 
 static bool contains_ci(const char *hay, const char *needle)
 {
-    for (; *hay; hay++) {
-        const char *h = hay, *n = needle;
-        while (*h && *n && (*h | 0x20) == (*n | 0x20)) {
-            h++;
-            n++;
-        }
-        if (!*n)
-            return true;
-    }
-    return !*needle;
+    return utf8_contains_fold(hay, needle);        /* WP-290: Turkish-aware, ignores diacritics */
 }
 
 /* a tiny integer expression evaluator for the inline calculator: + - * / and
@@ -1387,7 +1385,15 @@ static void launch_selected(void)
         char url[128];
         const char *q = cmdbar_query[0] == '?' ? cmdbar_query + 1 : cmdbar_query;
         while (*q == ' ') q++;
-        ksnprintf(url, sizeof url, "https://html.duckduckgo.com/html/?q=%s", q);
+        int ul = ksnprintf(url, sizeof url, "https://html.duckduckgo.com/html/?q=");
+        for (; *q && ul < (int)sizeof url - 4; q++) {                  /* percent-encode (UTF-8 bytes too) */
+            uint8_t ch = (uint8_t)*q;
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')
+                url[ul++] = (char)ch;
+            else
+                ul += ksnprintf(url + ul, 4, "%%%02X", ch);
+        }
+        url[ul] = 0;
         set_cmdbar(false);
         launch_app(APP_FIREFOX, url);       /* WP-227: Firefox is the only browser; it toasts if its files are missing */
         break;
@@ -1434,15 +1440,22 @@ void gui_menu_key(int key)
         add_damage(cmdbar_outer());
 }
 
-void gui_menu_char(char c)
+void gui_menu_char(uint32_t cp)
 {
     if (!cmdbar_open)
         return;
-    if (c == '\b' || c == 0x7F) {
-        if (cmdbar_len)
-            cmdbar_query[--cmdbar_len] = 0;
-    } else if ((uint8_t)c >= 32 && (uint8_t)c < 127 && cmdbar_len < (int)sizeof cmdbar_query - 1) {
-        cmdbar_query[cmdbar_len++] = c;
+    if (cp == '\b' || cp == 0x7F) {
+        if (cmdbar_len) {
+            cmdbar_len = utf8_prev(cmdbar_query, cmdbar_len);       /* a whole character */
+            cmdbar_query[cmdbar_len] = 0;
+        }
+    } else if (cp >= 32 && cp != 0x7F) {
+        char b[4];
+        int n = utf8_encode(cp, b);
+        if (cmdbar_len + n > (int)sizeof cmdbar_query - 1)
+            return;
+        memcpy(cmdbar_query + cmdbar_len, b, (size_t)n);
+        cmdbar_len += n;
         cmdbar_query[cmdbar_len] = 0;
     } else {
         return;
@@ -3839,6 +3852,31 @@ void gui_app_key(int key, uint32_t mods)
     memset(&ev, 0, sizeof ev);
     ev.type = WEV_KEY;
     ev.key = key;
+    ev.cp = (key > 0 && key < 0x100) ? (uint32_t)key : 0;
+    ev.layout = (uint32_t)keyboard_get_keymap();
+    ev.mods = mods;
+    push_event(&wins[f], &ev);
+}
+
+/* WP-290: a typed character as a Unicode code point. `key` carries it for ASCII (old apps) and is 0
+ * for everything else, so apps that only know bytes ignore characters they cannot draw. */
+void gui_app_char(uint32_t cp, uint32_t mods)
+{
+    if (boot.state)
+        return;
+    if (locked) {
+        gui_app_key((int)cp, mods);
+        return;
+    }
+    int f = focused();
+    if (f < 0 || wins[f].kind != WIN_APP)
+        return;
+    struct win_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = WEV_KEY;
+    ev.key = cp < 0x80 ? (int)cp : 0;
+    ev.cp = cp;
+    ev.layout = (uint32_t)keyboard_get_keymap();
     ev.mods = mods;
     push_event(&wins[f], &ev);
 }

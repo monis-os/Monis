@@ -25,6 +25,8 @@ struct term {
     int state, nparams;
     int params[8];
     bool priv;
+    uint32_t u8cp;                 /* UTF-8 sequence being assembled (WP-290) */
+    int u8need, u8len;
     const struct term_ops *ops;
     void *ctx;
 };

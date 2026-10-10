@@ -45,7 +45,8 @@ struct ui {
     struct window *win;
     int mx, my;
     bool down, pressed, released, dbl;
-    int key;                      /* WEV_KEY value this frame, 0 = none */
+    int key;                      /* WEV_KEY value this frame, 0 = none (also 0 for non-ASCII characters) */
+    uint32_t cp;                  /* WEV_KEY: Unicode code point typed this frame, 0 = none (WP-290) */
     uint32_t mods;                /* modifiers of the key event */
     uint32_t mmods;               /* modifiers at the last mouse press */
     int wheel;
@@ -63,6 +64,8 @@ bool ui_hover(struct ui *ui, struct rect r);
 bool ui_button(struct ui *ui, int id, struct rect r, const char *label, bool primary);
 bool ui_tool_button(struct ui *ui, int id, struct rect r, const struct image *icon, const char *label);
 bool ui_row(struct ui *ui, int id, struct rect r, bool selected);
+/* a printable typed character this frame (a Unicode code point), 0 if none */
+static inline uint32_t ui_char(const struct ui *ui) { return ui->cp >= 32 && ui->cp != 127 && (ui->mods & MOD_CTRL) == 0 ? ui->cp : 0; }
 bool ui_textbox(struct ui *ui, int id, struct rect r, char *buf, int cap, const char *placeholder);
 bool ui_toggle(struct ui *ui, int id, struct rect r, bool *value);
 bool ui_slider(struct ui *ui, int id, struct rect r, float *value, bool enabled);

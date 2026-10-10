@@ -5,6 +5,7 @@
 #include "term.h"
 #include "gui.h"
 #include "drivers.h"
+#include <monis/keymap.h>
 #include "fs.h"
 #include "sched.h"
 #include "mm.h"
@@ -152,12 +153,17 @@ void tty_input(struct tty *t, char c)
     case '\b':
     case 0x7F:
         if (t->line_len) {
+            /* WP-290: one character (a whole UTF-8 sequence) per Backspace */
+            while (t->line_len > 1 && ((uint8_t)t->line[t->line_len - 1] & 0xC0) == 0x80)
+                t->line_len--;
             t->line_len--;
             echo(t, "\b \b", 3);
         }
         return;
     case 0x15:                                   /* Ctrl+U: erase the line */
         while (t->line_len) {
+            while (t->line_len > 1 && ((uint8_t)t->line[t->line_len - 1] & 0xC0) == 0x80)
+                t->line_len--;
             t->line_len--;
             echo(t, "\b \b", 3);
         }
@@ -317,9 +323,11 @@ int tty_ioctl(struct file *f, uint64_t req, uint64_t arg)
         return 0;
     }
     case TIOCSKEYMAP:
-        if (arg > KEYMAP_TR)
+        if ((arg & 0xFF) > KEYMAP_TRF)
             return -EINVAL;
-        keyboard_set_keymap((int)arg);
+        if ((arg & KEYMAP_SAVED) && keyboard_keymap_forced())
+            return 0;                                  /* the boot option wins over the saved setting */
+        keyboard_set_keymap((int)(arg & 0xFF));
         tty_status_tick();
         return 0;
     case TIOCGKEYMAP:
@@ -345,7 +353,7 @@ void tty_status_tick(void)
                       " LumOS %s \xb3 %d tasks \xb3 %lu/%lu MiB free \xb3 up %lu:%02lu:%02lu \xb3 %s%s",
                       MONIS_VERSION, task_count(), (unsigned long)free_mb, (unsigned long)total_mb,
                       (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60), (unsigned long)(up % 60),
-                      keyboard_get_keymap() == KEYMAP_TR ? "TR" : "US",
+                      keyboard_get_keymap() == KEYMAP_TR ? "TR-Q" : keyboard_get_keymap() == KEYMAP_TRF ? "TR-F" : "US",
                       keyboard_caps_lock() ? " CAPS" : "");
     int cl = ksnprintf(clock, sizeof clock, "%04u-%02u-%02u %02u:%02u:%02u ",
                        tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);

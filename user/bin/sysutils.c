@@ -327,7 +327,9 @@ static int cmd_keymap(int argc, char **argv) {
         if (cur == KEYMAP_US) {
             puts("us");
         } else if (cur == KEYMAP_TR) {
-            puts("tr");
+            puts("trq");
+        } else if (cur == KEYMAP_TRF) {
+            puts("trf");
         } else {
             printf("unknown (%d)\n", cur);
         }
@@ -336,10 +338,12 @@ static int cmd_keymap(int argc, char **argv) {
     unsigned long map;
     if (strcmp(argv[1], "us") == 0 || strcmp(argv[1], "US") == 0) {
         map = KEYMAP_US;
-    } else if (strcmp(argv[1], "tr") == 0 || strcmp(argv[1], "TR") == 0) {
+    } else if (strcmp(argv[1], "tr") == 0 || strcmp(argv[1], "TR") == 0 || strcmp(argv[1], "trq") == 0) {
         map = KEYMAP_TR;
+    } else if (strcmp(argv[1], "trf") == 0) {
+        map = KEYMAP_TRF;
     } else {
-        fprintf(stderr, "keymap: unknown layout '%s' (expected 'us' or 'tr')\n", argv[1]);
+        fprintf(stderr, "keymap: unknown layout '%s' (expected us, trq or trf)\n", argv[1]);
         return 1;
     }
     if (ioctl(0, TIOCSKEYMAP, map) < 0) {

@@ -15,6 +15,8 @@
 #include <sys/wait.h>
 #include <monis/abi.h>
 #include <monis.h>
+#include <monis/utf8.h>
+#include <monis/keymap.h>
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -1498,11 +1500,173 @@ static void test_smp(void) {
     test_pass(name);
 }
 
+
+/* ------------------------------------------------------------------
+ * WP-290: UTF-8, Turkish case folding, keyboard layouts, UTF-8 file names
+ * ------------------------------------------------------------------ */
+static const struct { int layout, sc; uint16_t lvl[4]; int caps; } kbd_ref[] = {
+#include "selftest_kbd_ref.inc"
+};
+
+#define CHECK(cond, what) do { if (!(cond)) { snprintf(detail, sizeof detail, "%s", what); bad++; } } while (0)
+
+static void test_utf8_turkish(void) {
+    char detail[160] = "";
+    int bad = 0;
+    uint32_t cp;
+    /* decode: Turkish letters, ASCII, 4-byte, and the invalid forms */
+    CHECK(utf8_next("\xC4\x9F", 2, &cp) == 2 && cp == 0x11F, "decode g-breve");
+    CHECK(utf8_next("\xC4\xB0", 2, &cp) == 2 && cp == 0x130, "decode I-dot");
+    CHECK(utf8_next("\xE2\x82\xBA", 3, &cp) == 3 && cp == 0x20BA, "decode lira sign");
+    CHECK(utf8_next("\xF0\x9F\x98\x80", 4, &cp) == 4 && cp == 0x1F600, "decode 4-byte");
+    CHECK(utf8_next("\xC0\x80", 2, &cp) == 1 && cp == 0xFFFD, "overlong rejected");
+    CHECK(utf8_next("\xC4", 1, &cp) == 1 && cp == 0xFFFD, "truncated rejected");
+    CHECK(utf8_next("\xED\xA0\x80", 3, &cp) == 1 && cp == 0xFFFD, "surrogate rejected");
+    CHECK(utf8_next("\x80", 1, &cp) == 1 && cp == 0xFFFD, "stray continuation rejected");
+    CHECK(utf8_next("\xF4\x90\x80\x80", 4, &cp) == 1 && cp == 0xFFFD, "beyond U+10FFFF rejected");
+    /* encode round trip */
+    static const uint32_t samples[] = { 0x41, 0x7F, 0x80, 0xE7, 0x11E, 0x131, 0x15F, 0x7FF, 0x800, 0x20AC, 0x20BA, 0xFFFF, 0x10000, 0x10FFFF };
+    for (unsigned i = 0; i < sizeof samples / sizeof samples[0]; i++) {
+        char b[4];
+        int n = utf8_encode(samples[i], b);
+        CHECK(utf8_next(b, n, &cp) == n && cp == samples[i], "encode/decode round trip");
+    }
+    /* counting, stepping back, truncation */
+    const char *s = "\xC3\xA7\xC4\x9F\xC4\xB1\xC5\x9F";   /* c-cedilla g-breve dotless-i s-cedilla */
+    CHECK(utf8_count(s, -1) == 4, "utf8_count");
+    CHECK(utf8_prev(s, 8) == 6 && utf8_prev(s, 6) == 4 && utf8_prev(s, 2) == 0, "utf8_prev");
+    CHECK(utf8_trunc(s, 3) == 2 && utf8_trunc(s, 4) == 4 && utf8_trunc(s, 100) == 8 && utf8_trunc(s, 1) == 0, "utf8_trunc never cuts a character");
+    CHECK(utf8_valid(s, -1) && !utf8_valid("\xC4", -1), "utf8_valid");
+    /* Turkish case mapping */
+    CHECK(tr_lower('I') == 0x131 && tr_lower(0x130) == 'i', "I -> dotless i, I-dot -> i");
+    CHECK(tr_upper('i') == 0x130 && tr_upper(0x131) == 'I', "i -> I-dot, dotless i -> I");
+    CHECK(tr_lower(0xC7) == 0xE7 && tr_upper(0xE7) == 0xC7, "c-cedilla case");
+    CHECK(tr_lower(0x11E) == 0x11F && tr_upper(0x11F) == 0x11E, "g-breve case");
+    CHECK(tr_lower(0x15E) == 0x15F && tr_upper(0x15F) == 0x15E, "s-cedilla case");
+    CHECK(tr_lower(0xD6) == 0xF6 && tr_lower(0xDC) == 0xFC && tr_upper(0xFC) == 0xDC, "o/u diaeresis case");
+    CHECK(tr_lower('A') == 'a' && tr_upper('z') == 'Z' && tr_lower('5') == '5', "ASCII case");
+    /* folding match: ignores case and diacritics, i matches both i variants */
+    CHECK(utf8_contains_fold("\xC4\xB0stanbul", "i"), "i finds I-dot word");
+    CHECK(utf8_contains_fold("\xC4\xB0stanbul", "I"), "I finds I-dot word");
+    CHECK(utf8_contains_fold("g\xC3\xBCne\xC5\x9F", "gunes"), "gunes finds the s-cedilla word");
+    CHECK(utf8_contains_fold("I\xC5\x9F\xC4\xB1k", "isik"), "isik finds Isik");
+    CHECK(utf8_contains_fold("\xC3\x87" "ay", "cay") && utf8_contains_fold("Cay", "\xC3\xA7" "ay"), "c-cedilla both ways");
+    CHECK(utf8_contains_fold("abc", "") && !utf8_contains_fold("abc", "abd") && !utf8_contains_fold("ab", "abc"), "empty / non match");
+    /* alphabetical order */
+    CHECK(utf8_cmp_tr("c", "\xC3\xA7") < 0 && utf8_cmp_tr("\xC3\xA7", "d") < 0, "c < c-cedilla < d");
+    CHECK(utf8_cmp_tr("g", "\xC4\x9F") < 0 && utf8_cmp_tr("\xC4\x9F", "h") < 0, "g < g-breve < h");
+    CHECK(utf8_cmp_tr("h", "\xC4\xB1") < 0 && utf8_cmp_tr("\xC4\xB1", "i") < 0 && utf8_cmp_tr("i", "j") < 0, "h < dotless i < i < j");
+    CHECK(utf8_cmp_tr("o", "\xC3\xB6") < 0 && utf8_cmp_tr("\xC3\xB6", "p") < 0, "o < o-diaeresis < p");
+    CHECK(utf8_cmp_tr("s", "\xC5\x9F") < 0 && utf8_cmp_tr("\xC5\x9F", "t") < 0, "s < s-cedilla < t");
+    CHECK(utf8_cmp_tr("u", "\xC3\xBC") < 0 && utf8_cmp_tr("\xC3\xBC", "v") < 0, "u < u-diaeresis < v");
+    CHECK(utf8_cmp_tr("a", "B") < 0 && utf8_cmp_tr("abc", "abc") == 0 && utf8_cmp_tr("ab", "abc") < 0, "plain order");
+    /* terminal slots round trip */
+    static const uint32_t slotcps[] = { 0x11F, 0x11E, 0x15F, 0x15E, 0x131, 0x130, 0xC2, 0xCE, 0xDB, 0x20AC, 0x20BA };
+    for (unsigned i = 0; i < sizeof slotcps / sizeof slotcps[0]; i++) {
+        uint8_t cell = term_slot_for_cp(slotcps[i]);
+        CHECK(cell && term_cp_for_slot(cell) == slotcps[i], "terminal slot round trip");
+    }
+    if (bad) test_fail("UTF-8 decode/encode, Turkish case folding and collation", detail);
+    else test_pass("UTF-8 decode/encode, Turkish case folding and collation");
+}
+
+static void test_keyboard_layouts(void) {
+    char detail[160] = "";
+    int bad = 0;
+    /* every key of US, Turkish Q and Turkish F against the xkeyboard-config reference */
+    for (unsigned i = 0; i < sizeof kbd_ref / sizeof kbd_ref[0]; i++) {
+        int L = kbd_ref[i].layout, sc = kbd_ref[i].sc;
+        if (sc >= 0x47 && sc <= 0x53 && sc != 0x4A && sc != 0x4E)
+            continue;                                   /* keypad: covered below */
+        if (kbd_translate(L, sc, false, false, false, true) != kbd_ref[i].lvl[0] ||
+            kbd_translate(L, sc, true, false, false, true) != kbd_ref[i].lvl[1] ||
+            kbd_translate(L, sc, false, true, false, true) != kbd_ref[i].lvl[2] ||
+            kbd_translate(L, sc, true, true, false, true) != kbd_ref[i].lvl[3]) {
+            snprintf(detail, sizeof detail, "layout %d key %02x differs from the reference", L, sc);
+            bad++;
+        }
+        uint32_t withcaps = kbd_translate(L, sc, false, false, true, true);
+        uint32_t expect = kbd_ref[i].caps ? kbd_ref[i].lvl[1] : kbd_ref[i].lvl[0];
+        if (withcaps != expect) {
+            snprintf(detail, sizeof detail, "layout %d key %02x: Caps Lock level", L, sc);
+            bad++;
+        }
+    }
+    /* Turkish case rules and the AltGr set on Turkish Q (key 0x17 = I, 0x28 = i) */
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x17, false, false, false, true) == 0x131, "Q: dotless i on the I key");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x17, true, false, false, true) == 'I', "Q: Shift+dotless i = I");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x17, false, false, true, true) == 'I', "Q: Caps+dotless i = I");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x28, false, false, false, true) == 'i', "Q: i with dot");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x28, true, false, false, true) == 0x130, "Q: Shift+i = I-dot");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x28, false, false, true, true) == 0x130, "Q: Caps+i = I-dot");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x10, false, true, false, true) == '@', "Q: AltGr+Q = @");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x12, false, true, false, true) == 0x20AC, "Q: AltGr+E = euro");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x14, false, true, false, true) == 0x20BA, "Q: AltGr+T = lira");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x1A, false, false, false, true) == 0x11F && kbd_translate(LAYOUT_TRQ, 0x1A, true, false, false, true) == 0x11E, "Q: g-breve");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x1B, false, false, false, true) == 0xFC && kbd_translate(LAYOUT_TRQ, 0x1B, true, false, false, true) == 0xDC, "Q: u-diaeresis");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x27, false, false, false, true) == 0x15F && kbd_translate(LAYOUT_TRQ, 0x27, true, false, false, true) == 0x15E, "Q: s-cedilla");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x33, false, false, false, true) == 0xF6 && kbd_translate(LAYOUT_TRQ, 0x34, true, false, false, true) == 0xC7, "Q: o-diaeresis, C-cedilla");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x56, false, false, false, true) == '<' && kbd_translate(LAYOUT_TRQ, 0x56, true, false, false, true) == '>' &&
+          kbd_translate(LAYOUT_TRQ, 0x56, false, true, false, true) == '|', "Q: extra ISO key < > |");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x53, false, false, false, true) == ',' && kbd_translate(LAYOUT_TRQ, 0x4F, false, false, false, true) == '1', "Q: numpad");
+    CHECK(kbd_translate(LAYOUT_TRQ, 0x4F, false, false, false, false) == 0, "numpad with Num Lock off gives no character");
+    /* Turkish F */
+    CHECK(kbd_translate(LAYOUT_TRF, 0x10, false, false, false, true) == 'f' && kbd_translate(LAYOUT_TRF, 0x11, false, false, false, true) == 'g', "F: top row f g");
+    CHECK(kbd_translate(LAYOUT_TRF, 0x12, false, false, false, true) == 0x11F, "F: g-breve");
+    CHECK(kbd_translate(LAYOUT_TRF, 0x13, false, false, false, true) == 0x131 && kbd_translate(LAYOUT_TRF, 0x13, true, false, false, true) == 'I', "F: dotless i, Shift = I");
+    CHECK(kbd_translate(LAYOUT_TRF, 0x1F, true, false, false, true) == 0x130 && kbd_translate(LAYOUT_TRF, 0x1F, false, false, true, true) == 0x130, "F: i, Shift/Caps = I-dot");
+    CHECK(kbd_translate(LAYOUT_TRF, 0x10, false, true, false, true) == '@' && kbd_translate(LAYOUT_TRF, 0x20, false, true, false, true) == 0x20AC, "F: AltGr+F = @, AltGr+E = euro");
+    CHECK(kbd_translate(LAYOUT_TRF, 0x23, false, true, false, true) == 0x20BA, "F: AltGr+T = lira");
+    CHECK(kbd_translate(LAYOUT_TRF, 0x56, false, false, false, true) == '<', "F: extra ISO key");
+    /* US */
+    CHECK(kbd_translate(LAYOUT_US, 0x10, false, false, false, true) == 'q' && kbd_translate(LAYOUT_US, 0x10, true, false, false, true) == 'Q' &&
+          kbd_translate(LAYOUT_US, 0x10, false, false, true, true) == 'Q' && kbd_translate(LAYOUT_US, 0x02, true, false, true, true) == '!', "US letters and Caps Lock");
+    /* reverse lookup used by the Wayland bridge */
+    int lv = -1;
+    CHECK(kbd_reverse(LAYOUT_TRQ, 0x11F, &lv) == 0x1A && lv == 0, "reverse g-breve");
+    CHECK(kbd_reverse(LAYOUT_TRQ, 0x130, &lv) == 0x28 && lv == 1, "reverse I-dot");
+    CHECK(kbd_reverse(LAYOUT_TRQ, '@', &lv) == 0x10 && lv == 2, "reverse @ (AltGr)");
+    CHECK(kbd_reverse(LAYOUT_TRF, 0x20BA, &lv) == 0x23 && lv == 2, "reverse lira (F)");
+    CHECK(kbd_reverse(LAYOUT_US, 0x11F, &lv) < 0, "reverse of a missing character");
+    CHECK(kbd_layout_parse("us") == LAYOUT_US && kbd_layout_parse("tr") == LAYOUT_TRQ && kbd_layout_parse("trq") == LAYOUT_TRQ &&
+          kbd_layout_parse("trf") == LAYOUT_TRF && kbd_layout_parse("xx") < 0, "layout names");
+    if (bad) test_fail("keyboard layouts US / Turkish Q / Turkish F", detail);
+    else test_pass("keyboard layouts US / Turkish Q / Turkish F");
+}
+
+static void test_utf8_filenames(void) {
+    /* g-breve s-cedilla dotless-i I-dot c-cedilla o-diaeresis u-diaeresis */
+    const char *a = "/tmp/\xC4\x9F\xC5\x9F\xC4\xB1\xC4\xB0\xC3\xA7\xC3\xB6\xC3\xBC.txt";
+    const char *b = "/tmp/\xC4\xB0\xC5\x9Fyeri.txt";
+    unlink(a);
+    unlink(b);
+    int fd = open(a, O_CREAT | O_WRONLY | O_TRUNC, 0666);
+    if (fd < 0) { test_fail("UTF-8 file names", "create failed"); return; }
+    (void)write(fd, "x", 1);
+    close(fd);
+    bool listed = false;
+    DIR *d = opendir("/tmp");
+    struct dirent *e;
+    while (d && (e = readdir(d)) != NULL)
+        if (strcmp(e->d_name, a + 5) == 0)
+            listed = true;
+    if (d) closedir(d);
+    if (!listed) { unlink(a); test_fail("UTF-8 file names", "name not listed intact"); return; }
+    if (rename(a, b) != 0) { unlink(a); test_fail("UTF-8 file names", "rename failed"); return; }
+    struct stat st;
+    if (stat(b, &st) != 0 || stat(a, &st) == 0) { unlink(b); test_fail("UTF-8 file names", "stat after rename"); return; }
+    if (unlink(b) != 0 || stat(b, &st) == 0) { test_fail("UTF-8 file names", "unlink failed"); return; }
+    test_pass("UTF-8 file names: create, list, rename, delete");
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
 
     test_string();
+    test_utf8_turkish();
+    test_keyboard_layouts();
+    test_utf8_filenames();
     test_snprintf();
     test_malloc_stress();
     test_file_io();
