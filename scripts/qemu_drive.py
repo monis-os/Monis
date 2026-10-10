@@ -51,6 +51,37 @@ def key_for(ch):
     raise ValueError(f'no key for {ch!r}')
 
 
+SC_NAMES = {0x29: 'grave_accent', 0x0c: 'minus', 0x0d: 'equal', 0x1a: 'bracket_left', 0x1b: 'bracket_right',
+            0x27: 'semicolon', 0x28: 'apostrophe', 0x2b: 'backslash', 0x33: 'comma', 0x34: 'dot', 0x35: 'slash',
+            0x39: 'spc', 0x56: 'less', 0x1c: 'ret', 0x0f: 'tab'}
+for _i, _c in enumerate('1234567890'):
+    SC_NAMES[0x02 + _i] = _c
+for _row, _base in (('qwertyuiop', 0x10), ('asdfghjkl', 0x1e), ('zxcvbnm', 0x2c)):
+    for _i, _c in enumerate(_row):
+        SC_NAMES[_base + _i] = _c
+_LAYOUT_CACHE = {}
+
+
+def layout_key(lay, ch):
+    """qemu key name that types `ch` when the guest keyboard layout is `lay` (us, trq, trf); the
+    layout tables come from user/bin/selftest_kbd_ref.inc (generated from xkeyboard-config)."""
+    import re
+    if not _LAYOUT_CACHE:
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'user', 'bin', 'selftest_kbd_ref.inc')).read()
+        for m in re.finditer(r'\{ (\d), 0x([0-9A-F]{2}), \{ 0x([0-9A-F]+), 0x([0-9A-F]+), 0x([0-9A-F]+), 0x([0-9A-F]+) \}', src):
+            L = ['us', 'trq', 'trf'][int(m.group(1))]
+            sc = int(m.group(2), 16)
+            for lvl in range(4):
+                cp = int(m.group(3 + lvl), 16)
+                if cp and sc in SC_NAMES:
+                    _LAYOUT_CACHE.setdefault((L, chr(cp)), (sc, lvl))
+    if ch == chr(10):
+        return 'ret'
+    sc, lvl = _LAYOUT_CACHE[(lay, ch)]
+    k = SC_NAMES[sc]
+    return ('alt_r-' if lvl & 2 else '') + ('shift-' if lvl & 1 else '') + k
+
+
 def ppm_to_png(ppm_path, png_path):
     data = open(ppm_path, 'rb').read()
     parts = data.split(b'\n', 3)
@@ -179,6 +210,12 @@ def main():
             for ch in arg:
                 press(key_for(ch))
             press('ret')
+        elif op in ('ltype', 'lline'):       # ltype <us|trq|trf> <text>: type Unicode text with that layout
+            lay, _, txt = arg.partition(' ')   # active in the guest (WP-290); txt may use \n for Enter
+            for ch in txt.replace(chr(92) + 'n', chr(10)):
+                press(layout_key(lay, ch))
+            if op == 'lline':
+                press('ret')
         elif op == 'key':
             press(arg)
         elif op == 'mouse':

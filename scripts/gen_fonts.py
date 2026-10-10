@@ -210,9 +210,12 @@ def cp437(i):
     return bytes([i]).decode("cp437")
 
 
-def _render_char(font, ch, bits, glyphs):
+def _render_char(font, ch, bits, glyphs, adv_to=None):
     adv = int(round(font.getlength(ch)))
     x0, y0, x1, y1 = font.getbbox(ch)
+    if adv_to is not None:          # fallback glyph from another face: centre it in the cell of this font
+        x0 += (adv_to - adv) // 2
+        adv = adv_to
     w, h = max(0, x1 - x0), max(0, y1 - y0)
     if w == 0 or h == 0 or ch == " ":
         glyphs.append((len(bits), 0, 0, 0, 0, adv))
@@ -240,9 +243,18 @@ def render(name, fname, size, out, extended, charset=None):
     extra_cps = []
     if extended:
         cov = read_cmap(path)
-        extra_cps = [cp for cp in extra_codepoints() if cp in cov and (charset is None or chr(cp) in charset)]
+        # WP-290: JetBrains Mono has no Turkish lira sign U+20BA: borrow it from Inter in the mono cell
+        fb = None
+        if "JetBrains" in fname:
+            fb_path = find_font("Inter-Regular.ttf")
+            fb = (ImageFont.truetype(fb_path, size), read_cmap(fb_path))
+        extra_cps = [cp for cp in extra_codepoints()
+                     if (cp in cov or (fb and cp in fb[1] and cp == 0x20BA)) and (charset is None or chr(cp) in charset)]
         for cp in extra_cps:
-            _render_char(font, chr(cp), bits, glyphs)
+            if cp in cov:
+                _render_char(font, chr(cp), bits, glyphs)
+            else:
+                _render_char(fb[0], chr(cp), bits, glyphs, adv_to=int(round(font.getlength("0"))))
 
     nglyphs = 256 + len(extra_cps)
     out.write(f"static const uint8_t {name}_bits[{max(1, len(bits))}] = {{\n")
