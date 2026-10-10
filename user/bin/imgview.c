@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <monis.h>
+#include <monis/i18n.h>
 
 static struct bitmap orig, scaled;
 static int scaled_for_w, scaled_for_h;
@@ -91,7 +92,7 @@ int main(int argc, char **argv)
     struct window w;
     struct ui ui = { 0 };
     char title[96];
-    snprintf(title, sizeof title, "Image - %s", base);
+    snprintf(title, sizeof title, T("Image - %s"), base);
     int ww = orig.w + 32 > 960 ? 960 : orig.w + 32;
     int wh = orig.h + 36 + 32 > 640 ? 640 : orig.h + 36 + 32;
     if (ww < 480) ww = 480;

@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <monis.h>
 #include <ctype.h>
+#include <monis/i18n.h>
 
 enum EditorKey {
     KEY_NONE = 0,
@@ -453,10 +454,10 @@ static char *editor_prompt(editor_t *ed, const char *prompt);
 
 static int editor_save(editor_t *ed) {
     if (!ed->filename) {
-        char *new_name = editor_prompt(ed, "Save as: ");
+        char *new_name = editor_prompt(ed, T("Save as: "));
         if (!new_name || new_name[0] == '\0') {
             free(new_name);
-            editor_set_status_msg(ed, "Save canceled");
+            editor_set_status_msg(ed, "%s", T("Save canceled"));
             return -1;
         }
         ed->filename = new_name;
@@ -464,7 +465,7 @@ static int editor_save(editor_t *ed) {
 
     int fd = open(ed->filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
-        editor_set_status_msg(ed, "Error: cannot open file for saving");
+        editor_set_status_msg(ed, "%s", T("Error: cannot open file for saving"));
         return -1;
     }
 
@@ -474,19 +475,19 @@ static int editor_save(editor_t *ed) {
             ssize_t w = write(fd, l->chars, l->len);
             if (w != l->len) {
                 close(fd);
-                editor_set_status_msg(ed, "Error writing file");
+                editor_set_status_msg(ed, "%s", T("Error writing file"));
                 return -1;
             }
         }
         if (write(fd, "\n", 1) != 1) {
             close(fd);
-            editor_set_status_msg(ed, "Error writing file");
+            editor_set_status_msg(ed, "%s", T("Error writing file"));
             return -1;
         }
     }
     close(fd);
     ed->modified = 0;
-    editor_set_status_msg(ed, "Wrote %d lines", ed->num_lines);
+    editor_set_status_msg(ed, T("Wrote %d lines"), ed->num_lines);
     return 0;
 }
 
@@ -561,13 +562,13 @@ static void editor_refresh_screen(editor_t *ed) {
             len++;
         }
     } else {
-        const char *fname = ed->filename ? ed->filename : "[New File]";
-        const char *mod = ed->modified ? " [Modified]" : "";
+        const char *fname = ed->filename ? ed->filename : T("[New File]");
+        const char *mod = ed->modified ? T(" [Modified]") : "";
 
         char rstatus[64];
-        int rlen = snprintf(rstatus, sizeof(rstatus), "Ln %d, Col %d  %d %s",
+        int rlen = snprintf(rstatus, sizeof(rstatus), T("Ln %d, Col %d  %d %s"),
                             ed->cy + 1, ed->rx + 1, ed->num_lines,
-                            ed->num_lines == 1 ? "line" : "lines");
+                            ed->num_lines == 1 ? T("line") : T("lines"));
 
         char lstatus[192];
         int llen;
@@ -593,7 +594,7 @@ static void editor_refresh_screen(editor_t *ed) {
     abuf_append(&ab, "\x1b[0m\x1b[K\r\n", 9);
 
     /* Help line */
-    const char *help = "^S Save  ^Q Quit  ^K Cut  ^U Paste  ^F Find  ^G Goto";
+    const char *help = T("^S Save  ^Q Quit  ^K Cut  ^U Paste  ^F Find  ^G Goto");
     int hlen = strlen(help);
     if (hlen > ed->screen_cols) hlen = ed->screen_cols;
     abuf_append(&ab, help, hlen);
@@ -664,7 +665,7 @@ static char *editor_prompt(editor_t *ed, const char *prompt) {
 static char last_find[128] = "";
 
 static void editor_find(editor_t *ed) {
-    char *query = editor_prompt(ed, "Find: ");
+    char *query = editor_prompt(ed, T("Find: "));
     if (!query) return;
 
     if (query[0] == '\0') {
@@ -716,14 +717,14 @@ static void editor_find(editor_t *ed) {
         ed->cx = match_x;
         editor_set_status_msg(ed, "");
     } else {
-        editor_set_status_msg(ed, "Not found: %s", query);
+        editor_set_status_msg(ed, T("Not found: %s"), query);
     }
     free(query);
 }
 
 /* Ctrl+G Goto line */
 static void editor_goto(editor_t *ed) {
-    char *input = editor_prompt(ed, "Goto line: ");
+    char *input = editor_prompt(ed, T("Goto line: "));
     if (!input) return;
     if (input[0] != '\0') {
         int line = atoi(input);
@@ -793,7 +794,7 @@ static int editor_process_key(editor_t *ed) {
         case 17: /* Ctrl+Q */
             if (ed->modified && ed->quit_warn == 0) {
                 ed->quit_warn = 1;
-                editor_set_status_msg(ed, "Warning: unsaved changes! Press Ctrl+Q again to quit");
+                editor_set_status_msg(ed, "%s", T("Warning: unsaved changes! Press Ctrl+Q again to quit"));
                 return 1;
             }
             return 0;

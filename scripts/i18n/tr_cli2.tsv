@@ -67,7 +67,7 @@ wget: malformed redirect Location '%s'\n	wget: bozuk yönlendirme adresi '%s'\n
 wget: cannot open %s: %s\n	wget: %s açılamıyor: %s\n
 %llu bytes received, saved to '%s'\n	%llu bayt alındı, '%s' dosyasına kaydedildi\n
 (no networks found)\n	(ağ bulunamadı)\n
-Password: 	Parola: 
+Password: 	Parola:\x20
 no card	kart yok
 idle	boşta
 scanning	taranıyor

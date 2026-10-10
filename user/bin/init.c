@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <monis.h>
+#include <monis/i18n.h>
 
 static void cat(const char *path)
 {
@@ -27,13 +28,13 @@ static int run(char *const argv[])
     fflush(stdout);
     pid_t pid = fork();
     if (pid < 0) {
-        printf("init: fork failed\n");
+        printf("%s", T("init: fork failed\n"));
         return -1;
     }
     if (pid == 0) {
         setpgid(0, 0);
         execv(argv[0], argv);
-        printf("init: cannot run %s\n", argv[0]);
+        printf(T("init: cannot run %s\n"), argv[0]);
         _exit(127);
     }
     int status = 0;
@@ -114,11 +115,11 @@ int main(void)
     }
 
     for (;;) {
-        printf("\x1b[1;36mWelcome to LumOS!\x1b[0m\n");
+        printf("\x1b[1;36m%s\x1b[0m\n", T("Welcome to LumOS!"));
         cat("/etc/motd");
         char *args[] = { "/bin/sh", NULL };
         int st = run(args);
-        printf("\n\x1b[1;33m[init]\x1b[0m the shell exited (status %d); starting a new one\n\n", st);
+        printf("\n\x1b[1;33m[init]\x1b[0m "); printf(T("the shell exited (status %d); starting a new one\n\n"), st);
         msleep(300);
     }
 }

@@ -7,11 +7,12 @@
  */
 #include <stdio.h>
 #include <gui.h>
+#include <monis/i18n.h>
 
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: notify <title> [body]\n");
+        fprintf(stderr, "%s", T("usage: notify <title> [body]\n"));
         return 1;
     }
     win_notify(NULL, argv[1], argc > 2 ? argv[2] : "");

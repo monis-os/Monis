@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <monis/i18n.h>
 
 static const double PI = 3.14159265358979323846;
 static const double LN2 = 0.69314718055994530942;
@@ -205,7 +206,7 @@ static double number(void)
 static double call(const char *name, double x)
 {
     if (!strcmp(name, "sqrt")) {
-        if (x < 0) fail("square root of a negative number");
+        if (x < 0) fail(T("square root of a negative number"));
         return m_sqrt(x);
     }
     if (!strcmp(name, "sin"))   return m_sin(x);
@@ -217,7 +218,7 @@ static double call(const char *name, double x)
     if (!strcmp(name, "ceil"))  return m_ceil(x);
     if (!strcmp(name, "round")) return m_floor(x + 0.5);
     if (!strcmp(name, "ln") || !strcmp(name, "log")) {
-        if (x <= 0) fail("logarithm of a non-positive number");
+        if (x <= 0) fail(T("logarithm of a non-positive number"));
         double r = m_ln(x);
         return !strcmp(name, "log") ? r / 2.302585092994046 : r;
     }
@@ -237,7 +238,7 @@ static double primary(void)
         if (*p == ')')
             p++;
         else
-            fail("missing ')'");
+            fail(T("missing ')'"));
         return v;
     }
     if (isdigit((unsigned char)*p) || *p == '.')
@@ -256,7 +257,7 @@ static double primary(void)
             if (*p == ')')
                 p++;
             else
-                fail("missing ')'");
+                fail(T("missing ')'"));
             return call(name, arg);
         }
         if (!strcmp(name, "pi")) return PI;
@@ -268,9 +269,9 @@ static double primary(void)
         return 0;
     }
     if (*p)
-        fail("unexpected character");
+        fail(T("unexpected character"));
     else
-        fail("unexpected end of expression");
+        fail(T("unexpected end of expression"));
     return 0;
 }
 
@@ -312,7 +313,7 @@ static double term(void)
         if (op == '*') {
             v *= r;
         } else if (r == 0) {
-            fail("division by zero");
+            fail(T("division by zero"));
         } else if (op == '/') {
             v /= r;
         } else {
@@ -339,9 +340,9 @@ static int evaluate(const char *text)
     double v = expr();
     skip();
     if (!failed && *p && *p != '\n')
-        fail("unexpected input after the expression");
+        fail(T("unexpected input after the expression"));
     if (failed) {
-        fprintf(stderr, "\x1b[1;31merror:\x1b[0m %s\n", failmsg);
+        fprintf(stderr, "\x1b[1;31m%s:\x1b[0m %s\n", T("error"), failmsg);
         return 1;
     }
     ans = v;
@@ -361,7 +362,7 @@ int main(int argc, char **argv)
     }
     bool tty = isatty(0);
     if (tty)
-        printf("calc - type an expression, 'help' or 'quit'.\n");
+        printf("%s", T("calc - type an expression, 'help' or 'quit'.\n"));
     char line[512];
     for (;;) {
         if (tty) {
@@ -378,8 +379,8 @@ int main(int argc, char **argv)
         if (!strncmp(s, "quit", 4) || !strncmp(s, "exit", 4) || !strcmp(s, "q\n"))
             break;
         if (!strncmp(s, "help", 4)) {
-            printf("operators: + - * / %% ^ ( )   functions: sqrt sin cos tan abs ln log exp\n"
-                   "floor ceil round   constants: pi e ans   example: 2^10 + sqrt(2) * pi\n");
+            printf(T("operators: + - * / %% ^ ( )   functions: sqrt sin cos tan abs ln log exp\n"
+                          "floor ceil round   constants: pi e ans   example: 2^10 + sqrt(2) * pi\n"));
             continue;
         }
         evaluate(s);

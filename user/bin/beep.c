@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <monis.h>
 #include <monis/abi.h>
+#include <monis/i18n.h>
 
 #define RATE 48000
 
@@ -15,12 +16,12 @@ int main(int argc, char **argv)
     int freq = argc > 1 ? atoi(argv[1]) : 440;
     int ms = argc > 2 ? atoi(argv[2]) : 200;
     if (freq < 20 || freq > 20000 || ms < 1 || ms > 60000) {
-        fprintf(stderr, "usage: beep [freq 20..20000] [ms 1..60000]\n");
+        fprintf(stderr, "%s", T("usage: beep [freq 20..20000] [ms 1..60000]\n"));
         return 1;
     }
     struct audio_info ai;
     if (audio(AUDIO_INFO, (long)&ai, 0) < 0 || ai.state == AUDIO_S_NONE) {
-        fprintf(stderr, "beep: no audio device\n");
+        fprintf(stderr, "%s", T("beep: no audio device\n"));
         return 1;
     }
     long total = (long)RATE * ms / 1000;

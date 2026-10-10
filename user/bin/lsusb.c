@@ -2,6 +2,7 @@
  * Line format: CONTROLLER PORT SPEED VVVV:PPPP CC DRIVER NAME   ("-" = no driver) */
 #include <stdio.h>
 #include <string.h>
+#include <monis/i18n.h>
 
 static const char *class_name(unsigned c)
 {
@@ -25,7 +26,7 @@ int main(void)
 {
     FILE *f = fopen("/proc/usb", "r");
     if (!f) {
-        fprintf(stderr, "lsusb: cannot read /proc/usb\n");
+        fprintf(stderr, "%s", T("lsusb: cannot read /proc/usb\n"));
         return 1;
     }
     char line[200];
@@ -43,6 +44,6 @@ int main(void)
     }
     fclose(f);
     if (!n)
-        printf("(no USB devices)\n");
+        printf("%s", T("(no USB devices)\n"));
     return 0;
 }

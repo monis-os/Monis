@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <monis/i18n.h>
 
 static const struct { unsigned id; const char *name; } vendors[] = {
     { 0x8086, "Intel" },        { 0x168c, "Atheros/Qualcomm" }, { 0x14e4, "Broadcom" },
@@ -25,7 +26,7 @@ int main(void)
 {
     FILE *f = fopen("/proc/pci", "r");
     if (!f) {
-        fprintf(stderr, "lspci: cannot read /proc/pci\n");
+        fprintf(stderr, "%s", T("lspci: cannot read /proc/pci\n"));
         return 1;
     }
     char line[160];
@@ -38,7 +39,7 @@ int main(void)
             continue;
         int is_wifi = !strncmp(cls, "0280", 4);
         printf("%-8s %04x:%04x %-16s %-6s %-18s %s%s%s\n", slot, vid, did, vendor_name(vid), cls, type,
-               strcmp(drv, "-") ? drv : "no driver", is_wifi ? "   <- Wi-Fi" : "",
+               strcmp(drv, "-") ? drv : T("no driver"), is_wifi ? "   <- Wi-Fi" : "",
                "");
         if (svid || sdid)
             printf("         subsystem %04x:%04x\n", svid, sdid);
@@ -46,9 +47,9 @@ int main(void)
         wifi += is_wifi;
     }
     fclose(f);
-    printf("%d PCI function%s", n, n == 1 ? "" : "s");
+    printf(n == 1 ? T("%d PCI function") : T("%d PCI functions"), n);
     if (!wifi)
-        printf("; no wireless (0x0280) device found: check Fn+F2 / BIOS WLAN switch");
+        printf("%s", T("; no wireless (0x0280) device found: check Fn+F2 / BIOS WLAN switch"));
     printf("\n");
     return 0;
 }

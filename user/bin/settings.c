@@ -813,11 +813,15 @@ static void zone_picker(struct cc *c, const char *cur)
     for (int k = 0; k < nvis; k++) {
         if (vis[k] < 0) {
             if (y + ZHEAD_H > lr.y && y < lr.y + lr.h) {
-                char up[16];
-                snprintf(up, sizeof up, "%s", zregions[-vis[k] - 1]);
-                for (char *p = up; *p; p++)
-                    if (*p >= 'a' && *p <= 'z')
-                        *p = (char)(*p - 32);
+                char up[48];
+                const char *rn = T(zregions[-vis[k] - 1]);
+                int uo = 0;
+                for (int ui = 0; rn[ui] && uo < (int)sizeof up - 5;) {      /* Turkish-aware upper case */
+                    uint32_t cp;
+                    ui += utf8_next(rn + ui, (int)strlen(rn + ui), &cp);
+                    uo += utf8_encode(tr_upper(cp), up + uo);
+                }
+                up[uo] = 0;
                 text_draw(&lc, lr.x + 14, y + 12, &font_caps, up, THEME_TEXT_DIM);
             }
             y += ZHEAD_H;
@@ -834,7 +838,7 @@ static void zone_picker(struct cc *c, const char *cur)
             text_draw_fit(&lc, row.x + 14, ty, row.w - 250, &font_ui, z->city, sel ? THEME_TEXT_HI : THEME_TEXT);
             int cw = text_width(&font_ui, z->city);
             if (z->country[0] && cw < row.w - 330)
-                text_draw_fit(&lc, row.x + 14 + cw + 12, ty, row.w - 250 - cw - 12, &font_ui, z->country, THEME_TEXT_DIM);
+                text_draw_fit(&lc, row.x + 14 + cw + 12, ty, row.w - 250 - cw - 12, &font_ui, T(z->country), THEME_TEXT_DIM);
             char ob[24];
             fmt_offset(ob, sizeof ob, z->off);
             int ow = text_width(&font_ui, ob);

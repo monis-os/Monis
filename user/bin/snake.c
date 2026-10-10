@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <monis.h>
 #include <monis/abi.h>
+#include <monis/i18n.h>
 
 #define ARENA_LEFT 11
 #define ARENA_TOP  3
@@ -197,8 +198,8 @@ static void spawn_food(void) {
 static void draw_score(int cur_score, int best, int delay_ms) {
     (void)delay_ms;
     char left[32], right[32], line[96];
-    snprintf(left, sizeof(left), "Score: %d", cur_score);
-    snprintf(right, sizeof(right), "High Score: %d", best);
+    snprintf(left, sizeof(left), T("Score: %d"), cur_score);
+    snprintf(right, sizeof(right), T("High Score: %d"), best);
     int total = ARENA_W + 2;
     int gap = total - (int)strlen(left) - (int)strlen(right);
     if (gap < 1) gap = 1;
@@ -274,7 +275,7 @@ static void handle_pause(int delay_ms) {
 
 static int show_game_over(void) {
     char msg[128];
-    snprintf(msg, sizeof(msg), "GAME OVER - score %d - press r to play again or q to quit", score);
+    snprintf(msg, sizeof(msg), T("GAME OVER - score %d - press r to play again or q to quit"), score);
     int col = (80 - (int)strlen(msg)) / 2 + 1;
     if (col < 1) col = 1;
     printf("\033[11;%dH\033[1;31m%s\033[0m", col, msg);

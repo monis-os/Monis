@@ -11,6 +11,7 @@
 #include <monis.h>
 #include <monis/tz.h>
 #include <http.h>
+#include <monis/i18n.h>
 
 #define NTP_UNIX_DELTA 2208988800ULL
 #define RESYNC_MS      (6ULL * 3600 * 1000)
@@ -212,8 +213,8 @@ static bool detect_zone(const struct netinfo *ni)
             *c = ' ';
     struct win_notify wn;
     memset(&wn, 0, sizeof wn);
-    snprintf(wn.title, sizeof wn.title, "Date and time");
-    snprintf(msg, sizeof msg, "Time zone set to %s (detected automatically)", disp);
+    snprintf(wn.title, sizeof wn.title, T("Date and time"));
+    snprintf(msg, sizeof msg, T("Time zone set to %s (detected automatically)"), disp);
     snprintf(wn.body, sizeof wn.body, "%s", msg);
     sys_win_ctl(0, WINCTL_NOTIFY, (unsigned long)&wn);
     return true;
