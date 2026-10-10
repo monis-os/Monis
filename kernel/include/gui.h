@@ -27,7 +27,7 @@ void gui_notify_sound(const char *title, const char *body, uint32_t accent, int 
 void gui_volume_key(int dir);   /* +1 / -1 / 0 = mute (keyboard, WP-228) */
 bool gui_menu_open(void);
 void gui_menu_key(int key);
-void gui_menu_char(char c);
+void gui_menu_char(uint32_t cp);
 void gui_alttab(int dir);            /* Alt+Tab (+1) / Alt+Shift+Tab (-1) */
 void gui_alt_released(void);         /* Alt let go: commit the Alt+Tab choice */
 void gui_show_desktop(void);         /* Super+D */
@@ -47,5 +47,6 @@ int gui_app_present(int id, const struct win_blit *b);
 int gui_app_event(int id, struct win_event *ev, int timeout_ms);
 int gui_app_ctl(int id, int op, uint64_t arg);
 void gui_app_key(int key, uint32_t mods);
+void gui_app_char(uint32_t cp, uint32_t mods);   /* a typed character (Unicode code point) */
 void gui_app_seq(const char *seq, uint32_t mods);
 void gui_process_exit(int pid);

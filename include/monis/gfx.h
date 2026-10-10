@@ -138,6 +138,7 @@ void text_glyph(struct surface *s, int x, int y, const struct font *f, uint8_t c
 int utf8_next(const char *s, int n, uint32_t *cp);   /* one UTF-8 sequence from s (n >= 1 bytes
                                                        * available); returns bytes consumed (>= 1);
                                                        * invalid/truncated -> consumes 1 byte, yields U+FFFD */
+int cp437_from_cp(uint32_t cp);                     /* terminal: CP437 glyph byte for a code point, 0 if none */
 int text_width_utf8(const struct font *f, const char *s, int n);    /* n < 0: NUL-terminated */
 int text_draw_utf8(struct surface *s, int x, int y, const struct font *f, const char *str, int n,
                     uint32_t c);                     /* y = line top; returns x after the text */

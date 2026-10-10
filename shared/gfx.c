@@ -595,6 +595,22 @@ static const struct { uint16_t cp; uint8_t byte; } cp437_rev[158] = {
     {0x266A,13}, {0x266B,14},
 };
 
+/* CP437 byte (>= 0x80, or a symbol >= 0x10) for a code point, 0 if CP437 has none; used by the terminal */
+int cp437_from_cp(uint32_t cp)
+{
+    int lo = 0, hi = (int)(sizeof(cp437_rev) / sizeof(cp437_rev[0])) - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (cp437_rev[mid].cp == cp)
+            return cp437_rev[mid].byte >= 0x10 ? cp437_rev[mid].byte : 0;
+        if (cp437_rev[mid].cp < cp)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return 0;
+}
+
 int utf8_next(const char *s, int n, uint32_t *cp)
 {
     uint8_t b0 = (uint8_t)s[0];

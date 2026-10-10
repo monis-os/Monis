@@ -15,6 +15,7 @@
 #include "audio.h"
 #include "linux.h"
 #include <monis/tz.h>
+#include <monis/keymap.h>
 
 #define MAX_ARGS  32
 #define ARG_BYTES 4096
@@ -350,7 +351,7 @@ SYSCALL(sys_sysinfo)
     strlcpy(si->cpu_vendor, cpu.vendor, sizeof si->cpu_vendor);
     strlcpy(si->cpu_brand, cpu.brand, sizeof si->cpu_brand);
     strlcpy(si->cmdline, bootinfo.cmdline, sizeof si->cmdline);
-    strlcpy(si->keymap, keyboard_get_keymap() == KEYMAP_TR ? "tr" : "us", sizeof si->keymap);
+    strlcpy(si->keymap, kbd_layout_name(keyboard_get_keymap()), sizeof si->keymap);
     si->flags = gui_active() ? SYSINFO_GUI : 0;
     si->screen_w = fb_present() ? (uint32_t)fb_width() : 80;
     si->screen_h = fb_present() ? (uint32_t)fb_height() : 25;

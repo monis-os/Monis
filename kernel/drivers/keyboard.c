@@ -1,69 +1,20 @@
-/* PS/2 keyboard (scancode set 1 via the 8042's translation), US and Turkish Q
- * layouts. Keys go to the focused terminal; a few shortcuts drive the desktop. */
+/* PS/2 keyboard (scancode set 1 via the 8042's translation). Layouts (US, Turkish Q, Turkish F)
+ * come from the shared tables in shared/keymap.c and produce Unicode code points; keys go to the
+ * focused terminal as UTF-8; a few shortcuts drive the desktop. */
 #include "drivers.h"
 #include "tty.h"
 #include "gui.h"
 #include "arch.h"
 #include "lib.h"
 #include "multiboot2.h"
+#include <monis/keymap.h>
+#include <monis/utf8.h>
 
 static bool shift_l, shift_r, ctrl, alt, altgr, caps, num = true, e0;
 static bool super_down, super_used;     /* Windows key held / used in a combo */
-static int keymap = KEYMAP_US;
-
-static const char us_normal[128] = {
-    [0x01] = 27,
-    [0x02] = '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
-    [0x0F] = '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
-    [0x1E] = 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',
-    [0x2B] = '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/',
-    [0x37] = '*', [0x39] = ' ',
-    [0x47] = '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', '.',
-    [0x56] = '\\',
-};
-
-static const char us_shift[128] = {
-    [0x01] = 27,
-    [0x02] = '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b',
-    [0x0F] = '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n',
-    [0x1E] = 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~',
-    [0x2B] = '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?',
-    [0x37] = '*', [0x39] = ' ',
-    [0x47] = '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', '.',
-    [0x56] = '|',
-};
-
-/* Turkish Q. Letters missing from code page 437 fall back to plain Latin ones:
- * g for g-breve, s for s-cedilla, i/I for the dotless/dotted pair. */
-static const char tr_normal[128] = {
-    [0x01] = 27,
-    [0x02] = '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '*', '-', '\b',
-    [0x0F] = '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 'g', (char)0x81, '\n',
-    [0x1E] = 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 's', 'i', '"',
-    [0x2B] = ',', 'z', 'x', 'c', 'v', 'b', 'n', 'm', (char)0x94, (char)0x87, '.',
-    [0x37] = '*', [0x39] = ' ',
-    [0x47] = '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', ',',
-    [0x56] = '<',
-};
-
-static const char tr_shift[128] = {
-    [0x01] = 27,
-    [0x02] = '!', '\'', '^', '+', '%', '&', '/', '(', ')', '=', '?', '_', '\b',
-    [0x0F] = '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'G', (char)0x9A, '\n',
-    [0x1E] = 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'S', 'I', (char)0x82,
-    [0x2B] = ';', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', (char)0x99, (char)0x80, ':',
-    [0x37] = '*', [0x39] = ' ',
-    [0x47] = '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', ',',
-    [0x56] = '>',
-};
-
-static const char tr_altgr[128] = {
-    [0x02] = '>', (char)0x9C, '#', '$', (char)0xAB, 0, '{', '[', ']', '}', '\\', '|',
-    [0x10] = '@',
-    [0x1A] = 0, '~',
-    [0x2B] = '`',
-    [0x56] = '|',
-};
+static int keymap = KEYMAP_TR;                  /* default: Turkish Q */
+static bool keymap_forced;                       /* the keymap= boot option was given */
+static bool alt_shift_armed;                     /* Alt+Shift pressed together, no other key yet */
 
 static const char *const fkeys[12] = {
     "\x1bOP", "\x1bOQ", "\x1bOR", "\x1bOS", "\x1b[15~", "\x1b[17~",
@@ -75,13 +26,33 @@ int keyboard_mods(void)
     return ((shift_l || shift_r) ? MOD_SHIFT : 0) | (ctrl ? MOD_CTRL : 0) | ((alt || altgr) ? MOD_ALT : 0);
 }
 
+/* modifiers of a key event: AltGr is reported as MOD_ALTGR, not as Alt */
+static uint32_t event_mods(void)
+{
+    return ((shift_l || shift_r) ? MOD_SHIFT : 0) | (ctrl ? MOD_CTRL : 0) | (alt ? MOD_ALT : 0) |
+           (altgr ? MOD_ALTGR : 0);
+}
+
 static void emit(char c)
 {
     struct tty *t = tty_focus();
     if (t)
         tty_input(t, c);
     else if (gui_active())
-        gui_app_key((uint8_t)c, (uint32_t)keyboard_mods());
+        gui_app_char((uint32_t)(uint8_t)c, event_mods());
+}
+
+static void emit_cp(uint32_t cp)
+{
+    struct tty *t = tty_focus();
+    if (t) {
+        char b[4];
+        int n = utf8_encode(cp, b);
+        for (int i = 0; i < n; i++)
+            tty_input(t, b[i]);
+    } else if (gui_active()) {
+        gui_app_char(cp, event_mods());
+    }
 }
 
 static void emit_seq(const char *s)
@@ -90,7 +61,7 @@ static void emit_seq(const char *s)
     if (t)
         tty_input_seq(t, s);
     else if (gui_active())
-        gui_app_seq(s, (uint32_t)keyboard_mods());
+        gui_app_seq(s, event_mods());
 }
 
 static void scroll(int lines)
@@ -98,9 +69,14 @@ static void scroll(int lines)
     tty_scroll(tty_focus(), lines);
 }
 
-static bool is_letter(uint8_t c)
+/* Alt+Shift / Super+Space: next layout (US -> Turkish Q -> Turkish F -> US) */
+static void cycle_layout(void)
 {
-    return (c >= 'a' && c <= 'z') || c == 0x81 || c == 0x87 || c == 0x94;
+    static const char *const names[LAYOUT_COUNT] = { "English (US)", "Turkish Q", "Turkish F" };
+    keymap = (keymap + 1) % LAYOUT_COUNT;
+    tty_status_tick();
+    if (gui_active())
+        gui_notify("Keyboard layout", names[keymap], 0x60A5FA);
 }
 
 static void wait_input_clear(void)
@@ -234,14 +210,21 @@ static void handle_scancode(uint8_t sc)
     }
 
     switch (code) {
-    case 0x2A: shift_l = !release; return;
-    case 0x36: shift_r = !release; return;
-    case 0x1D: ctrl = !release; return;
-    case 0x38:
-        alt = !release;
-        if (release && gui_active())
+    case 0x2A: case 0x36: case 0x38:
+        if (code == 0x2A) shift_l = !release;
+        else if (code == 0x36) shift_r = !release;
+        else alt = !release;
+        if (!release) {
+            if (alt && (shift_l || shift_r))
+                alt_shift_armed = true;
+        } else if (alt_shift_armed) {
+            alt_shift_armed = false;
+            cycle_layout();
+        }
+        if (code == 0x38 && release && gui_active())
             gui_alt_released();
         return;
+    case 0x1D: ctrl = !release; return;
     case 0x3A:
         if (!release) {
             caps = !caps;
@@ -260,6 +243,12 @@ static void handle_scancode(uint8_t sc)
         return;
 
 
+    alt_shift_armed = false;                                        /* another key: not a layout switch */
+    if (super_down && code == 0x39) {                               /* Super+Space: next layout */
+        cycle_layout();
+        super_used = true;
+        return;
+    }
     if (gui_active()) {
         if (super_down) {                                           /* Super+D / Super+E */
             if (code == 0x20) { gui_show_desktop(); super_used = true; return; }
@@ -291,27 +280,23 @@ static void handle_scancode(uint8_t sc)
     }
 
     bool shift = shift_l || shift_r;
-    const char *normal = keymap == KEYMAP_TR ? tr_normal : us_normal;
-    const char *shifted = keymap == KEYMAP_TR ? tr_shift : us_shift;
-    uint8_t base = (uint8_t)normal[code];
-    char c;
-    if (altgr && keymap == KEYMAP_TR && tr_altgr[code]) {
-        c = tr_altgr[code];
-    } else {
-        bool use_shift = shift;
-        if (caps && is_letter(base))
-            use_shift = !use_shift;
-        c = use_shift ? shifted[code] : normal[code];
-    }
-    if (!c)
+    uint32_t cp = kbd_translate(keymap, code, shift, altgr, caps, num);
+    if (!cp && altgr && keymap == LAYOUT_US)                        /* US has no AltGr level */
+        cp = kbd_translate(keymap, code, shift, false, caps, num);
+    if (!cp)
         return;
-    if (ctrl && base >= 'a' && base <= 'z')
-        c = (char)(base - 'a' + 1);
+    if (ctrl && !altgr) {
+        uint32_t base = kbd_translate(keymap, code, false, false, false, num);
+        if (base >= 'a' && base <= 'z')
+            cp = base - 'a' + 1;
+    }
+    if (cp == '\r')
+        cp = '\n';
     if (gui_active() && gui_menu_open()) {
-        gui_menu_char(c);
+        gui_menu_char(cp);
         return;
     }
-    emit(c);
+    emit_cp(cp);
 }
 
 void keyboard_byte(uint8_t sc)
@@ -332,9 +317,10 @@ static void kbd_irq(struct regs *r)
     handle_scancode(sc);
 }
 
-void keyboard_init(int map)
+void keyboard_init(int map, bool forced)
 {
     keymap = map;
+    keymap_forced = forced;
     /* The BIOS Data Area at 0x417 is only meaningful when booted via legacy
      * BIOS; under UEFI (multiboot2 EFI system-table tag seen) firmware is
      * not obligated to maintain it, so skip it and start with LEDs off. */
@@ -355,7 +341,14 @@ void keyboard_init(int map)
 
 void keyboard_set_keymap(int map)
 {
-    keymap = map;
+    if (map >= 0 && map < LAYOUT_COUNT)
+        keymap = map;
+}
+
+/* the saved setting applied at boot does not override an explicit boot option */
+bool keyboard_keymap_forced(void)
+{
+    return keymap_forced;
 }
 
 int keyboard_get_keymap(void)

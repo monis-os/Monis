@@ -18,6 +18,7 @@
 #include "net.h"
 #include "hda.h"
 #include "hw.h"
+#include <monis/keymap.h>
 
 struct bootinfo bootinfo;
 
@@ -216,11 +217,19 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     boot_ok("Clock: %04u-%02u-%02u %02u:%02u:%02u", tm.year, tm.month, tm.day,
             tm.hour, tm.minute, tm.second);
 
-    char km[8] = "us";
+    char km[8] = "";
     cmdline_get("keymap", km, sizeof km);
-    int keymap = !strcmp(km, "tr") ? KEYMAP_TR : KEYMAP_US;
-    keyboard_init(keymap);
-    boot_ok("Keyboard: PS/2, %s layout", keymap == KEYMAP_TR ? "Turkish Q" : "US");
+    int keymap = KEYMAP_TR;                           /* default: Turkish Q */
+    bool forced = false;
+    if (km[0]) {
+        int l = kbd_layout_parse(km);
+        if (l >= 0) {
+            keymap = l;
+            forced = true;
+        }
+    }
+    keyboard_init(keymap, forced);
+    boot_ok("Keyboard: PS/2, %s layout", keymap == KEYMAP_TR ? "Turkish Q" : keymap == KEYMAP_TRF ? "Turkish F" : "US");
 
     acpi_init(bootinfo.has_rsdp ? bootinfo.rsdp : NULL);
 
