@@ -6,6 +6,7 @@
 #include "lib.h"
 #include "sched.h"
 #include "arch.h"
+#include "multiboot2.h"
 
 #define F_FIN 0x01
 #define F_SYN 0x02
@@ -396,9 +397,24 @@ void tcp_timer(uint64_t now)
     }
 }
 
+/* WP-296 test knob: "netloss=N" on the kernel command line drops every Nth received
+ * TCP data segment, to exercise loss recovery under QEMU (where the link never loses). */
+static int loss_n = -1;
+static uint32_t loss_cnt;
+
 void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
 {
     if (len < TCP_HDR || net_checksum(p, len, net_pseudo(src, dst, 6, len)) != 0)
+        return;
+    if (loss_n < 0) {
+        char v[16];
+        int n = 0;
+        if (cmdline_get("netloss", v, sizeof v))
+            for (const char *c = v; *c >= '0' && *c <= '9'; c++)
+                n = n * 10 + (*c - '0');
+        loss_n = n;
+    }
+    if (loss_n && len > TCP_HDR + 20 && ++loss_cnt % (uint32_t)loss_n == 0)
         return;
     const struct tcp_hdr *h = (const struct tcp_hdr *)p;
     size_t hl = (size_t)(h->off >> 4) * 4;
