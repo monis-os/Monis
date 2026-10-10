@@ -6,6 +6,7 @@
 #include "gfx.h"
 #include "acpi.h"
 #include "hw.h"
+#include "multiboot2.h"
 
 static uint32_t cfg_addr(const struct pci_dev *d, uint8_t off)
 {
@@ -214,6 +215,8 @@ static bool seen_bdf(int bus, int slot, int func)
     return false;
 }
 
+static void apply_pcifake(void);
+
 void pci_scan(void)
 {
     if (scanned)
@@ -240,6 +243,50 @@ void pci_scan(void)
             }
         }
     }
+    apply_pcifake();
+}
+
+/* Test hook (WP-295): boot option pcifake=BB:SS.F,VVVV:DDDD,CCSS makes the table entry of that function
+ * claim another vendor:device and class, so a QEMU stand-in (e.g. -device edu) can play an Intel Wi-Fi card
+ * and exercise the scan, the id match and every driver error path. Only the table is changed. */
+static unsigned hexn(const char **p, int maxd)
+{
+    unsigned v = 0;
+    for (int i = 0; i < maxd; i++) {
+        char c = **p;
+        unsigned d = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10) :
+                     c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 99u;
+        if (d == 99u)
+            break;
+        v = v * 16 + d;
+        (*p)++;
+    }
+    return v;
+}
+
+static void apply_pcifake(void)
+{
+    char arg[48];
+    if (!cmdline_get("pcifake", arg, sizeof arg))
+        return;
+    const char *s = arg;
+    unsigned bus = hexn(&s, 2); if (*s == ':') s++;
+    unsigned slot = hexn(&s, 2); if (*s == '.') s++;
+    unsigned func = hexn(&s, 1); if (*s == ',') s++;
+    unsigned vid = hexn(&s, 4); if (*s == ':') s++;
+    unsigned did = hexn(&s, 4); if (*s == ',') s++;
+    unsigned cls = hexn(&s, 4);
+    for (int i = 0; i < ntable; i++)
+        if (table[i].dev.bus == bus && table[i].dev.slot == slot && table[i].dev.func == func) {
+            kprintf("pci: TEST HOOK pcifake: %02x:%02x.%x %04x:%04x class %02x%02x -> %04x:%04x class %04x\n", bus, slot, func,
+                    table[i].dev.vendor, table[i].dev.device, table[i].dev.class_code, table[i].dev.subclass, vid, did, cls);
+            table[i].dev.vendor = (uint16_t)vid;
+            table[i].dev.device = (uint16_t)did;
+            table[i].dev.class_code = (uint8_t)(cls >> 8);
+            table[i].dev.subclass = (uint8_t)cls;
+            return;
+        }
+    kprintf("pci: pcifake %02x:%02x.%x not found\n", bus, slot, func);
 }
 
 /* ECAM pass (WP-295): the MCFG table lists memory windows where the whole 4 KiB config space of every

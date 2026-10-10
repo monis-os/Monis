@@ -54,6 +54,10 @@ static void collect(void)
 
 void hwdiag_run(void)
 {
+    if (cmdline_has("pcidiag")) {                       /* the diagnostic entry also cross-checks through the ECAM window */
+        int added = pci_scan_ecam();
+        kprintf("hwdiag: ECAM cross-check added %d function(s) the port scan did not see\n", added);
+    }
     collect();
     size_t len = 0;
     for (int i = 0; i < nl; i++) {
