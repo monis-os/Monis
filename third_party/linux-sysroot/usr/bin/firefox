@@ -12,6 +12,11 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg} WAYLAND_DISPLAY=${WAYLAND_DI
 P=/tmp/.mozilla-monis   # not /home: /home is snapshotted to the 64 MiB data partition
 mkdir -p "$P" "$XDG_RUNTIME_DIR" /tmp
 cp /linux/usr/share/monis/firefox-user.js "$P/user.js"
+# WP-290: the UI language follows the LumOS system language (lang= in /home/.settings; Turkish unless "en")
+LANGSEL=tr
+[ -r /home/.settings ] && case "$(grep '^lang=' /home/.settings | tail -1)" in lang=en*) LANGSEL=en ;; esac
+if [ "$LANGSEL" = tr ]; then LOC=tr; ACC="tr,en-US,en"; else LOC=en-US; ACC="en-US,en"; fi
+printf 'user_pref("intl.locale.requested", "%s");\nuser_pref("intl.accept_languages", "%s");\nuser_pref("extensions.autoDisableScopes", 0);\n' "$LOC" "$ACC" >> "$P/user.js"
 # test hook (WP-231): `echo URL > /tmp/firefox-url` makes the next argument-less start open that page
 [ $# -eq 0 ] && [ -s /tmp/firefox-url ] && set -- "$(cat /tmp/firefox-url)"
 exec "$FF/firefox-bin" --no-remote --profile "$P" "$@"
