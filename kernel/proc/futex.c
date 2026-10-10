@@ -19,6 +19,24 @@ struct futex_waiter {
 #define FUTEX_HASH_SIZE 64
 static struct futex_waiter *futex_table[FUTEX_HASH_SIZE];
 
+/* WP-283: a shared (non _PRIVATE) futex is keyed by the physical address of its word, so a wake from
+ * another process that maps the same page (glibc process-shared semaphores, which Firefox uses between
+ * its processes) finds the waiter. Private futexes, and words whose page is not mapped here, stay keyed
+ * by (mm, uaddr). The key is returned as (mm, addr); mm == NULL marks a physical key. */
+static void futex_key(bool priv, uint64_t uaddr, struct mm **mm, uint64_t *addr)
+{
+    if (!priv) {
+        uint64_t pte = vmm_query(current->mm->pml4, uaddr & ~0xFFFULL);
+        if (pte & 1) {
+            *mm = NULL;
+            *addr = (pte & PTE_ADDR) | (uaddr & 0xFFF);
+            return;
+        }
+    }
+    *mm = current->mm;
+    *addr = uaddr;
+}
+
 static unsigned futex_hash(struct mm *mm, uint64_t uaddr)
 {
     uint64_t h = (uint64_t)(uintptr_t)mm ^ (uaddr >> 2) ^ (uaddr << 17);
@@ -26,7 +44,7 @@ static unsigned futex_hash(struct mm *mm, uint64_t uaddr)
     return (unsigned)((h >> 20) & (FUTEX_HASH_SIZE - 1));
 }
 
-int futex_wait(uint64_t uaddr, uint32_t val, uint32_t bitset, bool has_timeout, uint64_t deadline_ms)
+int futex_wait(uint64_t uaddr, uint32_t val, uint32_t bitset, bool has_timeout, uint64_t deadline_ms, bool priv)
 {
     if (!bitset)
         return -EINVAL;
@@ -35,7 +53,8 @@ int futex_wait(uint64_t uaddr, uint32_t val, uint32_t bitset, bool has_timeout, 
     if (*(uint32_t *)uaddr != val)
         return -EAGAIN;
 
-    struct futex_waiter w = { .mm = current->mm, .uaddr = uaddr, .bitset = bitset, .woken = false, .next = NULL };
+    struct futex_waiter w = { .bitset = bitset, .woken = false, .next = NULL };
+    futex_key(priv, uaddr, &w.mm, &w.uaddr);
     unsigned idx = futex_hash(w.mm, w.uaddr);
     w.next = futex_table[idx];
     futex_table[idx] = &w;
@@ -63,16 +82,19 @@ int futex_wait(uint64_t uaddr, uint32_t val, uint32_t bitset, bool has_timeout, 
     return -ETIMEDOUT;
 }
 
-int futex_wake(uint64_t uaddr, int n, uint32_t bitset)
+int futex_wake(uint64_t uaddr, int n, uint32_t bitset, bool priv)
 {
     if (n <= 0 || !bitset)
         return 0;
-    unsigned idx = futex_hash(current->mm, uaddr);
+    struct mm *kmm;
+    uint64_t kaddr;
+    futex_key(priv, uaddr, &kmm, &kaddr);
+    unsigned idx = futex_hash(kmm, kaddr);
     int count = 0;
     struct futex_waiter **pp = &futex_table[idx];
     while (*pp && count < n) {
         struct futex_waiter *w = *pp;
-        if (w->mm == current->mm && w->uaddr == uaddr && (w->bitset & bitset)) {
+        if (w->mm == kmm && w->uaddr == kaddr && (w->bitset & bitset)) {
             *pp = w->next;          /* unlink */
             w->woken = true;
             wakeup(w);
@@ -84,7 +106,7 @@ int futex_wake(uint64_t uaddr, int n, uint32_t bitset)
     return count;
 }
 
-int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, bool cmp, uint32_t val3)
+int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, bool cmp, uint32_t val3, bool priv)
 {
     if (cmp) {
         if (!vmm_user_ok(current->mm->pml4, uaddr, 4, false))
@@ -92,8 +114,12 @@ int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, 
         if (*(uint32_t *)uaddr != val3)
             return -EAGAIN;
     }
-    unsigned idx = futex_hash(current->mm, uaddr);
-    unsigned idx2 = futex_hash(current->mm, uaddr2);
+    struct mm *kmm, *kmm2;
+    uint64_t kaddr, kaddr2;
+    futex_key(priv, uaddr, &kmm, &kaddr);
+    futex_key(priv, uaddr2, &kmm2, &kaddr2);
+    unsigned idx = futex_hash(kmm, kaddr);
+    unsigned idx2 = futex_hash(kmm2, kaddr2);
 
     /* Pull every waiter on `uaddr` out of bucket idx (bucket idx keeps
      * everyone else). */
@@ -102,7 +128,7 @@ int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, 
     futex_table[idx] = NULL;
     while (cur) {
         struct futex_waiter *next = cur->next;
-        if (cur->mm == current->mm && cur->uaddr == uaddr) {
+        if (cur->mm == kmm && cur->uaddr == kaddr) {
             cur->next = matched;
             matched = cur;
         } else {
@@ -123,7 +149,8 @@ int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, 
             wakeup(w);
             woken++;
         } else if (moved < nr_requeue) {
-            w->uaddr = uaddr2;
+            w->mm = kmm2;
+            w->uaddr = kaddr2;
             w->next = futex_table[idx2];
             futex_table[idx2] = w;
             moved++;

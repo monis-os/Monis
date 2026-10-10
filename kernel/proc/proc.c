@@ -908,7 +908,8 @@ void task_exit(int code)
          * below, while t->mm (and the mapping) is still guaranteed alive. */
         if (vmm_user_ok(t->mm->pml4, t->clear_child_tid, 4, true))
             *(int *)t->clear_child_tid = 0;
-        futex_wake(t->clear_child_tid, 1, LINUX_FUTEX_BITSET_MATCH_ANY);
+        if (!futex_wake(t->clear_child_tid, 1, LINUX_FUTEX_BITSET_MATCH_ANY, false))
+            futex_wake(t->clear_child_tid, 1, LINUX_FUTEX_BITSET_MATCH_ANY, true);
     }
 
     files_unref(t->files);
