@@ -146,6 +146,8 @@ void sched_tick_ap(void);        /* LAPIC timer on an AP (WP-246) */
 void sched_user_return(struct regs *r);
 void sched_request(void);
 void sleep_on(void *chan);
+int sched_tasks_text(char *buf, size_t n);   /* WP-283: /proc/tasks text */
+void sched_tasks_publish(void);
 void wakeup(void *chan);
 void sleep_ms(uint64_t ms);
 struct task *task_find(int pid);
