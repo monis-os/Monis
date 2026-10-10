@@ -14,8 +14,12 @@
 #define F_PSH 0x08
 #define F_ACK 0x10
 
-#define BUF      65536u
-#define BUF_MASK (BUF - 1)
+#define BUF       65536u            /* send buffer */
+#define BUF_MASK  (BUF - 1)
+#define RBUF      262144u           /* receive buffer (WP-296: window scaling, out-of-order data) */
+#define RBUF_MASK (RBUF - 1)
+#define RCV_SHIFT 2                 /* window scale we offer: up to 65535 << 2 = 256 KiB */
+#define NOOO      4                 /* tracked out-of-order ranges */
 #define RTO_INIT 1000
 #define RTO_MAX  16000
 
@@ -36,6 +40,12 @@ struct tcb {
     uint32_t iss, snd_una, snd_nxt, snd_wnd;
     uint32_t rcv_nxt, adv_wnd;
     uint32_t mss, cwnd, ssthresh;
+    uint8_t rcv_shift, snd_shift;   /* window scale: ours (applied once the peer offered one too) / the peer's */
+    bool sack_ok, fin_ooo, rtt_on;
+    uint32_t fin_ooo_seq, rtt_seq, srtt, rttvar, rto_est, ack_pend;
+    uint64_t rtt_t;
+    int nooo;
+    struct { uint32_t s, e; } ooo[NOOO];   /* received beyond rcv_nxt: [s, e), newest first */
     uint8_t *sbuf;                  /* bytes from snd_una on: sent-but-unacked, then unsent */
     uint32_t shead, slen;
     uint8_t *rbuf;                  /* received, not yet read */
@@ -63,13 +73,14 @@ static void wake(struct tcb *t)
 
 static uint32_t rcv_window(const struct tcb *t)
 {
-    return MIN(BUF - t->rlen, 65535u);
+    uint32_t w = MIN(RBUF - t->rlen, 65535u << t->rcv_shift);
+    return w & ~((1u << t->rcv_shift) - 1);
 }
 
 /* Sends one segment; off/len select bytes of the send buffer (off from shead). */
 static void segment(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, uint32_t len)
 {
-    uint8_t b[TCP_HDR + 4 + TCP_MSS];
+    uint8_t b[TCP_HDR + 40 + TCP_MSS];
     struct tcp_hdr *h = (struct tcp_hdr *)b;
     size_t hl = TCP_HDR;
     if (flags & F_SYN) {                       /* MSS option */
@@ -77,7 +88,25 @@ static void segment(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, ui
         b[21] = 4;
         b[22] = TCP_MSS >> 8;
         b[23] = TCP_MSS & 0xFF;
-        hl += 4;
+        b[24] = 4;                             /* SACK permitted */
+        b[25] = 2;
+        b[26] = 1;                             /* NOP, window scale */
+        b[27] = 3;
+        b[28] = 3;
+        b[29] = RCV_SHIFT;
+        b[30] = b[31] = 1;
+        hl += 12;
+    } else if (!len && t->sack_ok && t->nooo && (flags & F_ACK) && !(flags & F_RST)) {
+        int n = MIN(t->nooo, 3);               /* SACK blocks tell the sender what already arrived */
+        b[20] = b[21] = 1;
+        b[22] = 5;
+        b[23] = (uint8_t)(2 + 8 * n);
+        for (int i = 0; i < n; i++) {
+            uint32_t s = htonl(t->ooo[i].s), e = htonl(t->ooo[i].e);
+            memcpy(b + 24 + 8 * i, &s, 4);
+            memcpy(b + 28 + 8 * i, &e, 4);
+        }
+        hl += 4 + 8 * (size_t)n;
     }
     h->sport = htons(t->lport);
     h->dport = htons(t->rport);
@@ -86,7 +115,9 @@ static void segment(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, ui
     h->off = (uint8_t)((hl / 4) << 4);
     h->flags = flags;
     t->adv_wnd = rcv_window(t);
-    h->win = htons((uint16_t)t->adv_wnd);
+    if (flags & F_ACK)
+        t->ack_pend = 0;
+    h->win = htons((uint16_t)(t->adv_wnd >> t->rcv_shift));
     h->csum = 0;
     h->urg = 0;
     if (len) {
@@ -153,12 +184,21 @@ static void output(struct tcb *t)
         uint32_t n = MIN(MIN(unsent, t->mss), wnd - flight);
         segment(t, t->snd_nxt, F_ACK | F_PSH, flight, n);
         t->snd_nxt += n;
+        if (!t->rtt_on) {
+            t->rtt_on = true;
+            t->rtt_seq = t->snd_nxt;
+            t->rtt_t = timer_ticks();
+        }
         arm(t);
     }
 }
 
-static uint32_t parse_mss(const uint8_t *o, size_t n)
+/* SYN-ACK options: MSS, window scale (-1 = not offered), SACK permitted. */
+static void parse_opts(const uint8_t *o, size_t n, uint32_t *mss, int *ws, bool *sack)
 {
+    *mss = 536;
+    *ws = -1;
+    *sack = false;
     for (size_t i = 0; i < n;) {
         if (o[i] == 0)
             break;
@@ -170,11 +210,14 @@ static uint32_t parse_mss(const uint8_t *o, size_t n)
             break;
         if (o[i] == 2 && o[i + 1] == 4 && i + 3 < n) {
             uint32_t m = (uint32_t)o[i + 2] << 8 | o[i + 3];
-            return MAX(64u, MIN(m, (uint32_t)TCP_MSS));
+            *mss = MAX(64u, MIN(m, (uint32_t)TCP_MSS));
+        } else if (o[i] == 3 && o[i + 1] == 3 && i + 2 < n) {
+            *ws = MIN(o[i + 2], 14);
+        } else if (o[i] == 4) {
+            *sack = true;
         }
         i += o[i + 1];
     }
-    return 536;
 }
 
 bool tcp_port_used(uint16_t port)
@@ -191,7 +234,7 @@ struct tcb *tcp_open(uint32_t dst, uint16_t dport, uint16_t lport, void *chan)
     if (!t)
         return NULL;
     t->sbuf = kmalloc(BUF);
-    t->rbuf = kmalloc(BUF);
+    t->rbuf = kmalloc(RBUF);
     if (!t->sbuf || !t->rbuf) {
         kfree(t->sbuf);
         kfree(t->rbuf);
@@ -207,9 +250,9 @@ struct tcb *tcp_open(uint32_t dst, uint16_t dport, uint16_t lport, void *chan)
     t->snd_una = t->iss;
     t->snd_nxt = t->iss + 1;
     t->mss = 536;
-    t->cwnd = 4 * 536;
+    t->cwnd = 10 * 536;
     t->ssthresh = 65535;
-    t->rto = RTO_INIT;
+    t->rto = t->rto_est = RTO_INIT;
     t->state = SYN_SENT;
     t->next = tcbs;
     tcbs = t;
@@ -233,10 +276,10 @@ ssize_t tcp_recv(struct tcb *t, void *buf, size_t n)
 {
     if (t->rlen) {
         uint32_t c = (uint32_t)MIN(n, (size_t)t->rlen);
-        uint32_t first = MIN(c, BUF - t->rhead);
+        uint32_t first = MIN(c, RBUF - t->rhead);
         memcpy(buf, t->rbuf + t->rhead, first);
         memcpy((uint8_t *)buf + first, t->rbuf, c - first);
-        t->rhead = (t->rhead + c) & BUF_MASK;
+        t->rhead = (t->rhead + c) & RBUF_MASK;
         t->rlen -= c;
         /* tell the peer once the window has opened up noticeably */
         if ((t->state == ESTABLISHED || t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2) &&
@@ -277,7 +320,7 @@ ssize_t tcp_send(struct tcb *t, const void *buf, size_t n)
 void tcp_close(struct tcb *t)
 {
     if (t->st_seg > 100)
-        kprintf("tcp: :%u seg=%u ooo-dropped=%u old=%u nospace=%u\n", t->lport, t->st_seg, t->st_ooo,
+        kprintf("tcp: :%u seg=%u ooo=%u old=%u nospace=%u\n", t->lport, t->st_seg, t->st_ooo,
                 t->st_old, t->st_zero);
     t->chan = NULL;
     switch (t->state) {
@@ -332,7 +375,7 @@ ssize_t tcp_peek(struct tcb *t, void *buf, size_t n)
 {
     if (t->rlen) {
         uint32_t c = (uint32_t)MIN(n, (size_t)t->rlen);
-        uint32_t first = MIN(c, BUF - t->rhead);
+        uint32_t first = MIN(c, RBUF - t->rhead);
         memcpy(buf, t->rbuf + t->rhead, first);
         memcpy((uint8_t *)buf + first, t->rbuf, c - first);
         return c;
@@ -370,6 +413,7 @@ static void timeout(struct tcb *t, uint64_t now)
         return;
     }
     t->rto = MIN(t->rto * 2, (uint32_t)RTO_MAX);
+    t->rtt_on = false;                         /* Karn: no sample from retransmitted data */
     if (t->state == SYN_SENT) {
         segment(t, t->iss, F_SYN, 0, 0);
         t->rtx_at = now + t->rto;
@@ -388,6 +432,8 @@ void tcp_timer(uint64_t now)
         struct tcb *t = *pp;
         if ((t->state == TIME_WAIT || (t->state == FIN_WAIT_2 && !t->chan)) && now >= t->deadline)
             t->state = CLOSED;
+        if (t->ack_pend && t->state != CLOSED)       /* delayed ACK (at most one timer period) */
+            send_ack(t);
         if (t->rtx_at && now >= t->rtx_at && t->state != CLOSED)
             timeout(t, now);
         if (t->state == CLOSED && !t->chan) {
@@ -398,6 +444,55 @@ void tcp_timer(uint64_t now)
             continue;
         }
         pp = &t->next;
+    }
+}
+
+/* Out-of-order ranges (sequence space, [s, e)): kept newest first so SACK reports them in that order. */
+static void ooo_drop(struct tcb *t, int i)
+{
+    for (; i + 1 < t->nooo; i++)
+        t->ooo[i] = t->ooo[i + 1];
+    t->nooo--;
+}
+
+static void ooo_add(struct tcb *t, uint32_t s, uint32_t e)
+{
+    for (int i = 0; i < t->nooo;) {            /* absorb every range this one touches */
+        if (seq_le(s, t->ooo[i].e) && seq_le(t->ooo[i].s, e)) {
+            if (seq_lt(t->ooo[i].s, s))
+                s = t->ooo[i].s;
+            if (seq_lt(e, t->ooo[i].e))
+                e = t->ooo[i].e;
+            ooo_drop(t, i);
+            i = 0;
+        } else {
+            i++;
+        }
+    }
+    if (t->nooo == NOOO)
+        t->nooo--;                             /* forget the oldest; the peer resends it */
+    for (int i = t->nooo; i > 0; i--)
+        t->ooo[i] = t->ooo[i - 1];
+    t->ooo[0].s = s;
+    t->ooo[0].e = e;
+    t->nooo++;
+}
+
+/* After rcv_nxt advanced: pull in the ranges it has reached (their bytes are already in the ring). */
+static void ooo_merge(struct tcb *t)
+{
+    for (int i = 0; i < t->nooo;) {
+        if (seq_le(t->ooo[i].s, t->rcv_nxt)) {
+            if (seq_lt(t->rcv_nxt, t->ooo[i].e)) {
+                uint32_t n = t->ooo[i].e - t->rcv_nxt;
+                t->rlen += n;
+                t->rcv_nxt += n;
+            }
+            ooo_drop(t, i);
+            i = 0;
+        } else {
+            i++;
+        }
     }
 }
 
@@ -459,8 +554,14 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
         t->rcv_nxt = seq + 1;
         t->snd_una = ack;
         t->snd_wnd = ntohs(h->win);
-        t->mss = parse_mss(p + TCP_HDR, hl - TCP_HDR);
-        t->cwnd = 4 * t->mss;
+        int ws;
+        parse_opts(p + TCP_HDR, hl - TCP_HDR, &t->mss, &ws, &t->sack_ok);
+        if (ws >= 0) {                         /* both sides scale, or nobody does */
+            t->snd_shift = (uint8_t)ws;
+            t->rcv_shift = RCV_SHIFT;
+        }
+        t->rto_est = RTO_INIT;
+        t->cwnd = 10 * t->mss;
         t->state = ESTABLISHED;
         t->rtx_at = 0;
         t->retries = 0;
@@ -488,8 +589,21 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
     if (!(fl & F_ACK))
         return;
 
-    uint16_t win = ntohs(h->win);
+    uint32_t win = (uint32_t)ntohs(h->win) << t->snd_shift;
     if (seq_lt(t->snd_una, ack) && seq_le(ack, t->snd_nxt)) {
+        if (t->rtt_on && seq_le(t->rtt_seq, ack)) {        /* RTT sample (RFC 6298) */
+            uint32_t s = MAX(1u, (uint32_t)(timer_ticks() - t->rtt_t));
+            if (!t->srtt) {
+                t->srtt = s;
+                t->rttvar = s / 2;
+            } else {
+                uint32_t d = s > t->srtt ? s - t->srtt : t->srtt - s;
+                t->rttvar = (3 * t->rttvar + d) / 4;
+                t->srtt = (7 * t->srtt + s) / 8;
+            }
+            t->rto_est = MIN(MAX(t->srtt + MAX(4 * t->rttvar, 20u), 200u), (uint32_t)RTO_MAX);
+            t->rtt_on = false;
+        }
         uint32_t acked = ack - t->snd_una;
         uint32_t data_acked = MIN(acked, t->slen);
         t->shead = (t->shead + data_acked) & BUF_MASK;
@@ -497,7 +611,7 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
         t->snd_una = ack;
         t->retries = 0;
         t->dupacks = 0;
-        t->rto = RTO_INIT;
+        t->rto = t->rto_est;
         t->rtx_at = t->snd_una == t->snd_nxt ? 0 : timer_ticks() + t->rto;
         t->cwnd += t->cwnd < t->ssthresh ? t->mss : MAX(1u, t->mss * t->mss / t->cwnd);
         t->cwnd = MIN(t->cwnd, BUF);
@@ -536,7 +650,7 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
                 t->st_ooo++;
             else if (seq_lt(seq, t->rcv_nxt))
                 t->st_old++;
-            if (BUF - t->rlen < dlen)
+            if (RBUF - t->rlen < dlen)
                 t->st_zero++;
             if (seq_lt(seq, t->rcv_nxt)) {     /* skip what we already have */
                 uint32_t skip = t->rcv_nxt - seq;
@@ -549,17 +663,37 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
                     seq = t->rcv_nxt;
                 }
             }
-            if (seq == t->rcv_nxt) {
-                uint32_t n = MIN(dlen, BUF - t->rlen);
-                uint32_t pos = (t->rhead + t->rlen) & BUF_MASK;
-                uint32_t first = MIN(n, BUF - pos);
+            uint32_t off = seq - t->rcv_nxt;
+            if (seq_lt(seq, t->rcv_nxt)) {
+                /* a pure duplicate: just ACK it again */
+            } else if (off < RBUF - t->rlen || (off == 0 && !dlen)) {
+                /* in order (off == 0) or beyond a hole: either way the bytes go to their final
+                 * place in the receive ring; out-of-order ranges are remembered and merged once
+                 * the hole is filled (WP-296: the old code dropped them, so one lost packet
+                 * cost a full retransmission round or a timeout). */
+                uint32_t room = RBUF - t->rlen - off;
+                uint32_t n = MIN(dlen, room);
+                uint32_t pos = (t->rhead + t->rlen + off) & RBUF_MASK;
+                uint32_t first = MIN(n, RBUF - pos);
                 memcpy(t->rbuf + pos, data, first);
                 memcpy(t->rbuf, data + first, n - first);
-                t->rlen += n;
-                t->rcv_nxt += n;
-                if (n)
-                    wake(t);
                 if ((fl & F_FIN) && n == dlen) {
+                    t->fin_ooo = true;
+                    t->fin_ooo_seq = seq + dlen;
+                }
+                if (off == 0) {
+                    t->rlen += n;
+                    t->rcv_nxt += n;
+                    ooo_merge(t);
+                    if (n)
+                        wake(t);
+                    if (!t->nooo && !t->fin_ooo && n && ++t->ack_pend < 2)
+                        ack_now = false;           /* delayed ACK: every second segment, or on the timer */
+                } else if (n) {
+                    ooo_add(t, seq, seq + n);
+                }
+                if (t->fin_ooo && t->rcv_nxt == t->fin_ooo_seq) {
+                    t->fin_ooo = false;
                     t->rcv_nxt++;
                     t->fin_rcvd = true;
                     wake(t);
