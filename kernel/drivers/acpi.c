@@ -122,6 +122,7 @@ static uint8_t s_reset_val = 0;
 /* CPU count from MADT */
 static int s_cpu_count = 0;
 static const struct acpi_sdt_hdr *s_madt;
+static const struct acpi_sdt_hdr *s_mcfg;   /* WP-295: PCIe ECAM windows */
 
 /* Validate an ACPI checksum over len bytes */
 static bool checksum_valid(const void *ptr, size_t len) {
@@ -355,6 +356,8 @@ static void process_table(const struct acpi_sdt_hdr *table) {
         process_fadt((const struct acpi_fadt *)table);
     } else if (memcmp(table->signature, "APIC", 4) == 0) {
         process_madt(table);
+    } else if (memcmp(table->signature, "MCFG", 4) == 0) {
+        s_mcfg = table;
     }
 }
 
@@ -605,4 +608,13 @@ const void *acpi_madt_table(uint32_t *len) {
         *len = s_madt->length;
     }
     return s_madt;
+}
+
+/* WP-295: the MCFG table (PCI Express ECAM windows) or NULL. Layout: 36-byte header, 8 reserved bytes, then
+ * 16-byte entries { u64 base, u16 segment, u8 start bus, u8 end bus, u32 reserved }. */
+const void *acpi_mcfg_table(uint32_t *len) {
+    if (s_mcfg && len) {
+        *len = s_mcfg->length;
+    }
+    return s_mcfg;
 }
