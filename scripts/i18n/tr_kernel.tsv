@@ -34,3 +34,4 @@ Error code 0x%lX	Hata kodu 0x%lX
 Press R to restart	Yeniden başlatmak için R'ye basın
 Press D for details	Ayrıntılar için D'ye basın
 Press D to go back, R to restart.	Geri dönmek için D'ye, yeniden başlatmak için R'ye basın.
+Firefox is already running or starting, please wait	Firefox zaten çalışıyor veya açılıyor, lütfen bekleyin

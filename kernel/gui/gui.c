@@ -998,6 +998,8 @@ static void push_state_event(struct gwin *w)
 
 static void push_toast(const char *title, const char *body, uint32_t accent);
 
+static int firefox_pid;
+
 static int launch_app(int app, const char *arg)
 {
     if (!active || app < 0 || app >= APP_COUNT)
@@ -1010,9 +1012,27 @@ static int launch_app(int app, const char *arg)
             return -1;
         }
     }
+    if (app == APP_FIREFOX && firefox_pid > 0) {   /* WP-294: a second start would hit Firefox's own (English) profile-lock dialog */
+        struct task *ft = task_find(firefox_pid);
+        if (ft && ft->state != TASK_ZOMBIE && ft->state != TASK_DEAD) {
+            int fw = -1;
+            for (int i = 0; i < MAXWIN; i++)
+                if (wins[i].used && !wins[i].closing && wins[i].app == APP_FIREFOX)
+                    fw = i;
+            if (fw >= 0)
+                restore(fw);
+            else
+                push_toast("Firefox", T("Firefox is already running or starting, please wait"), ACCENT_BROWSER);
+            return 0;
+        }
+        firefox_pid = 0;
+    }
     if (apps[app].gui) {
         char *argv[3] = { (char *)apps[app].path, (char *)arg, NULL };
-        return proc_spawn(apps[app].path, argv, arg ? 2 : 1, tty_console(), 1) < 0 ? -1 : 0;
+        int gp = proc_spawn(apps[app].path, argv, arg ? 2 : 1, tty_console(), 1);
+        if (gp > 0 && app == APP_FIREFOX)
+            firefox_pid = gp;
+        return gp < 0 ? -1 : 0;
     }
     int wi = -1;
     for (int i = 0; i < MAXWIN; i++)
