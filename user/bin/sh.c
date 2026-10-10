@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <monis/utf8.h>
 #include <ctype.h>
 #include <stdbool.h>
 #include <unistd.h>
@@ -61,6 +62,8 @@ static int visible_len(const char *s)
         }
         n++;
         s++;
+        while (((unsigned char)*s & 0xC0) == 0x80)     /* UTF-8 continuation bytes take no column */
+            s++;
     }
     return n;
 }
@@ -70,7 +73,8 @@ static void refresh(struct editor *e)
 {
     char seq[32];
     int cols = e->cols, plen = e->plen;
-    int rows = (plen + e->len + cols - 1) / cols;
+    int clen = utf8_count(e->buf, e->len), cpos = utf8_count(e->buf, e->pos);   /* columns (WP-290) */
+    int rows = (plen + clen + cols - 1) / cols;
     int rpos = (plen + e->oldpos + cols) / cols;
     int old_rows = e->maxrows;
     if (rows > e->maxrows)
@@ -86,26 +90,35 @@ static void refresh(struct editor *e)
     out(e->prompt);
     fwrite(e->buf, 1, (size_t)e->len, stdout);
 
-    if (e->pos && e->pos == e->len && (e->pos + plen) % cols == 0) {
+    if (cpos && e->pos == e->len && (cpos + plen) % cols == 0) {
         out("\n");
         rows++;
         if (rows > e->maxrows)
             e->maxrows = rows;
     }
-    int rpos2 = (plen + e->pos + cols) / cols;
+    int rpos2 = (plen + cpos + cols) / cols;
     if (rows - rpos2 > 0) {
         snprintf(seq, sizeof seq, "\x1b[%dA", rows - rpos2);
         out(seq);
     }
-    int col = (plen + e->pos) % cols;
+    int col = (plen + cpos) % cols;
     if (col) {
         snprintf(seq, sizeof seq, "\r\x1b[%dC", col);
         out(seq);
     } else {
         out("\r");
     }
-    e->oldpos = e->pos;
+    e->oldpos = cpos;                            /* a column, not a byte offset */
     fflush(stdout);
+}
+
+/* length in bytes of the character at the cursor */
+static int next_len(struct editor *e)
+{
+    uint32_t cp;
+    if (e->pos >= e->len)
+        return 0;
+    return utf8_next(e->buf + e->pos, e->len - e->pos, &cp);
 }
 
 static void insert_text(struct editor *e, const char *s, int n)
@@ -277,6 +290,7 @@ static char *read_line(const char *prompt)
     if (e.cols < 20)
         e.cols = 80;
     int hidx = hist_count;
+    int u8_pending = 0;
 
     int saved_mode = tty_getmode();
     tty_setmode(0);                                   /* raw, no echo, no signals */
@@ -315,16 +329,16 @@ static char *read_line(const char *prompt)
                 out("\n");
                 return NULL;
             }
-            delete_range(&e, e.pos, e.pos + 1);
+            delete_range(&e, e.pos, e.pos + next_len(&e));
             break;
         case 8:
         case 127:
-            delete_range(&e, e.pos - 1, e.pos);
+            delete_range(&e, utf8_prev(e.buf, e.pos), e.pos);
             break;
         case 1: e.pos = 0; break;                     /* Ctrl+A */
         case 5: e.pos = e.len; break;                 /* Ctrl+E */
-        case 2: if (e.pos) e.pos--; break;            /* Ctrl+B */
-        case 6: if (e.pos < e.len) e.pos++; break;    /* Ctrl+F */
+        case 2: if (e.pos) e.pos = utf8_prev(e.buf, e.pos); break;            /* Ctrl+B */
+        case 6: if (e.pos < e.len) e.pos += next_len(&e); break;              /* Ctrl+F */
         case 11: delete_range(&e, e.pos, e.len); break;  /* Ctrl+K */
         case 21: delete_range(&e, 0, e.pos); break;      /* Ctrl+U */
         case 23: {                                    /* Ctrl+W */
@@ -357,7 +371,7 @@ static char *read_line(const char *prompt)
                     break;
                 if (s[2] == '~') {
                     if (s[1] == '3')
-                        delete_range(&e, e.pos, e.pos + 1);
+                        delete_range(&e, e.pos, e.pos + next_len(&e));
                     else if (s[1] == '1' || s[1] == '7')
                         e.pos = 0;
                     else if (s[1] == '4' || s[1] == '8')
@@ -383,16 +397,24 @@ static char *read_line(const char *prompt)
                 e.len = e.pos = (int)strlen(e.buf);
                 break;
             }
-            case 'C': if (e.pos < e.len) e.pos++; break;
-            case 'D': if (e.pos) e.pos--; break;
+            case 'C': if (e.pos < e.len) e.pos += next_len(&e); break;
+            case 'D': if (e.pos) e.pos = utf8_prev(e.buf, e.pos); break;
             case 'H': e.pos = 0; break;
             case 'F': e.pos = e.len; break;
             }
             break;
         }
         default:
-            if ((unsigned char)c >= 32)
+            if ((unsigned char)c >= 32) {
                 insert_text(&e, &c, 1);
+                /* WP-290: wait for the rest of a multi-byte character before redrawing */
+                if ((unsigned char)c >= 0xC0)
+                    u8_pending = (unsigned char)c >= 0xF0 ? 3 : (unsigned char)c >= 0xE0 ? 2 : 1;
+                else if (((unsigned char)c & 0xC0) == 0x80 && u8_pending > 0)
+                    u8_pending--;
+                if (u8_pending > 0)
+                    continue;
+            }
             break;
         }
         refresh(&e);
