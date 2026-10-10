@@ -72,3 +72,8 @@ user_pref("media.cubeb.backend", "alsa");
 user_pref("media.audioipc.enabled", false);
 // WP-227: Firefox draws its own tab strip + window buttons; Monis then leaves its Rail title bar off (client-side decorations)
 user_pref("browser.tabs.inTitlebar", 1);
+// WP-283: no QUIC/HTTP3 (UDP 443, LumOS has no ICMP errors for UDP) and no HTTPS-RR (type 65) DNS lookups: a resolver that ignores type 65 costs 3 s per attempt per host
+user_pref("network.http.http3.enable", false);
+user_pref("network.dns.upgrade_with_https_rr", false);
+user_pref("network.dns.use_https_rr_as_altsvc", false);
+user_pref("network.dns.native_https_query", false);

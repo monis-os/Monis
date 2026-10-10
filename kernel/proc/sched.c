@@ -177,6 +177,7 @@ void sched_tick(struct regs *r)
         last_status = now;
         tty_status_tick();
         smp_publish();                  /* WP-244: /proc/smp tick counters */
+        sched_tasks_publish();          /* WP-283: /proc/tasks, for photographing a hang */
     }
     prof_tick_part(PT_TOTAL, rdtsc() - tick0);
 }
@@ -215,6 +216,75 @@ void wakeup(void *chan)
                 need_resched = true;
         }
     }
+}
+
+/* WP-283: /proc/tasks, one line per task: who is blocked where. Meant for photographing a hang.
+ * Wait channels: poll = poll/select/epoll waiters, sleep = timed sleep, else the address of the
+ * object slept on (a futex waiter, a socket, a pipe...). */
+static const char *lx_sys_name(uint64_t n)
+{
+    switch (n) {
+    case 0: return "read";       case 1: return "write";      case 7: return "poll";
+    case 17: return "pread64";   case 20: return "writev";    case 35: return "nanosleep";
+    case 43: return "accept";    case 44: return "sendto";    case 45: return "recvfrom";
+    case 46: return "sendmsg";   case 47: return "recvmsg";   case 61: return "wait4";
+    case 202: return "futex";    case 230: return "clock_nanosleep"; case 232: return "epoll_wait";
+    case 271: return "ppoll";    case 281: return "epoll_pwait"; case 270: return "pselect6";
+    case 23: return "select";    case 288: return "accept4";  case 247: return "waitid";
+    }
+    return "-";
+}
+
+static const char *fd_kind(struct task *t, uint64_t fd)
+{
+    if (!t->files || fd >= MAX_FDS)
+        return "";
+    struct file *f = t->files->fds[fd];
+    if (!f)
+        return "closed";
+    if (f->pipe)
+        return f->pipe_write ? "pipe-w" : "pipe-r";
+    if (f->sock)
+        return "inet";
+    if (f->fops)
+        return "special";
+    return "file";
+}
+
+int sched_tasks_text(char *buf, size_t n)
+{
+    int w = ksnprintf(buf, n, "pid  tgid state cpu name             wait         syscall(a1 kind)\n");
+    static const char *const st[] = { "run", "ready", "sleep", "zombie", "dead" };
+    for (struct task *t = task_list; t && w < (int)n - 120; t = t->next) {
+        if (is_idle(t))
+            continue;
+        char wc[24];
+        if (t->state != TASK_SLEEPING)
+            ksnprintf(wc, sizeof wc, "-");
+        else if (t->wait_chan == &poll_chan)
+            ksnprintf(wc, sizeof wc, "poll");
+        else if (t->wait_chan == &sleep_chan)
+            ksnprintf(wc, sizeof wc, "sleep");
+        else
+            ksnprintf(wc, sizeof wc, "%lx", (unsigned long)t->wait_chan);
+        bool lx = t->personality == PERS_LINUX;
+        int k = ksnprintf(buf + w, n - w, "%-4d %-4d %-5s %-3d %-16s %-12s %s%s%lx %s%s\n", t->pid, t->tgid,
+                          st[t->state <= TASK_DEAD ? t->state : 0], t->state == TASK_RUNNING ? t->on_cpu : -1,
+                          t->name, wc, lx ? lx_sys_name(t->last_sys) : "", lx ? " a1=" : "",
+                          lx ? (unsigned long)t->last_a1 : 0, lx ? fd_kind(t, t->last_a1) : "",
+                          t->wake_tick ? " timed" : "");
+        if (k < 0)
+            break;
+        w += k;
+    }
+    return w < (int)n ? w : (int)n - 1;
+}
+
+void sched_tasks_publish(void)
+{
+    static char buf[24576];
+    int w = sched_tasks_text(buf, sizeof buf);
+    vfs_write_file("/proc/tasks", buf, (size_t)w);
 }
 
 void sleep_ms(uint64_t ms)

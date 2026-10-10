@@ -1011,20 +1011,20 @@ void linux_syscall(struct regs *r)
             }
             uint32_t bitset = (op == LINUX_FUTEX_WAIT_BITSET && (uint32_t)a6) ? (uint32_t)a6
                                                                                : LINUX_FUTEX_BITSET_MATCH_ANY;
-            ret = futex_wait(a1, (uint32_t)a3, bitset, has_to, deadline);
+            ret = futex_wait(a1, (uint32_t)a3, bitset, has_to, deadline, !!(a2 & LINUX_FUTEX_PRIVATE_FLAG));
             break;
         }
         case LINUX_FUTEX_WAKE:
-            ret = futex_wake(a1, (int)a3, LINUX_FUTEX_BITSET_MATCH_ANY);
+            ret = futex_wake(a1, (int)a3, LINUX_FUTEX_BITSET_MATCH_ANY, !!(a2 & LINUX_FUTEX_PRIVATE_FLAG));
             break;
         case LINUX_FUTEX_WAKE_BITSET:
-            ret = futex_wake(a1, (int)a3, (uint32_t)a6 ? (uint32_t)a6 : LINUX_FUTEX_BITSET_MATCH_ANY);
+            ret = futex_wake(a1, (int)a3, (uint32_t)a6 ? (uint32_t)a6 : LINUX_FUTEX_BITSET_MATCH_ANY, !!(a2 & LINUX_FUTEX_PRIVATE_FLAG));
             break;
         case LINUX_FUTEX_REQUEUE:
-            ret = futex_requeue(a1, (int)a3, a5, (int)a4, false, 0);
+            ret = futex_requeue(a1, (int)a3, a5, (int)a4, false, 0, !!(a2 & LINUX_FUTEX_PRIVATE_FLAG));
             break;
         case LINUX_FUTEX_CMP_REQUEUE:
-            ret = futex_requeue(a1, (int)a3, a5, (int)a4, true, (uint32_t)a6);
+            ret = futex_requeue(a1, (int)a3, a5, (int)a4, true, (uint32_t)a6, !!(a2 & LINUX_FUTEX_PRIVATE_FLAG));
             break;
         default:
             ret = -ENOSYS;      /* FUTEX_WAKE_OP and the PI ops: unused by our tests */
