@@ -1,0 +1,4 @@
+# LumOS Turkish table (WP-291): English key <TAB> Turkish text, both in C-escape form.
+# No em dashes or en dashes.  Keep printf conversions in the same order as the key.
+# Checked by: python3 scripts/gen_i18n.py check scripts/i18n/tr.tsv kernel user include
+Settings	Ayarlar

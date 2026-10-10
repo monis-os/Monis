@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <monis.h>
+#include <monis/i18n.h>
 
 static bool alloc_surface(struct window *w, int width, int height)
 {
@@ -58,8 +59,11 @@ void win_present(struct window *w)
 int win_wait(struct window *w, struct win_event *ev, int timeout_ms)
 {
     int r = sys_win_event(w->id, ev, timeout_ms);
-    if (r > 0 && ev->type == WEV_RESIZE && ev->w > 0 && ev->h > 0)
-        alloc_surface(w, ev->w, ev->h);
+    if (r > 0 && ev->type == WEV_RESIZE) {
+        i18n_refresh();                     /* WP-291: a language switch arrives as a same-size resize */
+        if (ev->w > 0 && ev->h > 0)
+            alloc_surface(w, ev->w, ev->h);
+    }
     if (r < 0)
         w->open = false;
     return r;

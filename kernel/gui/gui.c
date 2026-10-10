@@ -19,6 +19,7 @@
 #include "audio.h"
 #include <monis/theme.h>
 #include <monis/wallpaper.h>
+#include <monis/i18n.h>
 
 /* ---- theme (tokens live in include/monis/theme.h; these are the local
  * short names the drawing code below uses) ---- */
@@ -3658,6 +3659,35 @@ static void app_close(int wi)
     add_damage(rail_rect());
 }
 
+/* WP-291: the language changed. Window titles that are just the app name are re-translated,
+ * every GUI program gets a same-size WEV_RESIZE so it redraws in the new language, and the
+ * whole screen is repainted. */
+void gui_lang_changed(void)
+{
+    if (!active)
+        return;
+    for (int i = 0; i < MAXWIN; i++) {
+        struct gwin *w = &wins[i];
+        if (!w->used)
+            continue;
+        if (w->app >= 0 && w->app < APP_ALL && apps[w->app].name &&
+            (!strcmp(w->title, apps[w->app].name) ||
+             !strcmp(w->title, i18n_tr_lang(LANG_TR, apps[w->app].name))))
+            strlcpy(w->title, T(apps[w->app].name), sizeof w->title);
+        if (w->kind == WIN_APP && w->presented) {
+            struct win_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = WEV_RESIZE;
+            ev.w = w->content.w;
+            ev.h = w->content.h;
+            ev.buttons = (w->maximized ? WSTATE_MAXIMIZED : 0) | (w->snapped == 1 ? WSTATE_TILED_L : 0) |
+                         (w->snapped == 2 ? WSTATE_TILED_R : 0);
+            push_event(w, &ev);
+        }
+    }
+    add_damage((struct rect){ 0, 0, W, H });
+}
+
 int gui_app_ctl(int id, int op, uint64_t arg)
 {
     if (!active)
@@ -3668,6 +3698,10 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         wallpaper_preset = (int)arg;
         build_wallpaper();
         add_damage((struct rect){ 0, 0, W, H });
+        return 0;
+    }
+    if (op == WINCTL_LANG) {
+        i18n_set((int)arg);
         return 0;
     }
     if (op == WINCTL_SCREEN)

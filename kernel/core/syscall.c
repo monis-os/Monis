@@ -15,6 +15,7 @@
 #include "audio.h"
 #include "linux.h"
 #include <monis/tz.h>
+#include <monis/i18n.h>
 
 #define MAX_ARGS  32
 #define ARG_BYTES 4096
@@ -351,6 +352,7 @@ SYSCALL(sys_sysinfo)
     strlcpy(si->cpu_brand, cpu.brand, sizeof si->cpu_brand);
     strlcpy(si->cmdline, bootinfo.cmdline, sizeof si->cmdline);
     strlcpy(si->keymap, keyboard_get_keymap() == KEYMAP_TR ? "tr" : "us", sizeof si->keymap);
+    strlcpy(si->lang, i18n_code(i18n_current()), sizeof si->lang);
     si->flags = gui_active() ? SYSINFO_GUI : 0;
     si->screen_w = fb_present() ? (uint32_t)fb_width() : 80;
     si->screen_h = fb_present() ? (uint32_t)fb_height() : 25;
