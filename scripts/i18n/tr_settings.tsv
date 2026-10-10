@@ -85,7 +85,7 @@ Switch between windows	Pencereler arasında geçiş yap
 Close the current window	Geçerli pencereyi kapat
 Open the command bar	Komut çubuğunu aç
 Show the desktop	Masaüstünü göster
-Snap, maximise or restore a window	Pencereyi yasla, büyüt veya eski boyutuna döndür
+Snap, maximise or restore a window	Pencereyi yasla, büyüt veya geri yükle
 Switch workspace	Çalışma alanını değiştir
 Right-click	Sağ tık
 Open a context menu	Bağlam menüsü aç
@@ -102,3 +102,9 @@ See the devices LumOS found at boot	LumOS'un açılışta bulduğu aygıtları g
 Hide	Gizle
 Show devices	Aygıtları göster
 No device list available.	Aygıt listesi yok.
+English (US)	İngilizce (ABD)
+Turkish Q	Türkçe Q
+Turkish F	Türkçe F
+QWERTY, the standard US layout	QWERTY, standart ABD düzeni
+The standard Turkish layout with AltGr characters	AltGr karakterli standart Türkçe düzen
+The Turkish F layout	Türkçe F düzeni

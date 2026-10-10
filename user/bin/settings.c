@@ -923,12 +923,12 @@ static void page_time(struct cc *c)
     zone_picker(c, cur);
     text_draw(c->s, c->x + 4, c->y + 8, &font_caps, T("KEYBOARD LAYOUT"), THEME_TEXT_DIM);
     c->y += 34;
-    static const char *const labels[3] = { "English (US)", "Turkish Q", "Turkish F" };
-    static const char *const descs[3] = { "QWERTY, the standard US layout", "The standard Turkish layout with AltGr characters",
-                                          "The Turkish F layout" };
+    static const char *const labels[3] = { N_("English (US)"), N_("Turkish Q"), N_("Turkish F") };
+    static const char *const descs[3] = { N_("QWERTY, the standard US layout"), N_("The standard Turkish layout with AltGr characters"),
+                                          N_("The Turkish F layout") };
     static const int maps[3] = { KEYMAP_US, KEYMAP_TR, KEYMAP_TRF };
     for (int i = 0; i < 3; i++) {
-        struct rect row = card(c, 68, labels[i], descs[i], 60);
+        struct rect row = card(c, 68, T(labels[i]), T(descs[i]), 60);
         bool sel = cur_keymap == maps[i];
         struct rect dot = { row.x + row.w - 20 - 22, row.y + (row.h - 22) / 2, 22, 22 };
         gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 10, sel ? THEME_ACCENT : THEME_TEXT_FAINT, 255);

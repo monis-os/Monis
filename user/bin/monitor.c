@@ -67,6 +67,9 @@ static const struct { const char *raw, *nice; } NICE[] = {
     { "firefox-bin", N_("Firefox") }, { "firefox", N_("Firefox") }, { "monis-wayland", N_("Display") },
     { "terminal", N_("Terminal") }, { "warmd", N_("Preloader") }, { "audiod", N_("Audio") },
     { "timesync", N_("Time sync") }, { "init", N_("System") }, { "selftest", N_("Self test") },
+    { "settings", N_("Settings") }, { "files", N_("Files") }, { "notes", N_("Notes") }, { "calculator", N_("Calculator") },
+    { "monitor", N_("System Monitor") }, { "mines", N_("Mines") }, { "solitaire", N_("Solitaire") },
+    { "2048", N_("2048") }, { "snake", N_("Snake") }, { "sh", N_("Terminal") }, { "fetch", N_("System Info") },
 };
 static const char *FF_HELPERS[] = { "Web Content", "GPU", "Socket", "Privileged", "Isolated", "RDD", "Utility",
                                     "WebExtensions", "forkserver", "Data Decoder", "Isolated Servic" };
