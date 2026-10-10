@@ -794,6 +794,14 @@ SYSCALL(sys_audio)
         if (a2 <= 1)
             audio_set_syssnd(a2 != 0);
         return audio_syssnd();
+    case AUDIO_SNDSCHEME:
+        if (a2 <= SNDSCHEME_OFF)
+            audio_set_sndscheme((int)a2);
+        return audio_sndscheme();
+    case AUDIO_SNDVOL:
+        if (a2 <= 100)
+            audio_set_sndvol((int)a2);
+        return audio_sndvol();
     case AUDIO_PLAY:
         audio_sound((int)a2);
         return 0;

@@ -48,6 +48,9 @@ static uint64_t last_data_tick, last_hw_tick;
 static int master = 70;
 static bool muted;
 static bool syssnd = true;
+static int sndscheme = SNDSCHEME_STANDARD;  /* WP-293 */
+static int sndvol = 100;                    /* WP-293: system sound volume, relative to the master */
+static bool ui_ready;                       /* WP-293: the boot sequence is over: routine UI sounds may play */
 static int32_t master_gain;         /* Q15 */
 static uint32_t lead_frames = LEAD_MIN;
 static int ks_pollers;              /* ALSA emulation: wake poll() waiters every tick while > 0 */
@@ -68,7 +71,9 @@ static uint64_t warm_t0;
 static uint64_t startup_t0;
 static const char *const snd_names[SND_COUNT] = {
     "startup", "unlock", "lock", "notify", "error", "tick", "trash", "usb_in", "usb_out", "wifi", "shot", "lowbat",
-    "boot_chime", "boot_whoosh"
+    "boot_chime", "boot_whoosh",
+    "shutdown", "win_open", "win_close", "win_min", "win_restore", "menu_open", "menu_select",
+    "click", "warning", "question", "info", "wifi_off", "complete"
 };
 
 static int32_t gain_q15(int v)
@@ -230,6 +235,7 @@ void audio_poll(void)
     uint64_t now = timer_ticks();
     if (warm_hold && now - warm_t0 > WARM_MAX_MS)
         warm_hold = false;                              /* no GUI boot sequence came: idle-stop as usual */
+        ui_ready = true;
     if (startup_pending && (cfg_done || now - startup_t0 > 1500))
         startup_pending = false;                        /* WP-232: the GUI boot sequence plays the chime */
     if (running) {
@@ -563,6 +569,27 @@ void audio_set_mute(int m)
 
 bool audio_syssnd(void) { return syssnd; }
 
+int audio_sndscheme(void) { return sndscheme; }
+
+void audio_set_sndscheme(int v)
+{
+    if (v < SNDSCHEME_STANDARD || v > SNDSCHEME_OFF || v == sndscheme)
+        return;
+    sndscheme = v;
+    cfg_changed();
+}
+
+int audio_sndvol(void) { return sndvol; }
+
+void audio_set_sndvol(int v)
+{
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    if (v == sndvol)
+        return;
+    sndvol = v;
+    cfg_changed();
+}
+
 void audio_set_syssnd(bool on)
 {
     if (on == syssnd)
@@ -608,6 +635,7 @@ void audio_startup_arm(void)
 void audio_warm_release(void)
 {
     warm_hold = false;
+    ui_ready = true;
 }
 
 /* WP-238: milliseconds from now until a sound queued now reaches the speaker (the mixer lead plus the
@@ -690,31 +718,116 @@ void audio_sound_load(void)
     kprintf("audio: %d of %d Rail system sounds loaded\n", ok, SND_COUNT);
 }
 
+/* WP-293: the sound scheme.  Every request goes through one cheap gate (no allocation, no sleeping, no
+ * waiting, safe from interrupt context and under the BKL):
+ *  - the System sounds switch, the scheme (Standard / Quiet / Off), the master mute;
+ *  - routine UI sounds wait for the end of the boot sequence;
+ *  - the same sound is not restarted inside its minimum gap, routine sounds are coalesced (one per 40 ms);
+ *  - a quieter class never starts while a more important sound is still sounding (it is dropped, never queued);
+ *  - at most SND_MAX_LIVE sound streams, so the other mixer slots stay free for applications;
+ *  - the volume is the system sound volume, lowered in the Quiet scheme and ducked while an application
+ *    (Firefox, a game, a player) is playing through the mixer.
+ * Dropped requests are counted next to played ones (struct audio_info snd_req / snd_played). */
+enum { P_ROUTINE, P_NOTICE, P_ALERT, P_SESSION };
+#define SND_MAX_LIVE   3
+#define ROUTINE_GAP_MS 40
+#define QUIET_PCT      55           /* Quiet scheme: volume factor */
+#define DUCK_PCT       65           /* while an application plays audio */
+static const struct { uint8_t prio, quiet; uint16_t gap; } snd_meta[SND_COUNT] = {
+    [SND_STARTUP] = { P_SESSION, 1, 0 },    [SND_UNLOCK] = { P_SESSION, 1, 500 },  [SND_LOCK] = { P_SESSION, 1, 500 },
+    [SND_NOTIFY] = { P_NOTICE, 1, 250 },    [SND_ERROR] = { P_ALERT, 1, 350 },     [SND_TICK] = { P_ROUTINE, 0, 120 },
+    [SND_TRASH] = { P_NOTICE, 0, 250 },     [SND_USB_IN] = { P_NOTICE, 1, 400 },   [SND_USB_OUT] = { P_NOTICE, 1, 400 },
+    [SND_WIFI] = { P_NOTICE, 1, 500 },      [SND_SHOT] = { P_NOTICE, 0, 250 },     [SND_LOWBAT] = { P_ALERT, 1, 2000 },
+    [SND_BOOT_CHIME] = { P_SESSION, 1, 0 }, [SND_BOOT_WHOOSH] = { P_SESSION, 1, 0 },
+    [SND_SHUTDOWN] = { P_SESSION, 1, 0 },
+    [SND_WIN_OPEN] = { P_ROUTINE, 0, 120 }, [SND_WIN_CLOSE] = { P_ROUTINE, 0, 120 }, [SND_WIN_MIN] = { P_ROUTINE, 0, 120 },
+    [SND_WIN_RESTORE] = { P_ROUTINE, 0, 120 }, [SND_MENU_OPEN] = { P_ROUTINE, 0, 100 }, [SND_MENU_SELECT] = { P_ROUTINE, 0, 100 },
+    [SND_CLICK] = { P_ROUTINE, 0, 60 },     [SND_WARNING] = { P_ALERT, 1, 350 },   [SND_QUESTION] = { P_NOTICE, 0, 350 },
+    [SND_INFO] = { P_NOTICE, 0, 300 },      [SND_WIFI_OFF] = { P_NOTICE, 1, 500 }, [SND_COMPLETE] = { P_NOTICE, 0, 400 },
+};
+static uint16_t snd_req[SND_MAX], snd_played[SND_MAX];
+static uint64_t snd_last[SND_COUNT];                /* tick of the last start, per sound */
+static uint64_t prio_until[4];                      /* tick until which a sound of that class is sounding */
+static uint64_t routine_last;
+
+static void snd_count(uint16_t *c)
+{
+    if (*c != 0xFFFF)
+        ++*c;
+}
+
+bool audio_sound_busy(void)
+{
+    for (int i = 0; i < AUDIO_NSTREAMS; i++)
+        if (streams[i].used && streams[i].is_static && streams[i].rd < streams[i].wr)
+            return true;
+    return false;
+}
+
 void audio_sound(int id)
 {
-    if (!ops || !syssnd || muted || id < 0 || id >= SND_COUNT || !bank[id].pcm)
+    if (id < 0 || id >= SND_COUNT)
         return;
+    snd_count(&snd_req[id]);
+    if (!ops || !syssnd || muted || sndscheme == SNDSCHEME_OFF || sndvol == 0 || !bank[id].pcm)
+        return;
+    int prio = snd_meta[id].prio;
+    if (sndscheme == SNDSCHEME_QUIET && !snd_meta[id].quiet)
+        return;
+    if (!ui_ready && prio != P_SESSION)             /* USB devices found while booting, windows of the boot sequence ... */
+        return;
+    uint64_t now = timer_ticks();
+    if (snd_last[id] && now - snd_last[id] < snd_meta[id].gap)
+        return;                                     /* the same sound again too soon: coalesce */
+    if (prio == P_ROUTINE && routine_last && now - routine_last < ROUTINE_GAP_MS)
+        return;
+    for (int q = prio + 1; q <= P_SESSION; q++)
+        if (prio_until[q] > now)
+            return;                                 /* a more important sound is sounding: drop, never queue */
     struct stream *s = NULL;
-    for (int i = 0; i < AUDIO_NSTREAMS; i++)                        /* retrigger instead of stacking */
-        if (streams[i].used && streams[i].is_static && streams[i].snd == id)
-            s = &streams[i];
+    int live = 0, apps = 0;
+    for (int i = 0; i < AUDIO_NSTREAMS; i++) {
+        if (!streams[i].used)
+            continue;
+        if (streams[i].is_static) {
+            live += streams[i].rd < streams[i].wr;
+            if (streams[i].snd == id)               /* retrigger instead of stacking */
+                s = &streams[i];
+        } else if (!streams[i].closing && !streams[i].paused && streams[i].rd < streams[i].wr) {
+            apps++;
+        }
+    }
+    if (!s && live >= SND_MAX_LIVE && prio != P_SESSION)
+        return;
     if (!s) {
         s = stream_alloc();
         if (!s)
-            return;                                                 /* all slots busy: drop it */
+            return;                                 /* all slots busy: drop it */
     }
+    int vol = sndvol;
+    if (sndscheme == SNDSCHEME_QUIET)
+        vol = vol * QUIET_PCT / 100;
+    if (apps && prio != P_SESSION)
+        vol = vol * DUCK_PCT / 100;                 /* mix under the application's audio, do not cover it */
     s->is_static = true;
     s->snd = id;
     s->src = bank[id].pcm;
     s->ch = bank[id].ch;
     s->rate = bank[id].rate;
-    s->vol = 100;
+    s->vol = vol < 1 ? 1 : vol;
     s->wr = bank[id].frames;
     s->rd = 0;
     s->frac = 0;
     s->cap = bank[id].frames;
     s->owner = 0;
     s->used = true;
+    snd_last[id] = now ? now : 1;
+    if (prio == P_ROUTINE)
+        routine_last = now ? now : 1;
+    uint64_t dur = (uint64_t)bank[id].frames * 1000 / (bank[id].rate ? bank[id].rate : 48000);
+    if (prio_until[prio] < now + dur)
+        prio_until[prio] = now + dur;
+    snd_count(&snd_played[id]);
 }
 
 void audio_get_info(struct audio_info *ai)
@@ -723,6 +836,12 @@ void audio_get_info(struct audio_info *ai)
     ai->nslots = AUDIO_NSTREAMS;
     ai->muted = muted;
     ai->syssnd = syssnd;
+    ai->scheme = (uint32_t)sndscheme;
+    ai->sysvol = (uint32_t)sndvol;
+    for (int i = 0; i < SND_COUNT && i < SND_MAX; i++) {
+        ai->snd_req[i] = snd_req[i];
+        ai->snd_played[i] = snd_played[i];
+    }
     ai->volume = (uint32_t)master;
     if (!ops) {
         ai->state = AUDIO_S_NONE;

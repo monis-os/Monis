@@ -341,15 +341,25 @@ long audio(int op, long arg, long count)
 }
 
 /* WP-228: sound_play("notify"): a Rail system sound by name (honours the Settings switch). */
+static const char *const snd_names[SND_COUNT] = {
+    "startup", "unlock", "lock", "notify", "error", "tick", "trash", "usb_in", "usb_out", "wifi", "shot", "lowbat",
+    "boot_chime", "boot_whoosh",
+    "shutdown", "win_open", "win_close", "win_min", "win_restore", "menu_open", "menu_select",
+    "click", "warning", "question", "info", "wifi_off", "complete"
+};
+
 int sound_play(const char *name)
 {
-    static const char *const names[SND_COUNT] = {
-        "startup", "unlock", "lock", "notify", "error", "tick", "trash", "usb_in", "usb_out", "wifi", "shot", "lowbat"
-    };
     for (int i = 0; i < SND_COUNT; i++)
-        if (!strcmp(names[i], name))
+        if (!strcmp(snd_names[i], name))
             return (int)audio(AUDIO_PLAY, i, 0);
     return -1;
+}
+
+/* WP-293: the name of system sound id i (SND_*), or NULL */
+const char *sound_name(int i)
+{
+    return i >= 0 && i < SND_COUNT ? snd_names[i] : NULL;
 }
 
 void __assert_fail(const char *expr, const char *file, int line)

@@ -33,6 +33,7 @@ static int cur_keymap = KEYMAP_US;
 static int show_icons = 0;
 static int show_clock = 1;
 static char saved_tz[TZ_NAME_MAX] = "Europe/Istanbul";   /* tz= from the file (boot apply) */
+static int snd_scheme, snd_sysvol = 100;                /* WP-293: sound scheme (SNDSCHEME_*) and system sound volume */
 static int snd_volume = 70, snd_muted, snd_sys = 1;   /* Sound page (WP-228); live values come from the kernel */
 static bool snd_have_cfg;            /* the settings file had volume/muted/sounds keys */
 static int tz_auto = 1;              /* "Set time zone automatically" */
@@ -94,6 +95,10 @@ static void load_settings(void)
             snd_muted = atoi(line + 6) != 0;
         } else if (strncmp(line, "sounds=", 7) == 0) {
             snd_sys = atoi(line + 7) != 0;
+        } else if (strncmp(line, "sndscheme=", 10) == 0) {
+            snd_scheme = atoi(line + 10);
+        } else if (strncmp(line, "sndvol=", 7) == 0) {
+            snd_sysvol = atoi(line + 7);
         } else if (strncmp(line, "tzauto=", 7) == 0) {
             tz_auto = atoi(line + 7) != 0;
         } else if (strncmp(line, "tz=", 3) == 0) {
@@ -124,8 +129,10 @@ static void save_settings(void)
         snd_volume = (int)ai.volume;
         snd_muted = (int)ai.muted;
         snd_sys = (int)ai.syssnd;
+        snd_scheme = (int)ai.scheme;
+        snd_sysvol = (int)ai.sysvol;
     }
-    fprintf(f, "volume=%d\nmuted=%d\nsounds=%d\n", snd_volume, snd_muted, snd_sys);
+    fprintf(f, "volume=%d\nmuted=%d\nsounds=%d\nsndscheme=%d\nsndvol=%d\n", snd_volume, snd_muted, snd_sys, snd_scheme, snd_sysvol);
     fclose(f);
 }
 
@@ -174,6 +181,8 @@ static int apply_only(void)
         audio(AUDIO_VOLUME, snd_volume < 0 ? 0 : snd_volume > 100 ? 100 : snd_volume, 0);
         audio(AUDIO_MUTE, snd_muted, 0);
         audio(AUDIO_SYSSND, snd_sys, 0);
+        audio(AUDIO_SNDSCHEME, snd_scheme < 0 || snd_scheme > 2 ? 0 : snd_scheme, 0);
+        audio(AUDIO_SNDVOL, snd_sysvol < 0 ? 0 : snd_sysvol > 100 ? 100 : snd_sysvol, 0);
     }
     audio(AUDIO_CFGDONE, 0, 0);                    /* the startup sound waits for this */
 
@@ -365,9 +374,40 @@ static void page_sound(struct cc *c)
     int muted = (int)ai.muted;
     if (card_toggle(c, 1701, "Mute", "Silence all sound output", &muted))
         audio(AUDIO_MUTE, muted, 0);
-    int sys = (int)ai.syssnd;
-    if (card_toggle(c, 1702, "System sounds", "Short sounds for the lock screen, notifications, errors and more", &sys))
+    int sys = ai.syssnd && ai.scheme != SNDSCHEME_OFF;
+    if (card_toggle(c, 1702, "System sounds", "Short sounds for the lock screen, notifications, errors and more", &sys)) {
         audio(AUDIO_SYSSND, sys, 0);
+        if (sys && ai.scheme == SNDSCHEME_OFF)
+            audio(AUDIO_SNDSCHEME, SNDSCHEME_STANDARD, 0);
+    }
+    /* WP-293: system sound volume (relative to the master volume) and the sound scheme */
+    r = card(c, 68, "System sound volume", "Level of the system sounds compared with the master volume", 330);
+    float sv = (float)ai.sysvol / 100.0f;
+    struct rect ssl = ctrl(r, 220, 20);
+    ssl.x -= 50;
+    static bool sdragged;
+    if (ui_slider(c->ui, 1703, ssl, &sv, have)) {
+        audio(AUDIO_SNDVOL, (long)(sv * 100.0f + 0.5f), 0);
+        sdragged = true;
+    } else if (sdragged && !c->ui->down) {
+        sdragged = false;
+        audio(AUDIO_PLAY, SND_INFO, 0);
+    }
+    char svt[16];
+    snprintf(svt, sizeof svt, "%d%%", (int)(sv * 100.0f + 0.5f));
+    value_text(c, r, svt, THEME_TEXT);
+    r = card(c, 68, "Sound scheme", "Standard plays every system sound. Quiet keeps only the important ones, softer.", 330);
+    static const char *const scheme_names[3] = { "Standard", "Quiet", "Off" };
+    int cur_scheme = ai.syssnd ? (int)ai.scheme : SNDSCHEME_OFF;
+    for (int i = 0; i < 3; i++) {
+        struct rect b = { r.x + r.w - 20 - (3 - i) * 100 + 6, r.y + (r.h - 34) / 2, 94, 34 };
+        if (ui_button(c->ui, 1710 + i, b, scheme_names[i], cur_scheme == i)) {
+            audio(AUDIO_SNDSCHEME, i, 0);
+            if (i != SNDSCHEME_OFF)
+                audio(AUDIO_SYSSND, 1, 0);
+            audio(AUDIO_PLAY, SND_INFO, 0);
+        }
+    }
     if (have) {
         r = card_box(c, 112);
         text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Details", THEME_TEXT_HI);
