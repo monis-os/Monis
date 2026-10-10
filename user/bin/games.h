@@ -14,6 +14,7 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <monis.h>
+#include <monis/i18n.h>
 
 /* Sound hooks. TODO(WP-228): when libc grows sound_play(), call it here behind a
  * check. The games never build their own audio. */

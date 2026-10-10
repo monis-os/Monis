@@ -1,12 +1,14 @@
 /* A small immediate-mode toolkit: every frame the program redraws its window
  * and asks each widget whether it was used. */
 #include <gui.h>
+#include <monis/utf8.h>
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <monis.h>
 #include <monis/theme.h>
+#include <monis/i18n.h>
 
 /* Widget colours/radii come from the shared theme tokens (kernel and user
  * apps draw the same chrome from the same source) rather than from the
@@ -58,6 +60,7 @@ void ui_feed(struct ui *ui, const struct win_event *ev)
         break;
     case WEV_KEY:
         ui->key = ev->key;
+        ui->cp = ev->cp;
         ui->mods = ev->mods;
         break;
     case WEV_WHEEL:
@@ -98,6 +101,7 @@ void ui_end(struct ui *ui)
     ui->rpressed = false;
     ui->pressed = ui->released = ui->dbl = false;
     ui->key = 0;
+    ui->cp = 0;
     ui->wheel = 0;
     if (!ui->down)
         ui->active = 0;
@@ -139,7 +143,7 @@ bool ui_button(struct ui *ui, int id, struct rect r, const char *label, bool pri
     gfx_rrect(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, bg, 255);
     if (!primary)
         gfx_rrect_outline(s, r.x, r.y, r.w, r.h, WCTRL_RADIUS, WBORDER, 255);
-    text_draw_center(s, r, &font_ui, label, primary ? THEME_ACCENT_INK : WTEXT);
+    text_draw_center(s, r, &font_ui, T(label), primary ? THEME_ACCENT_INK : WTEXT);
     return fire;
 }
 
@@ -157,7 +161,7 @@ bool ui_tool_button(struct ui *ui, int id, struct rect r, const struct image *ic
         x += icon->w + 6;
     }
     if (label)
-        text_draw(s, x, r.y + (r.h - font_ui.line_h) / 2, &font_ui, label, WTEXT);
+        text_draw(s, x, r.y + (r.h - font_ui.line_h) / 2, &font_ui, T(label), WTEXT);
     return fire;
 }
 
@@ -184,20 +188,25 @@ bool ui_textbox(struct ui *ui, int id, struct rect r, char *buf, int cap, const 
     bool enter = false;
     if (ui_hover(ui, r))
         ui_cursor(ui, CURSOR_TEXT);
-    if (focused && ui->key && (!ui->modal || ui->in_modal)) {
+    if (focused && (ui->key || ui->cp) && (!ui->modal || ui->in_modal)) {
         int len = (int)strlen(buf);
         int k = ui->key;
         if (k == '\b' || k == 127) {
             if (len)
-                buf[len - 1] = 0;
+                buf[utf8_prev(buf, len)] = 0;               /* WP-290: one character */
             ui->key = 0;
         } else if (k == '\n' || k == '\r') {
             enter = true;
             ui->key = 0;
-        } else if (k >= 32 && k < 256 && k != 127 && len < cap - 1) {
-            buf[len] = (char)k;
-            buf[len + 1] = 0;
+        } else if (ui_char(ui)) {
+            char u[4];
+            int n = utf8_encode(ui_char(ui), u);
+            if (len + n < cap) {
+                memcpy(buf + len, u, (size_t)n);
+                buf[len + n] = 0;
+            }
             ui->key = 0;
+            ui->cp = 0;
         }
     }
     /* docs/design/rail.md #7: text fields are surface.raised, 1px line,
@@ -222,7 +231,7 @@ bool ui_textbox(struct ui *ui, int id, struct rect r, char *buf, int cap, const 
             gfx_fill(&clip, x + w + 1, ty + 1, 1, font_ui.line_h - 1, WTEXT);
     } else {
         if (placeholder)
-            text_draw(&clip, r.x + 10, ty, &font_ui, placeholder, WTEXT_FAINT);
+            text_draw(&clip, r.x + 10, ty, &font_ui, T(placeholder), WTEXT_FAINT);
         if (focused)
             gfx_fill(&clip, r.x + 10, ty + 1, 1, font_ui.line_h - 1, WTEXT);
     }
@@ -268,7 +277,7 @@ bool ui_slider(struct ui *ui, int id, struct rect r, float *value, bool enabled)
 /* Section header (docs/design/rail.md #7): 11px caps, text.dim. */
 void ui_section(struct surface *s, int x, int y, const char *label)
 {
-    text_draw(s, x, y, &font_caps, label, WTEXT_DIM);
+    text_draw(s, x, y, &font_caps, T(label), WTEXT_DIM);
 }
 
 /* The 200px sidebar surface used by Settings and Files
@@ -391,7 +400,7 @@ void ui_menu_show(struct ui *ui, struct ui_menu *m, int x, int y, const struct u
     for (int i = 0; i < n; i++) {
         h += m->it[i].sep ? MENU_SEP_H : MENU_ROW_H;
         if (!m->it[i].sep) {
-            int lw = text_width(&font_ui, m->it[i].label);
+            int lw = text_width(&font_ui, T(m->it[i].label));
             if (m->it[i].shortcut && m->it[i].shortcut[0])
                 lw += text_width(&font_ui, m->it[i].shortcut) + 28;
             if (lw > w)
@@ -489,7 +498,7 @@ int ui_menu_run(struct ui *ui, struct ui_menu *m)
         if (m->it[i].icon >= 0)
             gfx_image_tint(s, r.x + 10, r.y + (r.h - 20) / 2, &icons[m->it[i].icon][ICON_32],
                            dis ? WTEXT_FAINT : (i == m->sel ? WTEXT_HI : WTEXT_DIM), a);
-        text_draw_a(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, &font_ui, m->it[i].label, dis ? WTEXT_FAINT : WTEXT_HI, a);
+        text_draw_a(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, &font_ui, T(m->it[i].label), dis ? WTEXT_FAINT : WTEXT_HI, a);
         if (m->it[i].shortcut && m->it[i].shortcut[0]) {
             int sw = text_width(&font_ui, m->it[i].shortcut);
             text_draw_a(s, r.x + r.w - sw - 12, r.y + (r.h - font_ui.line_h) / 2, &font_ui, m->it[i].shortcut, WTEXT_FAINT, a);
@@ -506,14 +515,14 @@ void ui_dialog_show(struct ui *ui, struct ui_dialog *d, const char *title, const
                     const char *primary, const char *secondary, const char *tertiary)
 {
     memset(d, 0, sizeof *d);
-    strncpy(d->title, title ? title : "", sizeof d->title - 1);
-    strncpy(d->body, body ? body : "", sizeof d->body - 1);
+    strncpy(d->title, title ? T(title) : "", sizeof d->title - 1);
+    strncpy(d->body, body ? T(body) : "", sizeof d->body - 1);
     if (primary)
-        strncpy(d->btn[0], primary, sizeof d->btn[0] - 1);
+        strncpy(d->btn[0], T(primary), sizeof d->btn[0] - 1);
     if (secondary)
-        strncpy(d->btn[1], secondary, sizeof d->btn[1] - 1);
+        strncpy(d->btn[1], T(secondary), sizeof d->btn[1] - 1);
     if (tertiary)
-        strncpy(d->btn[2], tertiary, sizeof d->btn[2] - 1);
+        strncpy(d->btn[2], T(tertiary), sizeof d->btn[2] - 1);
     d->t0 = uptime_ms();
     d->fresh = true;
     d->open = true;

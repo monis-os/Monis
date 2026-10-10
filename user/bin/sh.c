@@ -5,8 +5,10 @@
  * 2>> 2>&1), sequences (;), conditionals (&& ||), background jobs (&), quoting
  * ('...' "..." \x), $? and $$, comments (#), and scripts (sh file, sh -c cmd). */
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
+#include <monis/utf8.h>
 #include <ctype.h>
 #include <stdbool.h>
 #include <unistd.h>
@@ -61,6 +63,8 @@ static int visible_len(const char *s)
         }
         n++;
         s++;
+        while (((unsigned char)*s & 0xC0) == 0x80)     /* UTF-8 continuation bytes take no column */
+            s++;
     }
     return n;
 }
@@ -70,7 +74,8 @@ static void refresh(struct editor *e)
 {
     char seq[32];
     int cols = e->cols, plen = e->plen;
-    int rows = (plen + e->len + cols - 1) / cols;
+    int clen = utf8_count(e->buf, e->len), cpos = utf8_count(e->buf, e->pos);   /* columns (WP-290) */
+    int rows = (plen + clen + cols - 1) / cols;
     int rpos = (plen + e->oldpos + cols) / cols;
     int old_rows = e->maxrows;
     if (rows > e->maxrows)
@@ -86,26 +91,35 @@ static void refresh(struct editor *e)
     out(e->prompt);
     fwrite(e->buf, 1, (size_t)e->len, stdout);
 
-    if (e->pos && e->pos == e->len && (e->pos + plen) % cols == 0) {
+    if (cpos && e->pos == e->len && (cpos + plen) % cols == 0) {
         out("\n");
         rows++;
         if (rows > e->maxrows)
             e->maxrows = rows;
     }
-    int rpos2 = (plen + e->pos + cols) / cols;
+    int rpos2 = (plen + cpos + cols) / cols;
     if (rows - rpos2 > 0) {
         snprintf(seq, sizeof seq, "\x1b[%dA", rows - rpos2);
         out(seq);
     }
-    int col = (plen + e->pos) % cols;
+    int col = (plen + cpos) % cols;
     if (col) {
         snprintf(seq, sizeof seq, "\r\x1b[%dC", col);
         out(seq);
     } else {
         out("\r");
     }
-    e->oldpos = e->pos;
+    e->oldpos = cpos;                            /* a column, not a byte offset */
     fflush(stdout);
+}
+
+/* length in bytes of the character at the cursor */
+static int next_len(struct editor *e)
+{
+    uint32_t cp;
+    if (e->pos >= e->len)
+        return 0;
+    return utf8_next(e->buf + e->pos, e->len - e->pos, &cp);
 }
 
 static void insert_text(struct editor *e, const char *s, int n)
@@ -277,6 +291,7 @@ static char *read_line(const char *prompt)
     if (e.cols < 20)
         e.cols = 80;
     int hidx = hist_count;
+    int u8_pending = 0;
 
     int saved_mode = tty_getmode();
     tty_setmode(0);                                   /* raw, no echo, no signals */
@@ -315,16 +330,16 @@ static char *read_line(const char *prompt)
                 out("\n");
                 return NULL;
             }
-            delete_range(&e, e.pos, e.pos + 1);
+            delete_range(&e, e.pos, e.pos + next_len(&e));
             break;
         case 8:
         case 127:
-            delete_range(&e, e.pos - 1, e.pos);
+            delete_range(&e, utf8_prev(e.buf, e.pos), e.pos);
             break;
         case 1: e.pos = 0; break;                     /* Ctrl+A */
         case 5: e.pos = e.len; break;                 /* Ctrl+E */
-        case 2: if (e.pos) e.pos--; break;            /* Ctrl+B */
-        case 6: if (e.pos < e.len) e.pos++; break;    /* Ctrl+F */
+        case 2: if (e.pos) e.pos = utf8_prev(e.buf, e.pos); break;            /* Ctrl+B */
+        case 6: if (e.pos < e.len) e.pos += next_len(&e); break;              /* Ctrl+F */
         case 11: delete_range(&e, e.pos, e.len); break;  /* Ctrl+K */
         case 21: delete_range(&e, 0, e.pos); break;      /* Ctrl+U */
         case 23: {                                    /* Ctrl+W */
@@ -357,7 +372,7 @@ static char *read_line(const char *prompt)
                     break;
                 if (s[2] == '~') {
                     if (s[1] == '3')
-                        delete_range(&e, e.pos, e.pos + 1);
+                        delete_range(&e, e.pos, e.pos + next_len(&e));
                     else if (s[1] == '1' || s[1] == '7')
                         e.pos = 0;
                     else if (s[1] == '4' || s[1] == '8')
@@ -383,16 +398,24 @@ static char *read_line(const char *prompt)
                 e.len = e.pos = (int)strlen(e.buf);
                 break;
             }
-            case 'C': if (e.pos < e.len) e.pos++; break;
-            case 'D': if (e.pos) e.pos--; break;
+            case 'C': if (e.pos < e.len) e.pos += next_len(&e); break;
+            case 'D': if (e.pos) e.pos = utf8_prev(e.buf, e.pos); break;
             case 'H': e.pos = 0; break;
             case 'F': e.pos = e.len; break;
             }
             break;
         }
         default:
-            if ((unsigned char)c >= 32)
+            if ((unsigned char)c >= 32) {
                 insert_text(&e, &c, 1);
+                /* WP-290: wait for the rest of a multi-byte character before redrawing */
+                if ((unsigned char)c >= 0xC0)
+                    u8_pending = (unsigned char)c >= 0xF0 ? 3 : (unsigned char)c >= 0xE0 ? 2 : 1;
+                else if (((unsigned char)c & 0xC0) == 0x80 && u8_pending > 0)
+                    u8_pending--;
+                if (u8_pending > 0)
+                    continue;
+            }
             break;
         }
         refresh(&e);
@@ -469,7 +492,7 @@ static int tokenize(const char *line, struct token *toks)
         if (!*p || *p == '#')
             break;
         if (n >= MAX_TOKENS - 1) {
-            fprintf(stderr, "sh: line too complex\n");
+            fprintf(stderr, T("sh: line too complex\n"));
             return -1;
         }
         struct token *t = &toks[n];
@@ -498,7 +521,7 @@ static int tokenize(const char *line, struct token *toks)
                 while (*p && *p != '\'')
                     if (wl < LINE_LEN - 1) w[wl++] = *p++; else p++;
                 if (*p != '\'') {
-                    fprintf(stderr, "sh: unterminated quote\n");
+                    fprintf(stderr, T("sh: unterminated quote\n"));
                     return -1;
                 }
                 p++;
@@ -519,7 +542,7 @@ static int tokenize(const char *line, struct token *toks)
                     }
                 }
                 if (*p != '"') {
-                    fprintf(stderr, "sh: unterminated quote\n");
+                    fprintf(stderr, T("sh: unterminated quote\n"));
                     return -1;
                 }
                 p++;
@@ -538,7 +561,7 @@ static int tokenize(const char *line, struct token *toks)
         t->type = T_WORD;
         t->text = store_word(w, wl);
         if (!t->text) {
-            fprintf(stderr, "sh: line too long\n");
+            fprintf(stderr, T("sh: line too long\n"));
             return -1;
         }
         n++;
@@ -569,7 +592,7 @@ static int open_redirect(const char *path, int flags)
 {
     int fd = open(path, flags);
     if (fd < 0)
-        fprintf(stderr, "sh: %s: %s\n", path, strerror(errno));
+        fprintf(stderr, T("sh: %s: %s\n"), path, strerror(errno));
     return fd;
 }
 
@@ -618,7 +641,7 @@ static int builtin(struct cmd *c)
     if (!strcmp(name, "cd")) {
         const char *dir = c->argc > 1 ? c->argv[1] : HOME;
         if (chdir(dir) < 0) {
-            fprintf(stderr, "cd: %s: %s\n", dir, strerror(errno));
+            fprintf(stderr, T("cd: %s: %s\n"), dir, strerror(errno));
             return 1;
         }
         return 0;
@@ -643,20 +666,20 @@ static int builtin(struct cmd *c)
     }
     if (!strcmp(name, "source") || !strcmp(name, ".")) {
         if (c->argc < 2) {
-            fprintf(stderr, "%s: file name required\n", name);
+            fprintf(stderr, T("%s: file name required\n"), name);
             return 2;
         }
         return run_script(c->argv[1]);
     }
     if (!strcmp(name, "help")) {
-        printf("\x1b[1mmsh\x1b[0m - the LumOS shell\n\n"
-               "Builtins:  cd [dir]  pwd  exit [code]  history  source FILE  help\n"
-               "Syntax:    cmd | cmd    cmd > file    cmd >> file    cmd < file    2> 2>&1\n"
-               "           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\n"
-               "Keys:      Tab completes, Up/Down browse history, Ctrl+C cancels,\n"
-               "           Ctrl+L clears the screen, Shift+PgUp/PgDn scroll back.\n\n"
-               "Programs live in /bin; try:  ls /bin   fetch   edit notes.txt   snake\n"
-               "                             ps   free   dmesg | tail   cat /proc/cpuinfo\n");
+        printf("\x1b[1mmsh\x1b[0m - %s\n\n", T("the LumOS shell"));
+        printf("%s", T("Builtins:  cd [dir]  pwd  exit [code]  history  source FILE  help\n"
+                       "Syntax:    cmd | cmd    cmd > file    cmd >> file    cmd < file    2> 2>&1\n"
+                       "           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\n"
+                       "Keys:      Tab completes, Up/Down browse history, Ctrl+C cancels,\n"
+                       "           Ctrl+L clears the screen, Shift+PgUp/PgDn scroll back.\n\n"
+                       "Programs live in /bin; try:  ls /bin   fetch   edit notes.txt   snake\n"
+                       "                             ps   free   dmesg | tail   cat /proc/cpuinfo\n"));
         return 0;
     }
     return 127;
@@ -698,9 +721,9 @@ static void exec_command(struct cmd *c)
         execv("/bin/sh", args);
     }
     if (err == ENOENT)
-        fprintf(stderr, "sh: %s: command not found\n", c->argv[0]);
+        fprintf(stderr, T("sh: %s: command not found\n"), c->argv[0]);
     else
-        fprintf(stderr, "sh: %s: %s\n", c->argv[0], strerror(err));
+        fprintf(stderr, T("sh: %s: %s\n"), c->argv[0], strerror(err));
     _exit(err == ENOENT ? 127 : 126);
 }
 
@@ -775,7 +798,7 @@ static int run_pipeline(struct pipeline *pl)
 
 static int parse_error(const char *what)
 {
-    fprintf(stderr, "sh: syntax error near %s\n", what);
+    fprintf(stderr, T("sh: syntax error near %s\n"), what);
     return 2;
 }
 
@@ -804,7 +827,7 @@ static int run_line(const char *line)
             if (t->type == T_IN || t->type == T_OUT || t->type == T_APPEND ||
                 t->type == T_ERR || t->type == T_ERR_APPEND) {
                 if (i + 1 >= n || toks[i + 1].type != T_WORD)
-                    return last_status = parse_error("redirection");
+                    return last_status = parse_error(T("redirection"));
                 char *target = toks[++i].text;
                 if (t->type == T_IN) c->in = target;
                 else if (t->type == T_OUT) { c->out = target; c->append = false; }
@@ -829,7 +852,7 @@ static int run_line(const char *line)
         }
         if (c->argc == 0) {
             if (pl.n > 1 || sep != T_SEMI)
-                return last_status = parse_error("an empty command");
+                return last_status = parse_error(T("an empty command"));
             continue;
         }
         pl.background = sep == T_BG;
@@ -847,7 +870,7 @@ static int run_script(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) {
-        fprintf(stderr, "sh: %s: %s\n", path, strerror(errno));
+        fprintf(stderr, T("sh: %s: %s\n"), path, strerror(errno));
         return 127;
     }
     char line[LINE_LEN];
@@ -865,7 +888,7 @@ static void reap_jobs(void)
     int status;
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
-        printf("[%d] done (status %d)\n", pid, WEXITSTATUS(status));
+        printf(T("[%d] done (status %d)\n"), pid, WEXITSTATUS(status));
 }
 
 static void make_prompt(char *buf, size_t n)
@@ -900,7 +923,7 @@ int main(int argc, char **argv)
     }
 
     chdir(HOME);
-    printf("Type \x1b[1mhelp\x1b[0m for a quick tour.\n\n");
+    printf(T("Type \x1b[1mhelp\x1b[0m for a quick tour.\n\n"));
     for (;;) {
         reap_jobs();
         char prompt[PATH_MAX + 96];

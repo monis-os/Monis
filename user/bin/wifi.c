@@ -2,6 +2,7 @@
  * Scanning and connecting are asynchronous in the kernel: this command
  * starts them and polls WIFI_STATUS until they settle. */
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -13,12 +14,12 @@
 static const char *state_name(uint32_t s)
 {
     switch (s) {
-    case WIFI_S_NONE:       return "no card";
-    case WIFI_S_IDLE:       return "idle";
-    case WIFI_S_SCANNING:   return "scanning";
-    case WIFI_S_CONNECTING: return "connecting";
-    case WIFI_S_CONNECTED:  return "connected";
-    default:                return "unknown";
+    case WIFI_S_NONE:       return T("no card");
+    case WIFI_S_IDLE:       return T("idle");
+    case WIFI_S_SCANNING:   return T("scanning");
+    case WIFI_S_CONNECTING: return T("connecting");
+    case WIFI_S_CONNECTED:  return T("connected");
+    default:                return T("unknown");
     }
 }
 
@@ -26,8 +27,8 @@ static const char *security_name(int sec)
 {
     switch (sec) {
     case WIFI_OPEN: return "OPEN";
-    case WIFI_WPA2: return "WPA2";
-    default:        return "unsupported";
+    case WIFI_WPA2: return T("WPA2");
+    default:        return T("unsupported");
     }
 }
 
@@ -55,10 +56,10 @@ static int no_card(struct wifi_status *st)
         exit(1);
     }
     if (st->state == WIFI_S_NONE) {
-        printf("No supported Wi-Fi card (Atheros AR9285 and Intel AX201 only)\n");
+        printf(T("No supported Wi-Fi card (Atheros AR9285 and Intel AX201 only)\n"));
         if (st->message[0])
             printf("%s\n", st->message);
-        printf("(run `lspci` to see every chip in this machine)\n");
+        printf(T("(run `lspci` to see every chip in this machine)\n"));
         return 1;
     }
     return 0;
@@ -69,19 +70,19 @@ static int cmd_status(void)
     struct wifi_status st;
     if (no_card(&st))
         return 0;
-    printf("chip: %s\n", st.chip);
-    printf("state: %s\n", state_name(st.state));
+    printf(T("chip: %s\n"), st.chip);
+    printf(T("state: %s\n"), state_name(st.state));
     if (st.state >= WIFI_S_CONNECTING) {
-        printf("network: %s\n", st.ssid);
-        printf("channel: %u\n", st.channel);
+        printf(T("network: %s\n"), st.ssid);
+        printf(T("channel: %u\n"), st.channel);
         printf("signal: ");
         print_bars(st.rssi);
         printf(" (%d dB)\n", st.rssi);
     }
     if (st.state == WIFI_S_CONNECTED)
-        printf("speed: %u.%u Mbit/s\n", st.rate_kbps / 1000, (st.rate_kbps / 100) % 10);
+        printf(T("speed: %u.%u Mbit/s\n"), st.rate_kbps / 1000, (st.rate_kbps / 100) % 10);
     if (st.message[0])
-        printf("message: %s\n", st.message);
+        printf(T("message: %s\n"), st.message);
     if (st.counters[0])
         printf("%s", st.counters);
     return 0;
@@ -141,7 +142,7 @@ static int cmd_scan(void)
         printf("   %4u %s\n", list[i].channel, security_name(list[i].security));
     }
     if (n == 0)
-        printf("(no networks found)\n");
+        printf(T("(no networks found)\n"));
     return 0;
 }
 
@@ -149,7 +150,7 @@ static int cmd_scan(void)
  * password never shows up on screen; line editing (backspace) still works */
 static int read_password(char *buf, size_t cap)
 {
-    printf("Password: ");
+    printf(T("Password: "));
     fflush(stdout);
     int saved = tty_getmode();
     tty_setmode(TTY_CANON);
@@ -180,7 +181,7 @@ static int network_needs_password(const char *ssid)
 static int cmd_connect(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "usage: wifi connect SSID [PASSWORD]\n");
+        fprintf(stderr, T("usage: wifi connect SSID [PASSWORD]\n"));
         return 1;
     }
     struct wifi_status st;
@@ -195,7 +196,7 @@ static int cmd_connect(int argc, char **argv)
         snprintf(c.passphrase, sizeof c.passphrase, "%s", argv[3]);
     } else if (network_needs_password(c.ssid)) {
         if (read_password(c.passphrase, sizeof c.passphrase) < 0) {
-            fprintf(stderr, "wifi: could not read the password\n");
+            fprintf(stderr, T("wifi: could not read the password\n"));
             return 1;
         }
     }
@@ -205,7 +206,7 @@ static int cmd_connect(int argc, char **argv)
         return 1;
     }
 
-    printf("connecting to %s", c.ssid);
+    printf(T("connecting to %s"), c.ssid);
     fflush(stdout);
     int last_state = -1;
     int waited;
@@ -229,7 +230,7 @@ static int cmd_connect(int argc, char **argv)
     printf("\n");
 
     if (st.state != WIFI_S_CONNECTED) {
-        printf("failed: %s\n", st.message[0] ? st.message : "timed out");
+        printf(T("failed: %s\n"), st.message[0] ? st.message : T("timed out"));
         return 1;
     }
 
@@ -241,9 +242,9 @@ static int cmd_connect(int argc, char **argv)
         msleep(300);
     }
     if (ni.flags & NET_CONFIGURED)
-        printf("connected to %s, ip %s\n", st.ssid, inet_ntoa(ni.ip));
+        printf(T("connected to %s, ip %s\n"), st.ssid, inet_ntoa(ni.ip));
     else
-        printf("connected to %s, waiting for DHCP\n", st.ssid);
+        printf(T("connected to %s, waiting for DHCP\n"), st.ssid);
     return 0;
 }
 
@@ -256,7 +257,7 @@ static int cmd_disconnect(void)
         perror("wifi: disconnect");
         return 1;
     }
-    printf("disconnected\n");
+    printf(T("disconnected\n"));
     return 0;
 }
 
@@ -270,7 +271,7 @@ static int cmd_log(void)
         return 1;
     }
     if (n == 0) {
-        printf("(no Wi-Fi log)\n");
+        printf(T("(no Wi-Fi log)\n"));
         return 0;
     }
     buf[n] = 0;
@@ -291,6 +292,6 @@ int main(int argc, char **argv)
         return cmd_connect(argc, argv);
     if (!strcmp(cmd, "disconnect"))
         return cmd_disconnect();
-    fprintf(stderr, "usage: wifi [status|log|scan|connect SSID [PASSWORD]|disconnect]\n");
+    fprintf(stderr, T("usage: wifi [status|log|scan|connect SSID [PASSWORD]|disconnect]\n"));
     return 1;
 }

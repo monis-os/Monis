@@ -2,6 +2,7 @@
  * whole ICMP messages -- no IP header -- and the kernel answers echo
  * requests addressed to us on its own). */
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -44,19 +45,19 @@ int main(int argc, char **argv)
         } else if (!host) {
             host = argv[i];
         } else {
-            fprintf(stderr, "usage: ping [-c N] host\n");
+            fprintf(stderr, T("usage: ping [-c N] host\n"));
             return 1;
         }
     }
     if (!host || count <= 0) {
-        fprintf(stderr, "usage: ping [-c N] host\n");
+        fprintf(stderr, T("usage: ping [-c N] host\n"));
         return 1;
     }
 
     uint32_t addr;
     int rr = resolve_host(host, &addr);
     if (rr < 0) {
-        fprintf(stderr, "ping: %s: %s\n", host, strerror(-rr));
+        fprintf(stderr, T("ping: %s: %s\n"), host, strerror(-rr));
         return 1;
     }
 
@@ -71,7 +72,7 @@ int main(int argc, char **argv)
     dst.sin_family = AF_INET;
     dst.sin_addr = addr;
 
-    printf("PING %s (%s): %d data bytes\n", host, inet_ntoa(addr), PAYLOAD_LEN);
+    printf(T("PING %s (%s): %d data bytes\n"), host, inet_ntoa(addr), PAYLOAD_LEN);
 
     uint16_t id = (uint16_t)getpid();
     int sent = 0, received = 0;
@@ -93,7 +94,7 @@ int main(int argc, char **argv)
         sent++;
         int64_t t0 = uptime_ms();
         if (sendto(fd, buf, sizeof buf, 0, &dst) < 0) {
-            printf("ping: sendto failed: %s\n", strerror(errno));
+            printf(T("ping: sendto failed: %s\n"), strerror(errno));
             if (seq < count)
                 msleep(1000);
             continue;
@@ -120,12 +121,12 @@ int main(int argc, char **argv)
             int64_t t1 = uptime_ms();
             received++;
             got = 1;
-            printf("%zd bytes from %s: icmp_seq=%d time=%lld ms\n",
+            printf(T("%zd bytes from %s: icmp_seq=%d time=%lld ms\n"),
                    n, inet_ntoa(from.sin_addr), seq, (long long)(t1 - t0));
             break;
         }
         if (!got)
-            printf("Request timeout for icmp_seq %d\n", seq);
+            printf(T("Request timeout for icmp_seq %d\n"), seq);
         if (seq < count) {
             int64_t elapsed = uptime_ms() - t0;
             if (elapsed < 1000)
@@ -136,8 +137,8 @@ int main(int argc, char **argv)
     close(fd);
 
     int loss = sent ? (100 * (sent - received) / sent) : 0;
-    printf("--- %s ping statistics ---\n", host);
-    printf("%d packets transmitted, %d received, %d%% packet loss\n",
+    printf(T("--- %s ping statistics ---\n"), host);
+    printf(T("%d packets transmitted, %d received, %d%% packet loss\n"),
            sent, received, loss);
     return received > 0 ? 0 : 1;
 }

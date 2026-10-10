@@ -355,7 +355,7 @@ static struct rect btn_new(void)  { return (struct rect){ 16, 11, 92, 30 }; }
 static struct rect btn_undo(void) { return (struct rect){ 116, 11, 64, 30 }; }
 static struct rect chip_draw(int i)
 {
-    int w1 = text_width(&font_ui, "Draw 1") + 24, w3 = text_width(&font_ui, "Draw 3") + 24;
+    int w1 = text_width(&font_ui, T("Draw 1")) + 24, w3 = text_width(&font_ui, T("Draw 3")) + 24;
     return i == 0 ? (struct rect){ 196, 11, w1, 30 } : (struct rect){ 196 + w1 + 4, 11, w3, 30 };
 }
 static struct rect win_btn(void)
@@ -541,20 +541,20 @@ static void draw(void)
     relayout();
     gfx_fill(s, 0, 0, s->w, s->h, G_BG);
 
-    g_button(s, btn_new(), "New game", g_in(btn_new(), mx, my), false, true);
-    g_button(s, btn_undo(), "Undo", g_in(btn_undo(), mx, my), false, nhist > 0 && phase == PH_PLAY);
+    g_button(s, btn_new(), T("New game"), g_in(btn_new(), mx, my), false, true);
+    g_button(s, btn_undo(), T("Undo"), g_in(btn_undo(), mx, my), false, nhist > 0 && phase == PH_PLAY);
     for (int i = 0; i < 2; i++)
-        g_chip(s, chip_draw(i), i ? "Draw 3" : "Draw 1", draw_n == (i ? 3 : 1), g_in(chip_draw(i), mx, my));
+        g_chip(s, chip_draw(i), i ? T("Draw 3") : T("Draw 1"), draw_n == (i ? 3 : 1), g_in(chip_draw(i), mx, my));
     char buf[40];
     fmt_time(buf, sizeof buf, seconds());
     int tw = text_width(&font_jbm13, buf);
     text_draw(s, s->w - 16 - tw, 19, &font_jbm13, buf, G_TEXT_HI);
-    text_draw(s, s->w - 16 - tw - 8 - text_width(&font_caps, "TIME"), 21, &font_caps, "TIME", G_DIM);
-    int tx = s->w - 16 - tw - 8 - text_width(&font_caps, "TIME") - 28;
+    text_draw(s, s->w - 16 - tw - 8 - text_width(&font_caps, T("TIME")), 21, &font_caps, T("TIME"), G_DIM);
+    int tx = s->w - 16 - tw - 8 - text_width(&font_caps, T("TIME")) - 28;
     snprintf(buf, sizeof buf, "%d", g.moves);
     int mw = text_width(&font_jbm13, buf);
     text_draw(s, tx - mw, 19, &font_jbm13, buf, G_TEXT_HI);
-    text_draw(s, tx - mw - 8 - text_width(&font_caps, "MOVES"), 21, &font_caps, "MOVES", G_DIM);
+    text_draw(s, tx - mw - 8 - text_width(&font_caps, T("MOVES")), 21, &font_caps, T("MOVES"), G_DIM);
 
     /* stock and waste */
     struct pile *st = &g.p[P_STOCK], *w = &g.p[P_WASTE];
@@ -621,16 +621,16 @@ static void draw(void)
         gfx_shadow(s, pr.x, pr.y, pr.w, pr.h, 12, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
         gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 12, THEME_SURFACE_OVERLAY, 255);
         gfx_rrect_outline(s, pr.x, pr.y, pr.w, pr.h, 12, G_LINE, 255);
-        text_draw_center(s, (struct rect){ pr.x, pr.y + 18, pr.w, 36 }, &font_large, "You won", G_TEXT_HI);
+        text_draw_center(s, (struct rect){ pr.x, pr.y + 18, pr.w, 36 }, &font_large, T("You won"), G_TEXT_HI);
         char t[16];
         fmt_time(t, sizeof t, seconds());
-        snprintf(buf, sizeof buf, "%d moves in %s", g.moves, t);
+        snprintf(buf, sizeof buf, T("%d moves in %s"), g.moves, t);
         text_draw_center(s, (struct rect){ pr.x, pr.y + 62, pr.w, 20 }, &font_ui, buf, G_DIM);
         int bs = stats[draw_n == 3 ? 2 : 1];
         fmt_time(t, sizeof t, bs);
-        snprintf(buf, sizeof buf, new_best ? "New best time %s" : "Best time %s", t);
+        snprintf(buf, sizeof buf, new_best ? T("New best time %s") : T("Best time %s"), t);
         text_draw_center(s, (struct rect){ pr.x, pr.y + 84, pr.w, 20 }, &font_ui_bold, buf, new_best ? G_ACCENT : G_DIM);
-        g_button(s, win_btn(), "New game", g_in(win_btn(), mx, my), true, true);
+        g_button(s, win_btn(), T("New game"), g_in(win_btn(), mx, my), true, true);
     }
 
     int shape = CURSOR_ARROW;
@@ -716,7 +716,7 @@ static void fly_frame(void)
 
 int main(void)
 {
-    if (win_open(&win, "Solitaire", 900, 700, ICON_CARDS, WIN_RESIZABLE) < 0)
+    if (win_open(&win, T("Solitaire"), 900, 700, ICON_CARDS, WIN_RESIZABLE) < 0)
         return 0;
     g_min_size(&win, 600, 500);
     g_seed();

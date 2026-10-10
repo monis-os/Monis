@@ -3,6 +3,7 @@
  * sortable columns, file-type icons with coloured badges, image thumbnails, a
  * Trash, context menus and modal confirmation sheets. Built on libgui. */
 #include <gui.h>
+#include <monis/utf8.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include <sys/wait.h>
 #include <image.h>
 #include <monis.h>
+#include <monis/i18n.h>
 #include "fileicons.h"
 
 #define MAX_ENTRIES 512
@@ -119,15 +121,15 @@ static int classify(const char *name, bool dir, const char *dirpath)
 static const char *kind_label(const struct entry *e)
 {
     switch (e->kind) {
-    case K_FOLDER:  return "Folder";
-    case K_IMAGE:   return "Image";
-    case K_VIDEO:   return "Video";
-    case K_AUDIO:   return "Audio";
-    case K_DOC:     return "Document";
-    case K_ARCHIVE: return "Archive";
-    case K_CODE:    return "Source code";
-    case K_EXEC:    return "Program";
-    default:        return "File";
+    case K_FOLDER:  return T("Folder");
+    case K_IMAGE:   return T("Image");
+    case K_VIDEO:   return T("Video");
+    case K_AUDIO:   return T("Audio");
+    case K_DOC:     return T("Document");
+    case K_ARCHIVE: return T("Archive");
+    case K_CODE:    return T("Source code");
+    case K_EXEC:    return T("Program");
+    default:        return T("File");
     }
 }
 
@@ -196,7 +198,7 @@ static int cmp_entry(const void *pa, const void *pb)
     case SORT_SIZE: r = a->size < b->size ? -1 : a->size > b->size; break;
     }
     if (!r)
-        r = strcasecmp(a->name, b->name);
+        r = utf8_cmp_tr(a->name, b->name);          /* WP-290: Turkish alphabetical order */
     else if (!sort_asc)
         r = -r;
     if (sort_key == SORT_NAME && !sort_asc)
@@ -206,11 +208,7 @@ static int cmp_entry(const void *pa, const void *pb)
 
 static bool contains_ci(const char *hay, const char *needle)
 {
-    size_t nl = strlen(needle);
-    for (; *hay; hay++)
-        if (strncasecmp(hay, needle, nl) == 0)
-            return true;
-    return nl == 0;
+    return utf8_contains_fold(hay, needle);        /* WP-290: ignores case and diacritics, Turkish i */
 }
 
 static void free_thumbs(void)
@@ -272,25 +270,25 @@ static bool reload(void)
 static void update_title(struct window *w)
 {
     const char *base = strrchr(cwd, '/');
-    base = (base && base[1]) ? base + 1 : "Root";
+    base = (base && base[1]) ? base + 1 : T("Root");
     if (in_trash())
-        base = "Trash";
+        base = T("Trash");
     char title[96];
-    snprintf(title, sizeof title, "Files - %s", base);
+    snprintf(title, sizeof title, T("Files - %s"), base);
     win_set_title(w, title);
 }
 
 static void error_box(struct ui *ui, const char *title, const char *body)
 {
     dlg_kind = DLG_ERROR;
-    ui_dialog_show(ui, &dlg, title, body, "OK", NULL, NULL);
+    ui_dialog_show(ui, &dlg, title, body, T("OK"), NULL, NULL);
 }
 
 static void navigate(struct ui *ui, const char *dir, int hist_mode)   /* 0 push, 1 back, 2 forward */
 {
     struct stat st;
     if (stat(dir, &st) < 0 || !S_ISDIR(st.st_mode)) {
-        error_box(ui, "Can't open folder", "That folder doesn't exist or can't be opened.");
+        error_box(ui, T("Can't open folder"), T("That folder doesn't exist or can't be opened."));
         return;
     }
     char target[PATH_MAX];
@@ -310,7 +308,7 @@ static void navigate(struct ui *ui, const char *dir, int hist_mode)   /* 0 push,
     search[0] = 0;
     last_click_idx = -1;
     if (!reload()) {
-        error_box(ui, "Can't open folder", "That folder can't be read.");
+        error_box(ui, T("Can't open folder"), T("That folder can't be read."));
         return;
     }
     snprintf(path_buf, sizeof path_buf, "%s", cwd);
@@ -432,7 +430,7 @@ static void open_entry(struct ui *ui, int idx)
     } else if (ext_in(ex, "html htm xhtml")) {
         /* WP-227: web pages open in Firefox (the old lite browser is gone) */
         if (access("/linux/opt/firefox/firefox-bin", 0) < 0) {
-            win_notify(NULL, "Firefox", "Firefox files not found on this boot medium");
+            win_notify(NULL, T("Firefox"), T("Firefox files not found on this boot medium"));
         } else {
             char url[PATH_MAX + 8];
             snprintf(url, sizeof url, "file://%s", full);
@@ -445,7 +443,7 @@ static void open_entry(struct ui *ui, int idx)
     } else if (e->kind == K_EXEC) {
         spawn(full, NULL);
     } else {
-        error_box(ui, "Can't open file", "No app on this computer can open this kind of file yet.");
+        error_box(ui, T("Can't open file"), T("No app on this computer can open this kind of file yet."));
     }
 }
 
@@ -481,17 +479,17 @@ static void request_delete(struct ui *ui)
     bool perm = in_trash();
     int fi = first_selected();
     if (n == 1) {
-        snprintf(title, sizeof title, perm ? "Delete permanently?" : "Move to Trash?");
-        snprintf(body, sizeof body, perm ? "\"%s\" will be deleted for good. This can't be undone."
-                                         : "\"%s\" will be moved to the Trash. You can get it back from there.",
+        snprintf(title, sizeof title, perm ? T("Delete permanently?") : T("Move to Trash?"));
+        snprintf(body, sizeof body, perm ? T("\"%s\" will be deleted for good. This can't be undone.")
+                                         : T("\"%s\" will be moved to the Trash. You can get it back from there."),
                  entries[fi].name);
     } else {
-        snprintf(title, sizeof title, perm ? "Delete %d items permanently?" : "Move %d items to Trash?", n);
-        snprintf(body, sizeof body, perm ? "These items will be deleted for good. This can't be undone."
-                                         : "They will be moved to the Trash. You can get them back from there.");
+        snprintf(title, sizeof title, perm ? T("Delete %d items permanently?") : T("Move %d items to Trash?"), n);
+        snprintf(body, sizeof body, perm ? T("These items will be deleted for good. This can't be undone.")
+                                         : T("They will be moved to the Trash. You can get them back from there."));
     }
     dlg_kind = DLG_DELETE;
-    ui_dialog_show(ui, &dlg, title, body, perm ? "Delete" : "Move to Trash", "Cancel", NULL);
+    ui_dialog_show(ui, &dlg, title, body, perm ? T("Delete") : T("Move to Trash"), T("Cancel"), NULL);
 }
 
 static void do_delete(struct ui *ui)
@@ -507,12 +505,13 @@ static void do_delete(struct ui *ui)
         }
     reload();
     if (fails)
-        error_box(ui, perm ? "Couldn't delete" : "Couldn't move to Trash",
-                  perm ? "Some items couldn't be deleted. A folder must be empty before it can be deleted."
-                       : "Some items couldn't be moved to the Trash.");
+        error_box(ui, perm ? T("Couldn't delete") : T("Couldn't move to Trash"),
+                  perm ? T("Some items couldn't be deleted. A folder must be empty before it can be deleted.")
+                       : T("Some items couldn't be moved to the Trash."));
     else {
         char m[64];
-        snprintf(m, sizeof m, perm ? "Deleted %d item%s" : "Moved %d item%s to Trash", done, done == 1 ? "" : "s");
+        snprintf(m, sizeof m, perm ? (done == 1 ? T("Deleted %d item") : T("Deleted %d items"))
+                                   : (done == 1 ? T("Moved %d item to Trash") : T("Moved %d items to Trash")), done);
         flash(m);
     }
 }
@@ -526,20 +525,21 @@ static void do_empty_trash(struct ui *ui)
     reload();
     (void)ui;
     sound_play("trash");
-    flash("Trash emptied");
+    flash(T("Trash emptied"));
 }
 
 static void new_folder(struct ui *ui)
 {
-    char full[PATH_MAX], name[NAME_MAX + 1] = "New folder";
+    char full[PATH_MAX], name[NAME_MAX + 1];
+    snprintf(name, sizeof name, "%s", T("New folder"));
     join_path(full, sizeof full, cwd, name);
     struct stat st;
     for (int n = 2; stat(full, &st) == 0 && n < 100; n++) {
-        snprintf(name, sizeof name, "New folder %d", n);
+        snprintf(name, sizeof name, T("New folder %d"), n);
         join_path(full, sizeof full, cwd, name);
     }
     if (mkdir(full, 0777) < 0) {
-        error_box(ui, "Couldn't create folder", "A new folder couldn't be created here.");
+        error_box(ui, T("Couldn't create folder"), T("A new folder couldn't be created here."));
         return;
     }
     search[0] = 0;
@@ -575,7 +575,7 @@ static void commit_rename(struct ui *ui)
     if (i < 0 || !rename_buf[0] || !strcmp(rename_buf, entries[i].name))
         return;
     if (strchr(rename_buf, '/')) {
-        error_box(ui, "Invalid name", "A name can't contain the / character.");
+        error_box(ui, T("Invalid name"), T("A name can't contain the / character."));
         return;
     }
     char from[PATH_MAX], to[PATH_MAX];
@@ -583,13 +583,13 @@ static void commit_rename(struct ui *ui)
     join_path(to, sizeof to, cwd, rename_buf);
     struct stat st;
     if (stat(to, &st) == 0) {
-        error_box(ui, "Name already in use", "Something with that name already exists in this folder.");
+        error_box(ui, T("Name already in use"), T("Something with that name already exists in this folder."));
         return;
     }
     char keep[NAME_MAX + 1];
     snprintf(keep, sizeof keep, "%s", rename_buf);
     if (rename(from, to) < 0) {
-        error_box(ui, "Couldn't rename", "The item couldn't be renamed.");
+        error_box(ui, T("Couldn't rename"), T("The item couldn't be renamed."));
         return;
     }
     reload();
@@ -610,7 +610,7 @@ static void copy_path(struct ui *ui)
     else
         snprintf(full, sizeof full, "%s", cwd);
     ui_clip_set(full);
-    win_notify(ui->win, "Path copied", full);
+    win_notify(ui->win, T("Path copied"), full);
 }
 
 static void show_props(struct ui *ui)
@@ -618,19 +618,19 @@ static void show_props(struct ui *ui)
     int i = first_selected();
     char body[300], sz[32], tm[32], loc[PATH_MAX];
     if (i < 0) {
-        snprintf(body, sizeof body, "Location: %s\nItems: %d", cwd, nentries);
+        snprintf(body, sizeof body, T("Location: %s\nItems: %d"), cwd, nentries);
         dlg_kind = DLG_PROPS;
-        ui_dialog_show(ui, &dlg, "Properties", body, "OK", NULL, NULL);
+        ui_dialog_show(ui, &dlg, T("Properties"), body, T("OK"), NULL, NULL);
         return;
     }
     const struct entry *e = &entries[i];
     human_size(e->size, sz, sizeof sz);
     fmt_time(e->mtime, tm, sizeof tm);
     join_path(loc, sizeof loc, cwd, e->name);
-    snprintf(body, sizeof body, "%s\n\nType: %s\nSize: %s\nModified: %s\nPath: %s", e->name, kind_label(e),
+    snprintf(body, sizeof body, T("%s\n\nType: %s\nSize: %s\nModified: %s\nPath: %s"), e->name, kind_label(e),
              e->dir ? "-" : sz, tm, loc);
     dlg_kind = DLG_PROPS;
-    ui_dialog_show(ui, &dlg, "Properties", body, "OK", NULL, NULL);
+    ui_dialog_show(ui, &dlg, T("Properties"), body, T("OK"), NULL, NULL);
 }
 
 static void menu_for_item(struct ui *ui, int x, int y)
@@ -681,8 +681,8 @@ static void run_menu_action(struct ui *ui, int id)
         break;
     case M_EMPTY:
         dlg_kind = DLG_EMPTY;
-        ui_dialog_show(ui, &dlg, "Empty Trash?", "Everything in the Trash will be deleted for good. This can't be undone.",
-                       "Empty Trash", "Cancel", NULL);
+        ui_dialog_show(ui, &dlg, T("Empty Trash?"), T("Everything in the Trash will be deleted for good. This can't be undone."),
+                       T("Empty Trash"), T("Cancel"), NULL);
         break;
     }
 }
@@ -759,15 +759,15 @@ static void load_thumb(int idx)
 
 struct place { const char *label, *path; int icon; };
 static const struct place places[] = {
-    { "Home",        "/home",           ICON_HOME },
-    { "Desktop",     "/home/Desktop",   ICON_DISPLAY },
-    { "Documents",   "/home/Documents", ICON_FILE_TEXT },
-    { "Downloads",   "/home/Downloads", ICON_DOWNLOAD },
-    { "Pictures",    "/home/Pictures",  ICON_IMAGE },
-    { "Music",       "/home/Music",     ICON_MUSIC },
+    { N_("Home"),        "/home",           ICON_HOME },
+    { N_("Desktop"),     "/home/Desktop",   ICON_DISPLAY },
+    { N_("Documents"),   "/home/Documents", ICON_FILE_TEXT },
+    { N_("Downloads"),   "/home/Downloads", ICON_DOWNLOAD },
+    { N_("Pictures"),    "/home/Pictures",  ICON_IMAGE },
+    { N_("Music"),       "/home/Music",     ICON_MUSIC },
     { NULL, NULL, 0 },
-    { "Linux files", "/linux",          ICON_TERMINAL },
-    { "Trash",       TRASH_DIR,         ICON_TRASH },
+    { N_("Linux files"), "/linux",          ICON_TERMINAL },
+    { N_("Trash"),       TRASH_DIR,         ICON_TRASH },
 };
 #define NPLACES ((int)(sizeof places / sizeof places[0]))
 
@@ -779,25 +779,25 @@ static int build_crumbs(struct crumb *cr)
     const char *rest = cwd;
     char acc[PATH_MAX];
     if (!strncmp(cwd, TRASH_DIR, strlen(TRASH_DIR)) && (cwd[strlen(TRASH_DIR)] == 0 || cwd[strlen(TRASH_DIR)] == '/')) {
-        snprintf(cr[n].label, sizeof cr[n].label, "Trash");
+        snprintf(cr[n].label, sizeof cr[n].label, T("Trash"));
         snprintf(cr[n].path, sizeof cr[n].path, "%s", TRASH_DIR);
         n++;
         rest = cwd + strlen(TRASH_DIR);
         snprintf(acc, sizeof acc, "%s", TRASH_DIR);
     } else if (!strncmp(cwd, "/home", 5) && (cwd[5] == 0 || cwd[5] == '/')) {
-        snprintf(cr[n].label, sizeof cr[n].label, "Home");
+        snprintf(cr[n].label, sizeof cr[n].label, T("Home"));
         snprintf(cr[n].path, sizeof cr[n].path, "/home");
         n++;
         rest = cwd + 5;
         snprintf(acc, sizeof acc, "/home");
     } else if (!strncmp(cwd, "/linux", 6) && (cwd[6] == 0 || cwd[6] == '/')) {
-        snprintf(cr[n].label, sizeof cr[n].label, "Linux files");
+        snprintf(cr[n].label, sizeof cr[n].label, T("Linux files"));
         snprintf(cr[n].path, sizeof cr[n].path, "/linux");
         n++;
         rest = cwd + 6;
         snprintf(acc, sizeof acc, "/linux");
     } else {
-        snprintf(cr[n].label, sizeof cr[n].label, "Root");
+        snprintf(cr[n].label, sizeof cr[n].label, T("Root"));
         snprintf(cr[n].path, sizeof cr[n].path, "/");
         n++;
         acc[0] = 0;
@@ -864,7 +864,7 @@ static void draw_toolbar(struct ui *ui)
         view_grid = 1;
     int sw = w > 760 ? 210 : 150;
     struct rect sr = { vx - 12 - sw, y, sw, 32 };
-    ui_textbox(ui, ID_SEARCH, sr, search, sizeof search, "Search");
+    ui_textbox(ui, ID_SEARCH, sr, search, sizeof search, T("Search"));
     refilter();
     if (!search[0] && ui->focus != ID_SEARCH)
         gfx_image_tint(s, sr.x + sr.w - 26, sr.y + 8, &icons[ICON_SEARCH][ICON_16], THEME_TEXT_FAINT, 255);
@@ -943,7 +943,7 @@ static void draw_sidebar(struct ui *ui, int h)
             navigate(ui, places[i].path, 0);
         gfx_image_tint(s, r.x + 12, r.y + (r.h - 16) / 2, &icons[places[i].icon][ICON_16],
                        sel ? THEME_ACCENT : THEME_TEXT_DIM, 255);
-        text_draw_fit(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, r.w - 48, &font_ui, places[i].label,
+        text_draw_fit(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, r.w - 48, &font_ui, T(places[i].label),
                       sel ? THEME_TEXT_HI : THEME_TEXT);
         y += 36;
     }
@@ -955,10 +955,10 @@ static void draw_empty(struct surface *s, struct rect area)
     struct entry fe = { "", 0, 0, true, K_FOLDER, false, FI_FOLDER };
     draw_file_icon(s, cx - 36, cy - 48, 72, &fe);
     gfx_blend(s, cx - 36, cy - 48, 72, 72, THEME_SURFACE_WINDOW, 150);
-    const char *msg = search[0] ? "No results" : in_trash() ? "Trash is empty" : "This folder is empty";
+    const char *msg = search[0] ? T("No results") : in_trash() ? T("Trash is empty") : T("This folder is empty");
     text_draw_center(s, (struct rect){ area.x, cy + 34, area.w, 24 }, &font_title, msg, THEME_TEXT_HI);
-    const char *hint = search[0] ? "Try a different search." : in_trash() ? "Deleted files will show up here."
-                                                                           : "Right-click to create a folder.";
+    const char *hint = search[0] ? T("Try a different search.") : in_trash() ? T("Deleted files will show up here.")
+                                                                           : T("Right-click to create a folder.");
     text_draw_center(s, (struct rect){ area.x, cy + 60, area.w, 20 }, &font_ui, hint, THEME_TEXT_DIM);
 }
 
@@ -994,7 +994,7 @@ static void draw_list(struct ui *ui, struct rect area)
     int cx_date = area.x + 16 + namew, cx_type = cx_date + 150, cx_size = cx_type + 120;
     /* header */
     struct rect hdr = { area.x, area.y, area.w, HDR_H };
-    static const char *const cols[4] = { "Name", "Modified", "Type", "Size" };
+    static const char *const cols[4] = { N_("Name"), N_("Modified"), N_("Type"), N_("Size") };
     int colx[4] = { area.x + 16 + 34, cx_date, cx_type, cx_size };
     int colw[4] = { namew - 34, 150, 120, 90 };
     for (int c = 0; c < 4; c++) {
@@ -1015,7 +1015,7 @@ static void draw_list(struct ui *ui, struct rect area)
                 refilter();
             }
         }
-        int tw = text_draw(s, colx[c], hdr.y + (HDR_H - font_caps.line_h) / 2, &font_caps, cols[c],
+        int tw = text_draw(s, colx[c], hdr.y + (HDR_H - font_caps.line_h) / 2, &font_caps, T(cols[c]),
                            sort_key == c ? THEME_TEXT_HI : THEME_TEXT_DIM);
         if (sort_key == c) {
             int ax = colx[c] + tw + 8, ay = hdr.y + HDR_H / 2;
@@ -1185,9 +1185,9 @@ static void draw_status(struct ui *ui, int w, int h)
         char sz[32];
         human_size(entries[i].size, sz, sizeof sz);
         if (entries[i].dir)
-            snprintf(line, sizeof line, "%d items   |   1 selected", nvis);
+            snprintf(line, sizeof line, T("%d items   |   1 selected"), nvis);
         else
-            snprintf(line, sizeof line, "%d items   |   1 selected, %s", nvis, sz);
+            snprintf(line, sizeof line, T("%d items   |   1 selected, %s"), nvis, sz);
     } else if (n > 1) {
         uint64_t tot = 0;
         for (int i = 0; i < nentries; i++)
@@ -1195,9 +1195,9 @@ static void draw_status(struct ui *ui, int w, int h)
                 tot += entries[i].size;
         char sz[32];
         human_size(tot, sz, sizeof sz);
-        snprintf(line, sizeof line, "%d items   |   %d selected, %s", nvis, n, sz);
+        snprintf(line, sizeof line, T("%d items   |   %d selected, %s"), nvis, n, sz);
     } else {
-        snprintf(line, sizeof line, "%d item%s", nvis, nvis == 1 ? "" : "s");
+        snprintf(line, sizeof line, nvis == 1 ? T("%d item") : T("%d items"), nvis);
     }
     text_draw_fit(s, SIDEBAR_W + 16, h - STATUS_H + (STATUS_H - font_ui.line_h) / 2, w - SIDEBAR_W - 32, &font_ui, line,
                   THEME_TEXT_DIM);
@@ -1302,7 +1302,7 @@ int main(int argc, char **argv)
     struct window w;
     struct ui ui = { 0 };
     ensure_dirs();
-    if (win_open(&w, "Files", 900, 580, ICON_FILES, WIN_RESIZABLE) < 0)
+    if (win_open(&w, T("Files"), 900, 580, ICON_FILES, WIN_RESIZABLE) < 0)
         return 1;
     sys_win_ctl(w.id, WINCTL_SET_MIN, (unsigned long)((620 << 16) | 380));
     ui.win = &w;

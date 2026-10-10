@@ -1,5 +1,6 @@
 /* wget: minimal HTTP/1.1 GET client with redirect and chunked support. */
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -192,12 +193,12 @@ int main(int argc, char **argv)
         } else if (!url) {
             url = argv[i];
         } else {
-            fprintf(stderr, "usage: wget [-O file|-O -] http://host[:port]/path\n");
+            fprintf(stderr, T("usage: wget [-O file|-O -] http://host[:port]/path\n"));
             return 1;
         }
     }
     if (!url) {
-        fprintf(stderr, "usage: wget [-O file|-O -] http://host[:port]/path\n");
+        fprintf(stderr, T("usage: wget [-O file|-O -] http://host[:port]/path\n"));
         return 1;
     }
 
@@ -213,18 +214,18 @@ int main(int argc, char **argv)
 
     for (;;) {
         if (pr == -2) {
-            fprintf(stderr, "https is not supported yet\n");
+            fprintf(stderr, T("https is not supported yet\n"));
             return 1;
         }
         if (pr < 0) {
-            fprintf(stderr, "wget: malformed URL '%s'\n", url);
+            fprintf(stderr, T("wget: malformed URL '%s'\n"), url);
             return 1;
         }
 
         uint32_t addr;
         int rr = resolve_host(host, &addr);
         if (rr < 0) {
-            fprintf(stderr, "wget: %s: %s\n", host, strerror(-rr));
+            fprintf(stderr, T("wget: %s: %s\n"), host, strerror(-rr));
             return 1;
         }
 
@@ -240,7 +241,7 @@ int main(int argc, char **argv)
         sa.sin_addr = addr;
         sockopt(fd, SO_RCVTIMEO_MS, 10000);
         if (connect(fd, &sa, sizeof sa) < 0) {
-            fprintf(stderr, "wget: connect to %s:%d: %s\n", host, port, strerror(errno));
+            fprintf(stderr, T("wget: connect to %s:%d: %s\n"), host, port, strerror(errno));
             close(fd);
             return 1;
         }
@@ -255,7 +256,7 @@ int main(int argc, char **argv)
                            "\r\n",
                            path, host);
         if (rn < 0 || (size_t)rn >= sizeof req || full_write(fd, req, (size_t)rn) < 0) {
-            fprintf(stderr, "wget: request send failed\n");
+            fprintf(stderr, T("wget: request send failed\n"));
             close(fd);
             return 1;
         }
@@ -265,7 +266,7 @@ int main(int argc, char **argv)
 
         char line[1024];
         if (conn_getline(&c, line, sizeof line) < 0) {
-            fprintf(stderr, "wget: no response from %s\n", host);
+            fprintf(stderr, T("wget: no response from %s\n"), host);
             close(fd);
             return 1;
         }
@@ -275,7 +276,7 @@ int main(int argc, char **argv)
         if (sp)
             status = atoi(sp + 1);
         if (status <= 0) {
-            fprintf(stderr, "wget: bad status line: %s\n", line);
+            fprintf(stderr, T("wget: bad status line: %s\n"), line);
             close(fd);
             return 1;
         }
@@ -320,9 +321,9 @@ int main(int argc, char **argv)
             int lr = resolve_location(location, nhost, sizeof nhost, &nport, npath, sizeof npath);
             if (lr < 0) {
                 if (lr == -2)
-                    fprintf(stderr, "https is not supported yet\n");
+                    fprintf(stderr, T("https is not supported yet\n"));
                 else
-                    fprintf(stderr, "wget: malformed redirect Location '%s'\n", location);
+                    fprintf(stderr, T("wget: malformed redirect Location '%s'\n"), location);
                 return 1;
             }
             strcpy(host, nhost);
@@ -348,7 +349,7 @@ int main(int argc, char **argv)
 
         FILE *out = to_stdout ? stdout : fopen(outfile, "wb");
         if (!out) {
-            fprintf(stderr, "wget: cannot open %s: %s\n", outfile, strerror(errno));
+            fprintf(stderr, T("wget: cannot open %s: %s\n"), outfile, strerror(errno));
             close(fd);
             return 1;
         }
@@ -409,7 +410,7 @@ done:
         if (!to_stdout) {
             fclose(out);
             fprintf(stderr, "%d %s\n", status, status == 200 ? "OK" : "response");
-            fprintf(stderr, "%llu bytes received, saved to '%s'\n",
+            fprintf(stderr, T("%llu bytes received, saved to '%s'\n"),
                     (unsigned long long)total, outfile);
         }
         close(fd);

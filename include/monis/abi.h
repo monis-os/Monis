@@ -188,6 +188,7 @@ struct sysinfo {
     uint32_t flags;         /* SYSINFO_GUI while the desktop runs */
     uint32_t screen_w, screen_h;
     uint32_t ncpus;         /* CPUs online (WP-244) */
+    char     lang[8];       /* UI language code, "tr" or "en" (WP-291) */
 };
 
 #define SYSINFO_GUI   0x1
@@ -263,7 +264,9 @@ struct winsize {
 #define TTY_MODE_DEFAULT (TTY_ECHO | TTY_CANON | TTY_ISIG)
 
 #define KEYMAP_US     0
-#define KEYMAP_TR     1
+#define KEYMAP_TR     1          /* Turkish Q */
+#define KEYMAP_TRF    2          /* Turkish F */
+#define KEYMAP_SAVED  0x100      /* TIOCSKEYMAP flag: the saved setting at boot; ignored when the boot option forced a layout */
 
 /* networking */
 #define AF_INET        2
@@ -437,6 +440,8 @@ struct win_event {
     int32_t  key;
     uint32_t mods;
     int32_t  w, h;           /* WEV_RESIZE: new client size */
+    uint32_t cp;             /* WEV_KEY: Unicode code point of the typed character (0 for navigation keys) */
+    uint32_t layout;         /* WEV_KEY: keyboard layout (KEYMAP_*) that produced it */
 };
 
 #define WEV_KEY        1
@@ -466,6 +471,7 @@ struct win_event {
 #define MOD_SHIFT     0x1
 #define MOD_CTRL      0x2
 #define MOD_ALT       0x4
+#define MOD_ALTGR     0x8   /* right Alt: not counted as MOD_ALT in key events */
 
 #define WINCTL_SET_TITLE 1   /* arg = const char *                      */
 #define WINCTL_CLOSE     2
@@ -482,6 +488,7 @@ struct win_event {
 #define WINCTL_RESIZE    13  /* arg = edges (1 left, 2 right, 4 top, 8 bottom): interactive resize    */
 #define WINCTL_MAXIMIZE  14  /* arg = 1 maximize, 0 restore                                           */
 #define WINCTL_MINIMIZE  15
+#define WINCTL_LANG      16  /* id 0, arg = 0 English, 1 Turkish (WP-291): switches the whole UI now */
 /* WEV_RESIZE carries the window state in win_event.buttons */
 #define WSTATE_MAXIMIZED 1
 #define WSTATE_TILED_L   2

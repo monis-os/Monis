@@ -8,9 +8,12 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <gui.h>
+#include <monis/utf8.h>
+#include <monis/keymap.h>
 #include <monis.h>
 #include <monis/wallpaper.h>
 #include <monis/tz.h>
+#include <monis/i18n.h>
 
 #define SETTINGS_PATH "/home/.settings"
 #define WIFI_SAVED_PATH "/home/.wifi"
@@ -18,7 +21,7 @@
 enum { PG_SYSTEM, PG_DISPLAY, PG_SOUND, PG_NETWORK, PG_PERSONAL, PG_APPS, PG_TIME, PG_ACCESS, PG_ABOUT, PG_COUNT };
 
 static const char *const page_names[PG_COUNT] = {
-    "System", "Display", "Sound", "Network & Wi-Fi", "Personalisation", "Apps", "Time & language", "Accessibility", "About"
+    N_("System"), N_("Display"), N_("Sound"), N_("Network & Wi-Fi"), N_("Personalisation"), N_("Apps"), N_("Time & language"), N_("Accessibility"), N_("About")
 };
 static const char *const page_keys[PG_COUNT] = {
     "system", "display", "sound", "network", "personalisation", "apps", "time", "accessibility", "about"
@@ -29,7 +32,8 @@ static const int page_icons[PG_COUNT] = {
 
 static int cur_page = PG_SYSTEM;
 static int cur_wallpaper = 0;
-static int cur_keymap = KEYMAP_US;
+static int cur_keymap = KEYMAP_TR;          /* default: Turkish Q */
+static int cur_lang = LANG_TR;          /* lang= (WP-291): Turkish unless the file says "en" */
 static int show_icons = 0;
 static int show_clock = 1;
 static char saved_tz[TZ_NAME_MAX] = "Europe/Istanbul";   /* tz= from the file (boot apply) */
@@ -82,7 +86,14 @@ static void load_settings(void)
             if (cur_wallpaper < 0 || cur_wallpaper >= WALLPAPER_COUNT)
                 cur_wallpaper = 0;
         } else if (strncmp(line, "keymap=", 7) == 0) {
-            cur_keymap = strncmp(line + 7, "tr", 2) == 0 ? KEYMAP_TR : KEYMAP_US;
+            char kn[12];
+            snprintf(kn, sizeof kn, "%s", line + 7);
+            kn[strcspn(kn, "\r\n")] = 0;
+            int kl = kbd_layout_parse(kn);
+            if (kl >= 0)
+                cur_keymap = kl;
+        } else if (strncmp(line, "lang=", 5) == 0) {
+            cur_lang = i18n_from_code(line + 5);
         } else if (strncmp(line, "show_icons=", 11) == 0) {
             show_icons = atoi(line + 11) != 0;
         } else if (strncmp(line, "clock=", 6) == 0) {
@@ -112,7 +123,8 @@ static void save_settings(void)
     if (!f)
         return;
     fprintf(f, "wallpaper=%d\n", cur_wallpaper);
-    fprintf(f, "keymap=%s\n", cur_keymap == KEYMAP_TR ? "tr" : "us");
+    fprintf(f, "keymap=%s\n", kbd_layout_name(cur_keymap));
+    fprintf(f, "lang=%s\n", i18n_code(cur_lang));
     fprintf(f, "show_icons=%d\n", show_icons);
     fprintf(f, "clock=%d\n", show_clock);
     char tzn[TZ_NAME_MAX];
@@ -163,10 +175,11 @@ static int apply_only(void)
     load_settings();
     tz_apply(saved_tz, TZ_BY_BOOT);
     sys_win_ctl(0, WINCTL_WALLPAPER, (unsigned long)cur_wallpaper);
+    sys_win_ctl(0, WINCTL_LANG, (unsigned long)cur_lang);
     FILE *f = fopen(SETTINGS_PATH, "r");
     if (f) {
         fclose(f);
-        ioctl(0, TIOCSKEYMAP, (unsigned long)cur_keymap);
+        ioctl(0, TIOCSKEYMAP, (unsigned long)cur_keymap | KEYMAP_SAVED);
     }
     sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)show_icons);
     sys_win_ctl(0, WINCTL_SHOW_CLOCK, (unsigned long)show_clock);
@@ -260,7 +273,7 @@ static void bar(struct cc *c, struct rect r, int num, int den)
 static void spawn(const char *prog)
 {
     if (!strcmp(prog, "/linux/usr/bin/firefox") && access("/linux/opt/firefox/firefox-bin", 0) < 0) {
-        win_notify(NULL, "Firefox", "Firefox files not found on this boot medium");
+        win_notify(NULL, T("Firefox"), T("Firefox files not found on this boot medium"));
         return;
     }
     pid_t pid = fork();
@@ -278,43 +291,43 @@ static void page_system(struct cc *c)
     struct storage_info si;
     int rc = storage_info(&si);
     if (rc < 0 || si.capacity_bytes == 0) {
-        struct rect r = card(c, 68, "Storage", "No USB storage found. Changes are kept in memory only.", 0);
+        struct rect r = card(c, 68, T("Storage"), T("No USB storage found. Changes are kept in memory only."), 0);
         (void)r;
     } else {
         struct rect r = card_box(c, 150);
-        text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Storage", THEME_TEXT_HI);
+        text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, T("Storage"), THEME_TEXT_HI);
         char line[128];
-        snprintf(line, sizeof line, "%s   |   %s", si.device[0] ? si.device : "USB drive",
-                 si.state ? "LumOS partition ready" : "No LumOS partition");
+        snprintf(line, sizeof line, "%s   |   %s", si.device[0] ? si.device : T("USB drive"),
+                 si.state ? T("LumOS partition ready") : T("No LumOS partition"));
         text_draw_fit(c->s, r.x + 20, r.y + 34, r.w - 200, &font_ui, line, THEME_TEXT_DIM);
         struct rect b = { r.x + 20, r.y + 62, r.w - 40, 10 };
         bar(c, b, (int)(si.used_bytes / 1024), (int)(si.partition_bytes / 1024));
-        snprintf(line, sizeof line, "%llu MB used of %llu MB   |   %u files saved",
+        snprintf(line, sizeof line, T("%llu MB used of %llu MB   |   %u files saved"),
                  (unsigned long long)(si.used_bytes / (1024 * 1024)),
                  (unsigned long long)(si.partition_bytes / (1024 * 1024)), si.files);
         text_draw(c->s, r.x + 20, r.y + 82, &font_ui, line, THEME_TEXT);
-        text_draw(c->s, r.x + 20, r.y + 108, &font_ui, si.dirty ? "You have unsaved changes" : "All changes are saved",
+        text_draw(c->s, r.x + 20, r.y + 108, &font_ui, si.dirty ? T("You have unsaved changes") : T("All changes are saved"),
                   si.dirty ? THEME_DANGER : THEME_OK);
-        if (ui_button(c->ui, 300, (struct rect){ r.x + r.w - 20 - 110, r.y + r.h - 20 - 34, 110, 34 }, "Save now", true))
+        if (ui_button(c->ui, 300, (struct rect){ r.x + r.w - 20 - 110, r.y + r.h - 20 - 34, 110, 34 }, T("Save now"), true))
             monis_sync();
     }
     struct sysinfo info;
     if (sysinfo(&info) >= 0) {
         struct rect r = card_box(c, 92);
-        text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Memory", THEME_TEXT_HI);
+        text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, T("Memory"), THEME_TEXT_HI);
         uint64_t total = info.total_ram / (1024 * 1024), freem = info.free_ram / (1024 * 1024);
         char line[96];
-        snprintf(line, sizeof line, "%llu MB in use of %llu MB", (unsigned long long)(total - freem), (unsigned long long)total);
+        snprintf(line, sizeof line, T("%llu MB in use of %llu MB"), (unsigned long long)(total - freem), (unsigned long long)total);
         int lw = text_width(&font_ui, line);
         text_draw(c->s, r.x + r.w - 20 - lw, r.y + 14, &font_ui, line, THEME_TEXT_DIM);
         bar(c, (struct rect){ r.x + 20, r.y + 46, r.w - 40, 10 }, (int)(total - freem), (int)total);
-        struct rect r2 = card(c, 56, "Processor", NULL, 0);
-        snprintf(line, sizeof line, "%s  (%u CPU%s)", info.cpu_brand[0] ? info.cpu_brand : info.cpu_vendor,
-                 info.ncpus ? info.ncpus : 1u, info.ncpus > 1 ? "s" : "");
+        struct rect r2 = card(c, 56, T("Processor"), NULL, 0);
+        snprintf(line, sizeof line, info.ncpus > 1 ? T("%s  (%u CPUs)") : T("%s  (%u CPU)"),
+                 info.cpu_brand[0] ? info.cpu_brand : info.cpu_vendor, info.ncpus ? info.ncpus : 1u);
         value_text(c, r2, line, THEME_TEXT);
-        struct rect r3 = card(c, 56, "Uptime", NULL, 0);
+        struct rect r3 = card(c, 56, T("Uptime"), NULL, 0);
         uint64_t sec = info.uptime_ms / 1000;
-        snprintf(line, sizeof line, "%llu min %llu s", (unsigned long long)(sec / 60), (unsigned long long)(sec % 60));
+        snprintf(line, sizeof line, T("%llu min %llu s"), (unsigned long long)(sec / 60), (unsigned long long)(sec % 60));
         value_text(c, r3, line, THEME_TEXT);
     }
 }
@@ -325,15 +338,15 @@ static void page_display(struct cc *c)
     memset(&info, 0, sizeof info);
     sysinfo(&info);
     char v[48];
-    struct rect r = card(c, 68, "Screen resolution", "Set by the display the system started with", 200);
+    struct rect r = card(c, 68, T("Screen resolution"), T("Set by the display the system started with"), 200);
     snprintf(v, sizeof v, "%u x %u", info.screen_w, info.screen_h);
     value_text(c, r, v, THEME_TEXT);
-    r = card(c, 68, "Colour depth", "How many colours each pixel can show", 200);
-    value_text(c, r, "32-bit", THEME_TEXT);
-    r = card(c, 68, "Scale", "Size of text and apps", 200);
+    r = card(c, 68, T("Colour depth"), T("How many colours each pixel can show"), 200);
+    value_text(c, r, T("32-bit"), THEME_TEXT);
+    r = card(c, 68, T("Scale"), T("Size of text and apps"), 200);
     value_text(c, r, "100%", THEME_TEXT);
-    r = card(c, 68, "Night light", "Warmer colours in the evening. Coming soon.", 200);
-    value_text(c, r, "Off", THEME_TEXT_FAINT);
+    r = card(c, 68, T("Night light"), T("Warmer colours in the evening. Coming soon."), 200);
+    value_text(c, r, T("Off"), THEME_TEXT_FAINT);
 }
 
 static void page_sound(struct cc *c)
@@ -343,9 +356,9 @@ static void page_sound(struct cc *c)
     audio(AUDIO_INFO, (long)&ai, 0);
     bool have = ai.state != AUDIO_S_NONE;
     static bool dragged;
-    struct rect r = card(c, 68, "Output device", have ? ai.codec : "No audio device was found", 0);
+    struct rect r = card(c, 68, T("Output device"), have ? ai.codec : T("No audio device was found"), 0);
     (void)r;
-    r = card(c, 68, "Volume", "Master volume for everything LumOS plays", 330);
+    r = card(c, 68, T("Volume"), T("Master volume for everything LumOS plays"), 330);
     float v = (float)ai.volume / 100.0f;
     struct rect sl = ctrl(r, 220, 20);
     sl.x -= 50;
@@ -363,18 +376,18 @@ static void page_sound(struct cc *c)
     snprintf(vt, sizeof vt, "%d%%", (int)(v * 100.0f + 0.5f));
     value_text(c, r, vt, THEME_TEXT);
     int muted = (int)ai.muted;
-    if (card_toggle(c, 1701, "Mute", "Silence all sound output", &muted))
+    if (card_toggle(c, 1701, T("Mute"), T("Silence all sound output"), &muted))
         audio(AUDIO_MUTE, muted, 0);
     int sys = (int)ai.syssnd;
-    if (card_toggle(c, 1702, "System sounds", "Short sounds for the lock screen, notifications, errors and more", &sys))
+    if (card_toggle(c, 1702, T("System sounds"), T("Short sounds for the lock screen, notifications, errors and more"), &sys))
         audio(AUDIO_SYSSND, sys, 0);
     if (have) {
         r = card_box(c, 112);
-        text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Details", THEME_TEXT_HI);
+        text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, T("Details"), THEME_TEXT_HI);
         char line[96];
         snprintf(line, sizeof line, "%s", ai.name);
         text_draw_fit(c->s, r.x + 20, r.y + 36, r.w - 40, &font_ui, line, THEME_TEXT_DIM);
-        snprintf(line, sizeof line, "%u Hz, %u channels, %u bit. %u of %u mixer streams in use", ai.rate, ai.channels,
+        snprintf(line, sizeof line, T("%u Hz, %u channels, %u bit. %u of %u mixer streams in use"), ai.rate, ai.channels,
                  ai.bits, ai.nstreams, ai.nslots);
         text_draw_fit(c->s, r.x + 20, r.y + 58, r.w - 40, &font_ui, line, THEME_TEXT_DIM);
         text_draw_fit(c->s, r.x + 20, r.y + 80, r.w - 40, &font_ui, ai.detail, THEME_TEXT_FAINT);
@@ -420,31 +433,31 @@ static void page_network(struct cc *c)
     memset(&st, 0, sizeof st);
     wifi(WIFI_STATUS, &st, 1);
     if (st.state == WIFI_S_NONE) {
-        card(c, 68, "Wi-Fi", strstr(st.message, "AX201") ? st.message : "No Wi-Fi card was found on this computer.", 0);
+        card(c, 68, T("Wi-Fi"), strstr(st.message, "AX201") ? st.message : T("No Wi-Fi card was found on this computer."), 0);
         return;
     }
     char line[128];
     if (st.state == WIFI_S_CONNECTED)
-        snprintf(line, sizeof line, "Connected");     /* WP-274: just the state, the network name is the card title */
+        snprintf(line, sizeof line, T("Connected"));     /* WP-274: just the state, the network name is the card title */
     else if (st.state == WIFI_S_SCANNING)
-        snprintf(line, sizeof line, "Scanning for networks...");
+        snprintf(line, sizeof line, T("Scanning for networks..."));
     else
-        snprintf(line, sizeof line, "%s", st.message[0] ? st.message : "Not connected");
+        snprintf(line, sizeof line, "%s", st.message[0] ? st.message : T("Not connected"));
     bool scanning = st.state == WIFI_S_SCANNING, connecting = st.state == WIFI_S_CONNECTING;
     bool connected = st.state == WIFI_S_CONNECTED;
     char wtitle[48] = "Wi-Fi";
     if (!strncmp(st.chip, "Intel", 5))                  /* WP-260: Intel driver, stage A shows the chip and its state */
-        snprintf(wtitle, sizeof wtitle, "Wi-Fi (%s)", st.chip);
+        snprintf(wtitle, sizeof wtitle, T("Wi-Fi (%s)"), st.chip);
     if (st.state == WIFI_S_CONNECTED && st.ssid[0])
         snprintf(wtitle, sizeof wtitle, "%s", st.ssid);
     struct rect r = card(c, 68, wtitle, line, connected ? 250 : 130);
     struct rect b = ctrl(r, 110, 34);
     b.y = r.y + (r.h - 34) / 2;
-    if (ui_button(ui, 500, b, scanning ? "Scanning..." : "Scan", !connected) && !scanning)
+    if (ui_button(ui, 500, b, scanning ? T("Scanning...") : T("Scan"), !connected) && !scanning)
         wifi(WIFI_SCAN, NULL, 0);
     if (connected) {
         struct rect d = { b.x - 10 - 120, b.y, 120, 34 };
-        if (ui_button(ui, 501, d, "Disconnect", false)) {
+        if (ui_button(ui, 501, d, T("Disconnect"), false)) {
             wifi(WIFI_DISCONNECT, NULL, 0);
             wifi_sel_ssid[0] = 0;
         }
@@ -457,7 +470,7 @@ static void page_network(struct cc *c)
         rows = 8;
     struct rect list = card_box(c, 16 + rows * 38 + 8);
     if (!wifi_nbss) {
-        text_draw(c->s, list.x + 20, list.y + 24, &font_ui, "No networks found yet. Press Scan.", THEME_TEXT_DIM);
+        text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("No networks found yet. Press Scan."), THEME_TEXT_DIM);
     }
     for (int i = 0; i < wifi_nbss && i < rows; i++) {
         struct wifi_bss *bs = &wifi_bsses[i];
@@ -477,7 +490,7 @@ static void page_network(struct cc *c)
             gfx_rrect(c->s, rr.x + 42, rr.y + 15, 10, 8, 2, THEME_TEXT_DIM, 255);
         text_draw_fit(c->s, rr.x + 62, rr.y + (rr.h - font_ui.line_h) / 2, rr.w - 170, &font_ui, bs->ssid, THEME_TEXT_HI);
         if (is_cur)
-            text_draw(c->s, rr.x + rr.w - 90, rr.y + (rr.h - font_ui.line_h) / 2, &font_ui, "Connected", THEME_OK);
+            text_draw(c->s, rr.x + rr.w - 90, rr.y + (rr.h - font_ui.line_h) / 2, &font_ui, T("Connected"), THEME_OK);
     }
     if (wifi_sel_ssid[0]) {
         int sec = wifi_security_of(wifi_sel_ssid);
@@ -488,9 +501,9 @@ static void page_network(struct cc *c)
             int bx = cr.x + cr.w - 20 - 110;
             if (sec != WIFI_OPEN) {
                 struct rect pw = { bx - 12 - 220, cr.y + (cr.h - 34) / 2, 220, 34 };
-                ui_textbox(ui, 700, pw, wifi_password, sizeof wifi_password, "Password");
+                ui_textbox(ui, 700, pw, wifi_password, sizeof wifi_password, T("Password"));
             }
-            if (!connecting && ui_button(ui, 701, (struct rect){ bx, cr.y + (cr.h - 34) / 2, 110, 34 }, "Connect", true)) {
+            if (!connecting && ui_button(ui, 701, (struct rect){ bx, cr.y + (cr.h - 34) / 2, 110, 34 }, T("Connect"), true)) {
                 struct wifi_connect cn;
                 memset(&cn, 0, sizeof cn);
                 snprintf(cn.ssid, sizeof cn.ssid, "%s", wifi_sel_ssid);
@@ -512,7 +525,7 @@ static void page_personal(struct cc *c)
         cols = 1;
     int rows = (WALLPAPER_COUNT + cols - 1) / cols;
     int h = 66 + rows * (TH_H + 36) + 4;
-    struct rect r = card(c, h, "Wallpaper", "Choose the picture behind your windows", 0);
+    struct rect r = card(c, h, T("Wallpaper"), T("Choose the picture behind your windows"), 0);
     r.h = h;
     for (int i = 0; i < WALLPAPER_COUNT; i++) {
         int col = i % cols, row = i / cols;
@@ -538,11 +551,11 @@ static void page_personal(struct cc *c)
             save_settings();
         }
     }
-    if (card_toggle(c, 310, "Desktop clock", "Show a large clock and the date in the top right corner", &show_clock)) {
+    if (card_toggle(c, 310, T("Desktop clock"), T("Show a large clock and the date in the top right corner"), &show_clock)) {
         sys_win_ctl(0, WINCTL_SHOW_CLOCK, (unsigned long)show_clock);
         save_settings();
     }
-    if (card_toggle(c, 311, "Desktop icons", "Show your apps as icons on the desktop", &show_icons)) {
+    if (card_toggle(c, 311, T("Desktop icons"), T("Show your apps as icons on the desktop"), &show_icons)) {
         sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)show_icons);
         save_settings();
     }
@@ -551,21 +564,21 @@ static void page_personal(struct cc *c)
 static void page_apps(struct cc *c)
 {
     static const struct { const char *name, *desc, *path; int icon; } list[] = {
-        { "Files", "Browse, open and organise your files", "/bin/files", ICON_FILES },
-        { "Notes", "Write and edit text files", "/bin/notes", ICON_EDITOR },
-        { "Firefox", "Browse the web", "/linux/usr/bin/firefox", ICON_BROWSER },
-        { "Calculator", "Quick calculations", "/bin/calculator", ICON_CALC },
-        { "System Monitor", "Processes, memory and network", "/bin/monitor", ICON_MONITOR },
-        { "Snake", "A small game for a short break", "/bin/snake", ICON_SNAKE },
+        { N_("Files"), N_("Browse, open and organise your files"), "/bin/files", ICON_FILES },
+        { N_("Notes"), N_("Write and edit text files"), "/bin/notes", ICON_EDITOR },
+        { N_("Firefox"), N_("Browse the web"), "/linux/usr/bin/firefox", ICON_BROWSER },
+        { N_("Calculator"), N_("Quick calculations"), "/bin/calculator", ICON_CALC },
+        { N_("System Monitor"), N_("Processes, memory and network"), "/bin/monitor", ICON_MONITOR },
+        { N_("Snake"), N_("A small game for a short break"), "/bin/snake", ICON_SNAKE },
     };
     int n = (int)(sizeof list / sizeof list[0]);
     struct rect r = card_box(c, 16 + n * 56);
     for (int i = 0; i < n; i++) {
         struct rect row = { r.x + 8, r.y + 8 + i * 56, r.w - 16, 56 };
         gfx_image_tint(c->s, row.x + 14, row.y + (row.h - 20) / 2, &icons[list[i].icon][ICON_32], THEME_TEXT_DIM, 255);
-        text_draw_fit(c->s, row.x + 52, row.y + 9, row.w - 190, &font_ui_bold, list[i].name, THEME_TEXT_HI);
-        text_draw_fit(c->s, row.x + 52, row.y + 29, row.w - 190, &font_ui, list[i].desc, THEME_TEXT_DIM);
-        if (ui_button(c->ui, 800 + i, (struct rect){ row.x + row.w - 12 - 80, row.y + 11, 80, 34 }, "Open", false))
+        text_draw_fit(c->s, row.x + 52, row.y + 9, row.w - 190, &font_ui_bold, T(list[i].name), THEME_TEXT_HI);
+        text_draw_fit(c->s, row.x + 52, row.y + 29, row.w - 190, &font_ui, T(list[i].desc), THEME_TEXT_DIM);
+        if (ui_button(c->ui, 800 + i, (struct rect){ row.x + row.w - 12 - 80, row.y + 11, 80, 34 }, T("Open"), false))
             spawn(list[i].path);
         if (i < n - 1)
             gfx_fill(c->s, row.x + 52, row.y + row.h - 1, row.w - 64, 1, THEME_LINE);
@@ -737,21 +750,7 @@ static void fmt_offset(char *out, size_t n, int off)
 
 static bool ci_has(const char *hay, const char *needle)
 {
-    size_t nl = strlen(needle);
-    for (; *hay; hay++) {
-        size_t i = 0;
-        while (i < nl && hay[i]) {
-            char a = hay[i], b = needle[i];
-            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-            if (a != b)
-                break;
-            i++;
-        }
-        if (i == nl)
-            return true;
-    }
-    return false;
+    return utf8_contains_fold(hay, needle);        /* WP-290 */
 }
 
 #define ZROW_H 40
@@ -774,7 +773,7 @@ static void zone_picker(struct cc *c, const char *cur)
         zones_build();
     struct rect box = card_box(c, 12 + 34 + 10 + ZLIST_H + 12);
     struct rect sb = { box.x + 16, box.y + 12, box.w - 32, 34 };
-    ui_textbox(c->ui, 1500, sb, tz_query, (int)sizeof tz_query, "Search for a city, region or country");
+    ui_textbox(c->ui, 1500, sb, tz_query, (int)sizeof tz_query, T("Search for a city, region or country"));
     if (strcmp(tz_query, tz_query_prev)) {
         snprintf(tz_query_prev, sizeof tz_query_prev, "%s", tz_query);
         tz_scroll = 0;
@@ -808,7 +807,7 @@ static void zone_picker(struct cc *c, const char *cur)
     struct surface lc = *c->s;
     lc.clip = rect_intersect(c->s->clip, lr);
     if (!nvis)
-        text_draw(&lc, lr.x + 14, lr.y + 14, &font_ui, "No time zones match.", THEME_TEXT_DIM);
+        text_draw(&lc, lr.x + 14, lr.y + 14, &font_ui, T("No time zones match."), THEME_TEXT_DIM);
     int y = lr.y - tz_scroll;
     struct rect lvis = rect_intersect(c->s->clip, lr);
     for (int k = 0; k < nvis; k++) {
@@ -862,6 +861,34 @@ static void zone_picker(struct cc *c, const char *cur)
     }
 }
 
+/* WP-291: the Language card: pick the UI language; everything switches now, no restart */
+static void language_cards(struct cc *c)
+{
+    static const char *const names[2] = { "English", "T\xc3\xbcrk\xc3\xa7" "e" };     /* the language's own name */
+    static const int langs[2] = { LANG_EN, LANG_TR };
+    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, T("LANGUAGE"), THEME_TEXT_DIM);
+    c->y += 34;
+    for (int i = 0; i < 2; i++) {
+        struct rect row = card(c, 68, names[i], langs[i] == LANG_EN ? T("Menus, apps and messages in English")
+                                                                      : T("Menus, apps and messages in Turkish"), 60);
+        bool sel = cur_lang == langs[i];
+        struct rect dot = { row.x + row.w - 20 - 22, row.y + (row.h - 22) / 2, 22, 22 };
+        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 10, sel ? THEME_ACCENT : THEME_TEXT_FAINT, 255);
+        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 8, THEME_SURFACE_RAISED, 255);
+        if (sel)
+            gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 5, THEME_ACCENT, 255);
+        if (ui_hover(c->ui, row)) {
+            ui_cursor(c->ui, CURSOR_HAND);
+            if (c->ui->pressed && !sel) {
+                cur_lang = langs[i];
+                save_settings();
+                sys_win_ctl(0, WINCTL_LANG, (unsigned long)cur_lang);      /* the desktop and every app follow now */
+            }
+        }
+    }
+    c->y += 12;
+}
+
 static void page_time(struct cc *c)
 {
     struct rtc_time tm;
@@ -870,36 +897,38 @@ static void page_time(struct cc *c)
     char cur[TZ_NAME_MAX];
     tz_get_name(cur, sizeof cur);
     char off[24], d[96], v[64], sy[48];
+    language_cards(c);
     fmt_offset(off, sizeof off, tz_local_offset(now));
     int64_t last = tz_call(TZ_LAST_SYNC, 0, 0);
     if (last > 0) {
         int64_t loc = last + tz_local_offset(last);
-        snprintf(sy, sizeof sy, "Last synced %02d:%02d", (int)(loc / 3600 % 24), (int)(loc / 60 % 60));
+        snprintf(sy, sizeof sy, T("Last synced %02d:%02d"), (int)(loc / 3600 % 24), (int)(loc / 60 % 60));
     } else {
-        snprintf(sy, sizeof sy, "Not synced yet");
+        snprintf(sy, sizeof sy, T("Not synced yet"));
     }
     snprintf(d, sizeof d, "%s, %s. %s", cur, off, sy);
-    struct rect r = card(c, 68, "Date and time", d, 200);
+    struct rect r = card(c, 68, T("Date and time"), d, 200);
     snprintf(v, sizeof v, "%02u:%02u   %02u.%02u.%04u", tm.hour, tm.minute, tm.day, tm.month, tm.year);
     value_text(c, r, v, THEME_TEXT);
-    if (card_toggle(c, 1501, "Set time zone automatically", "Finds your time zone from the network when you connect",
+    if (card_toggle(c, 1501, T("Set time zone automatically"), T("Finds your time zone from the network when you connect"),
                     &tz_auto)) {
         save_settings();
         if (tz_auto)
             settings_set("tzauto", "1");
     }
-    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, "TIME ZONE", THEME_TEXT_DIM);
+    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, T("TIME ZONE"), THEME_TEXT_DIM);
     c->y += 30;
-    text_draw(c->s, c->x + 4, c->y, &font_ui, "Choosing a zone yourself turns automatic time zone off.", THEME_TEXT_DIM);
+    text_draw(c->s, c->x + 4, c->y, &font_ui, T("Choosing a zone yourself turns automatic time zone off."), THEME_TEXT_DIM);
     c->y += 26;
     zone_picker(c, cur);
-    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, "KEYBOARD LAYOUT", THEME_TEXT_DIM);
+    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, T("KEYBOARD LAYOUT"), THEME_TEXT_DIM);
     c->y += 34;
-    static const char *const labels[2] = { "English (US)", "Turkish (Q)" };
-    static const char *const descs[2] = { "QWERTY, the standard US layout", "Turkish Q layout with AltGr characters" };
-    static const int maps[2] = { KEYMAP_US, KEYMAP_TR };
-    for (int i = 0; i < 2; i++) {
-        struct rect row = card(c, 68, labels[i], descs[i], 60);
+    static const char *const labels[3] = { N_("English (US)"), N_("Turkish Q"), N_("Turkish F") };
+    static const char *const descs[3] = { N_("QWERTY, the standard US layout"), N_("The standard Turkish layout with AltGr characters"),
+                                          N_("The Turkish F layout") };
+    static const int maps[3] = { KEYMAP_US, KEYMAP_TR, KEYMAP_TRF };
+    for (int i = 0; i < 3; i++) {
+        struct rect row = card(c, 68, T(labels[i]), T(descs[i]), 60);
         bool sel = cur_keymap == maps[i];
         struct rect dot = { row.x + row.w - 20 - 22, row.y + (row.h - 22) / 2, 22, 22 };
         gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 10, sel ? THEME_ACCENT : THEME_TEXT_FAINT, 255);
@@ -920,28 +949,28 @@ static void page_time(struct cc *c)
 static void page_access(struct cc *c)
 {
     static const struct { const char *keys, *what; } sc[] = {
-        { "Alt + Tab", "Switch between windows" },
-        { "Alt + F4", "Close the current window" },
-        { "Win", "Open the command bar" },
-        { "Win + D", "Show the desktop" },
-        { "Win + E", "Open Files" },
-        { "Win + arrows", "Snap, maximise or restore a window" },
-        { "Ctrl + Alt + Left / Right", "Switch workspace" },
-        { "Right-click", "Open a context menu" },
+        { "Alt + Tab", N_("Switch between windows") },
+        { "Alt + F4", N_("Close the current window") },
+        { "Win", N_("Open the command bar") },
+        { "Win + D", N_("Show the desktop") },
+        { "Win + E", N_("Open Files") },
+        { "Win + arrows", N_("Snap, maximise or restore a window") },
+        { "Ctrl + Alt + Left / Right", N_("Switch workspace") },
+        { N_("Right-click"), N_("Open a context menu") },
     };
     int n = (int)(sizeof sc / sizeof sc[0]);
     struct rect r = card_box(c, 56 + n * 40 + 8);
-    text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Keyboard shortcuts", THEME_TEXT_HI);
-    text_draw(c->s, r.x + 20, r.y + 34, &font_ui, "Everything is reachable without a mouse", THEME_TEXT_DIM);
+    text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, T("Keyboard shortcuts"), THEME_TEXT_HI);
+    text_draw(c->s, r.x + 20, r.y + 34, &font_ui, T("Everything is reachable without a mouse"), THEME_TEXT_DIM);
     for (int i = 0; i < n; i++) {
         int y = r.y + 62 + i * 40;
         gfx_fill(c->s, r.x + 20, y, r.w - 40, 1, THEME_LINE);
-        text_draw_fit(c->s, r.x + 20, y + 11, r.w / 2 - 20, &font_ui, sc[i].what, THEME_TEXT);
-        int kw = text_width(&font_ui, sc[i].keys) + 18;
+        text_draw_fit(c->s, r.x + 20, y + 11, r.w / 2 - 20, &font_ui, T(sc[i].what), THEME_TEXT);
+        int kw = text_width(&font_ui, T(sc[i].keys)) + 18;
         struct rect k = { r.x + r.w - 20 - kw, y + 7, kw, 26 };
         gfx_rrect(c->s, k.x, k.y, k.w, k.h, 6, THEME_SURFACE_WINDOW, 255);
         gfx_rrect_outline(c->s, k.x, k.y, k.w, k.h, 6, THEME_LINE, 255);
-        text_draw_center(c->s, k, &font_ui, sc[i].keys, THEME_TEXT_HI);
+        text_draw_center(c->s, k, &font_ui, T(sc[i].keys), THEME_TEXT_HI);
     }
 }
 
@@ -953,11 +982,11 @@ static void page_about(struct cc *c)
     for (int i = 0; i < 12; i++)
         dots[i] = 256;
     gfx_lumos_logo(c->s, (r.x + 28 + 36) * 8, (r.y + r.h / 2) * 8, 72 * 8, 256, dots, 255, 255);
-    text_draw(c->s, r.x + 116, r.y + 26, &font_large, "LumOS", THEME_TEXT_HI);
+    text_draw(c->s, r.x + 116, r.y + 26, &font_large, T("LumOS"), THEME_TEXT_HI);
     struct utsname u;
     char line[160];
     if (uname(&u) >= 0) {
-        snprintf(line, sizeof line, "Version %s", u.release);
+        snprintf(line, sizeof line, T("Version %s"), u.release);
         text_draw(c->s, r.x + 116, r.y + 66, &font_ui, line, THEME_TEXT_DIM);
     }
     struct sysinfo info;
@@ -965,17 +994,17 @@ static void page_about(struct cc *c)
     sysinfo(&info);
     struct { const char *k; char v[128]; } rows[6];
     int n = 0;
-    rows[n].k = "LumOS version";
+    rows[n].k = T("LumOS version");
     snprintf(rows[n++].v, sizeof rows[0].v, "%s", uname(&u) >= 0 ? u.release : "-");
-    rows[n].k = "Kernel build";
+    rows[n].k = T("Kernel build");
     snprintf(rows[n++].v, sizeof rows[0].v, "%s %s", uname(&u) >= 0 ? u.sysname : "-", uname(&u) >= 0 ? u.version : "");
-    rows[n].k = "Processor";
+    rows[n].k = T("Processor");
     snprintf(rows[n++].v, sizeof rows[0].v, "%s", info.cpu_brand[0] ? info.cpu_brand : info.cpu_vendor);
-    rows[n].k = "Processors";
-    snprintf(rows[n++].v, sizeof rows[0].v, "%u online", info.ncpus ? info.ncpus : 1u);
-    rows[n].k = "Memory";
-    snprintf(rows[n++].v, sizeof rows[0].v, "%llu MB", (unsigned long long)(info.total_ram / (1024 * 1024)));
-    rows[n].k = "Display";
+    rows[n].k = T("Processors");
+    snprintf(rows[n++].v, sizeof rows[0].v, T("%u online"), info.ncpus ? info.ncpus : 1u);
+    rows[n].k = T("Memory");
+    snprintf(rows[n++].v, sizeof rows[0].v, T("%llu MB"), (unsigned long long)(info.total_ram / (1024 * 1024)));
+    rows[n].k = T("Display");
     snprintf(rows[n++].v, sizeof rows[0].v, "%u x %u", info.screen_w, info.screen_h);
     struct rect t = card_box(c, 8 + n * 46);
     for (int i = 0; i < n; i++) {
@@ -991,8 +1020,8 @@ static void page_about(struct cc *c)
     }
 
     /* Hardware: the PCI devices found at boot (/proc/pci, WP-212) */
-    struct rect hc = card(c, 68, "Hardware", show_hw ? "Devices found on the PCI bus" : "See the devices LumOS found at boot", 130);
-    if (ui_button(c->ui, 7001, ctrl(hc, 110, 34), show_hw ? "Hide" : "Show devices", false))
+    struct rect hc = card(c, 68, T("Hardware"), show_hw ? T("Devices found on the PCI bus") : T("See the devices LumOS found at boot"), 130);
+    if (ui_button(c->ui, 7001, ctrl(hc, 110, 34), show_hw ? T("Hide") : T("Show devices"), false))
         show_hw = !show_hw;
     if (!show_hw)
         return;
@@ -1017,7 +1046,7 @@ static void page_about(struct cc *c)
     }
     if (rows_n == 0) {
         struct rect e = card_box(c, 56);
-        text_draw(c->s, e.x + 20, e.y + (e.h - font_ui.line_h) / 2, &font_ui, "No device list available.", THEME_TEXT_DIM);
+        text_draw(c->s, e.x + 20, e.y + (e.h - font_ui.line_h) / 2, &font_ui, T("No device list available."), THEME_TEXT_DIM);
         return;
     }
     struct rect hb = card_box(c, 8 + rows_n * 34);
@@ -1050,7 +1079,7 @@ static void draw(struct ui *ui)
     struct surface *s = &ui->win->s;
     gfx_fill(s, 0, 0, s->w, s->h, UI_BG);
     ui_sidebar(s, (struct rect){ 0, 0, SIDE_W, s->h });
-    text_draw(s, 24, 22, &font_title, "Settings", THEME_TEXT_HI);
+    text_draw(s, 24, 22, &font_title, T("Settings"), THEME_TEXT_HI);
     int y = 62;
     for (int i = 0; i < PG_COUNT; i++) {
         struct rect r = { 10, y, SIDE_W - 20, 38 };
@@ -1060,7 +1089,7 @@ static void draw(struct ui *ui)
             scroll = 0;
         }
         gfx_image_tint(s, r.x + 14, r.y + (r.h - 16) / 2, &icons[page_icons[i]][ICON_16], sel ? THEME_ACCENT : THEME_TEXT_DIM, 255);
-        text_draw_fit(s, r.x + 44, r.y + (r.h - font_ui.line_h) / 2, r.w - 52, &font_ui, page_names[i],
+        text_draw_fit(s, r.x + 44, r.y + (r.h - font_ui.line_h) / 2, r.w - 52, &font_ui, T(page_names[i]),
                       sel ? THEME_TEXT_HI : THEME_TEXT);
         y += 42;
     }
@@ -1077,7 +1106,7 @@ static void draw(struct ui *ui)
         colw = 760;
     struct cc c = { ui, &clip, area, SIDE_W + 28, colw, 24 - scroll };
     int top = c.y;
-    text_draw(&clip, c.x, c.y, &font_section, page_names[cur_page], THEME_TEXT_HI);
+    text_draw(&clip, c.x, c.y, &font_section, T(page_names[cur_page]), THEME_TEXT_HI);
     c.y += font_section.line_h + 18;
     switch (cur_page) {
     case PG_SYSTEM:   page_system(&c); break;
@@ -1115,7 +1144,7 @@ int main(int argc, char **argv)
 
     struct window w;
     struct ui ui = { 0 };
-    if (win_open(&w, "Settings", 900, 600, ICON_SETTINGS, WIN_RESIZABLE) < 0)
+    if (win_open(&w, T("Settings"), 900, 600, ICON_SETTINGS, WIN_RESIZABLE) < 0)
         return 1;
     sys_win_ctl(w.id, WINCTL_SET_MIN, (unsigned long)((680 << 16) | 440));
     ui.win = &w;

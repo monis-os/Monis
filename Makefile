@@ -33,8 +33,8 @@ KERNEL_OBJ := $(KERNEL_SRC:%=$(B)/%.o)
 LIBC_SRC   := $(sort $(wildcard user/libc/*.c))
 GEN        := $(B)/gen
 SHARED_SRC := $(sort $(wildcard shared/*.c))
-KSHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/kshared/%.o) $(B)/kshared/gen_fonts.o $(B)/kshared/gen_icons.o $(B)/kshared/gen_bigfonts.o
-USHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/ushared/%.o) $(B)/ushared/gen_fonts.o $(B)/ushared/gen_icons.o
+KSHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/kshared/%.o) $(B)/kshared/gen_fonts.o $(B)/kshared/gen_icons.o $(B)/kshared/gen_bigfonts.o $(B)/kshared/gen_i18n_tab.o
+USHARED_OBJ := $(SHARED_SRC:shared/%.c=$(B)/ushared/%.o) $(B)/ushared/gen_fonts.o $(B)/ushared/gen_icons.o $(B)/ushared/gen_i18n_tab.o
 LIBGUI_SRC := $(sort $(wildcard user/libgui/*.c))
 # webfonts.c (extended UTF-8 fonts) is only for programs that link libgui;
 # the kernel must NOT link it.
@@ -476,6 +476,12 @@ $(GEN)/bigfonts.c: scripts/gen_fonts.py
 > @mkdir -p $(@D)
 > @echo "  GEN     $@"
 > @python3 $< big $@ > /dev/null
+
+# WP-291: the Turkish string table (T("...") in kernel and apps)
+$(GEN)/i18n_tab.c: scripts/gen_i18n.py $(wildcard scripts/i18n/*.tsv)
+> @mkdir -p $(@D)
+> @echo "  GEN     $@"
+> @python3 scripts/gen_i18n.py gen scripts/i18n/tr.tsv $@
 
 $(GEN)/webfonts.c: scripts/gen_fonts.py
 > @mkdir -p $(@D)

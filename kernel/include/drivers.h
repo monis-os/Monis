@@ -24,7 +24,8 @@ bool serial_present(void);
 void serial_write(const char *s, size_t n);
 
 /* keyboard.c: PS/2 keyboard, scancode set 1 */
-void keyboard_init(int keymap);
+void keyboard_init(int keymap, bool forced);
+bool keyboard_keymap_forced(void);
 void keyboard_set_keymap(int keymap);
 int keyboard_get_keymap(void);
 bool keyboard_caps_lock(void);

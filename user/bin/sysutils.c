@@ -5,6 +5,7 @@
  */
 
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -26,11 +27,11 @@ static int cmd_ps(int argc, char **argv) {
     for (int i = 0; i < count; i++) {
         const char *st;
         switch (procs[i].state) {
-            case PROC_RUNNING:  st = "running"; break;
-            case PROC_READY:    st = "ready"; break;
-            case PROC_SLEEPING: st = "sleeping"; break;
-            case PROC_ZOMBIE:   st = "zombie"; break;
-            default:            st = "unknown"; break;
+            case PROC_RUNNING:  st = T("running"); break;
+            case PROC_READY:    st = T("ready"); break;
+            case PROC_SLEEPING: st = T("sleeping"); break;
+            case PROC_ZOMBIE:   st = T("zombie"); break;
+            default:            st = T("unknown"); break;
         }
         uint64_t mem_k = procs[i].mem / 1024;
         char name[33];
@@ -76,13 +77,13 @@ static int cmd_kill(int argc, char **argv) {
         }
         if (strcmp(argv[i], "-s") == 0) {
             if (i + 1 >= argc) {
-                fprintf(stderr, "kill: option requires an argument -- 's'\n");
+                fprintf(stderr, T("kill: option requires an argument -- 's'\n"));
                 return 1;
             }
             i++;
             sig = parse_signal(argv[i]);
             if (sig < 0) {
-                fprintf(stderr, "kill: invalid signal '%s'\n", argv[i]);
+                fprintf(stderr, T("kill: invalid signal '%s'\n"), argv[i]);
                 return 1;
             }
             continue;
@@ -91,12 +92,12 @@ static int cmd_kill(int argc, char **argv) {
         if (parsed >= 0) {
             sig = parsed;
         } else {
-            fprintf(stderr, "kill: invalid signal '%s'\n", argv[i]);
+            fprintf(stderr, T("kill: invalid signal '%s'\n"), argv[i]);
             return 1;
         }
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: kill [-N|-KILL|-TERM|-INT] pid...\n");
+        fprintf(stderr, T("usage: kill [-N|-KILL|-TERM|-INT] pid...\n"));
         return 1;
     }
     int status = 0;
@@ -134,7 +135,7 @@ static int cmd_free(int argc, char **argv) {
            (unsigned long long)total,
            (unsigned long long)used,
            (unsigned long long)free_mem);
-    printf("Kernel heap: %llu KiB\n",
+    printf(T("Kernel heap: %llu KiB\n"),
            (unsigned long long)(info.kernel_heap / 1024));
     return 0;
 }
@@ -152,7 +153,7 @@ static int cmd_uptime(int argc, char **argv) {
     uint64_t h = sec / 3600;
     uint64_t m = (sec % 3600) / 60;
     uint64_t s = sec % 60;
-    printf("up %llu:%02llu:%02llu, %u processes\n",
+    printf(T("up %llu:%02llu:%02llu, %u processes\n"),
            (unsigned long long)h,
            (unsigned long long)m,
            (unsigned long long)s,
@@ -161,12 +162,12 @@ static int cmd_uptime(int argc, char **argv) {
 }
 
 static const char *const weekdays[] = {
-    "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
+    N_("Sun"), N_("Mon"), N_("Tue"), N_("Wed"), N_("Thu"), N_("Fri"), N_("Sat")
 };
 
 static const char *const months[] = {
-    "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    "", N_("Jan"), N_("Feb"), N_("Mar"), N_("Apr"), N_("May"), N_("Jun"),
+    N_("Jul"), N_("Aug"), N_("Sep"), N_("Oct"), N_("Nov"), N_("Dec")
 };
 
 /* date: 'Thu Sep 24 20:44:56 2026' from gettime(&rtc_time); 'date +%s' prints epoch seconds */
@@ -181,8 +182,8 @@ static int cmd_date(int argc, char **argv) {
         printf("%lld\n", (long long)epoch);
         return 0;
     }
-    const char *w = (tm.weekday < 7) ? weekdays[tm.weekday] : "???";
-    const char *m = (tm.month >= 1 && tm.month <= 12) ? months[tm.month] : "???";
+    const char *w = (tm.weekday < 7) ? T(weekdays[tm.weekday]) : "???";
+    const char *m = (tm.month >= 1 && tm.month <= 12) ? T(months[tm.month]) : "???";
     printf("%s %s %2d %02d:%02d:%02d %u\n",
            w, m, (int)tm.day,
            (int)tm.hour, (int)tm.minute, (int)tm.second,
@@ -247,7 +248,7 @@ static int cmd_clear(int argc, char **argv) {
 /* sleep N (accepts decimals like 0.5, uses msleep) */
 static int cmd_sleep(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: sleep <seconds>\n");
+        fprintf(stderr, T("usage: sleep <seconds>\n"));
         return 1;
     }
     const char *s = argv[1];
@@ -299,7 +300,7 @@ static int cmd_dmesg(int argc, char **argv) {
 static int cmd_reboot(int argc, char **argv) {
     (void)argc;
     (void)argv;
-    printf("Rebooting system...\n");
+    printf(T("Rebooting system...\n"));
     fflush(stdout);
     power(POWER_REBOOT);
     return 0;
@@ -309,7 +310,7 @@ static int cmd_reboot(int argc, char **argv) {
 static int cmd_poweroff(int argc, char **argv) {
     (void)argc;
     (void)argv;
-    printf("Powering off system...\n");
+    printf(T("Powering off system...\n"));
     fflush(stdout);
     power(POWER_OFF);
     return 0;
@@ -327,7 +328,9 @@ static int cmd_keymap(int argc, char **argv) {
         if (cur == KEYMAP_US) {
             puts("us");
         } else if (cur == KEYMAP_TR) {
-            puts("tr");
+            puts("trq");
+        } else if (cur == KEYMAP_TRF) {
+            puts("trf");
         } else {
             printf("unknown (%d)\n", cur);
         }
@@ -336,10 +339,12 @@ static int cmd_keymap(int argc, char **argv) {
     unsigned long map;
     if (strcmp(argv[1], "us") == 0 || strcmp(argv[1], "US") == 0) {
         map = KEYMAP_US;
-    } else if (strcmp(argv[1], "tr") == 0 || strcmp(argv[1], "TR") == 0) {
+    } else if (strcmp(argv[1], "tr") == 0 || strcmp(argv[1], "TR") == 0 || strcmp(argv[1], "trq") == 0) {
         map = KEYMAP_TR;
+    } else if (strcmp(argv[1], "trf") == 0) {
+        map = KEYMAP_TRF;
     } else {
-        fprintf(stderr, "keymap: unknown layout '%s' (expected 'us' or 'tr')\n", argv[1]);
+        fprintf(stderr, T("keymap: unknown layout '%s' (expected us, trq or trf)\n"), argv[1]);
         return 1;
     }
     if (ioctl(0, TIOCSKEYMAP, map) < 0) {
@@ -375,8 +380,8 @@ int main(int argc, char **argv) {
     const char *applet = get_basename(argv[0]);
     if (strcmp(applet, "sysutils") == 0) {
         if (argc < 2) {
-            fprintf(stderr, "usage: sysutils <applet> [args...]\n");
-            fprintf(stderr, "Available applets: ps kill free uptime date uname clear sleep dmesg reboot poweroff keymap whoami\n");
+            fprintf(stderr, T("usage: sysutils <applet> [args...]\n"));
+            fprintf(stderr, T("Available applets: ps kill free uptime date uname clear sleep dmesg reboot poweroff keymap whoami\n"));
             return 1;
         }
         applet = argv[1];
@@ -398,6 +403,6 @@ int main(int argc, char **argv) {
     if (strcmp(applet, "keymap") == 0) return cmd_keymap(argc, argv);
     if (strcmp(applet, "whoami") == 0) return cmd_whoami(argc, argv);
 
-    fprintf(stderr, "%s: applet not found\n", applet);
+    fprintf(stderr, T("%s: applet not found\n"), applet);
     return 1;
 }

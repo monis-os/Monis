@@ -1,6 +1,8 @@
 /* VT100/ANSI terminal emulation shared by every screen: the VGA text
  * console, the framebuffer console and each GUI terminal window. */
 #include "term.h"
+#include <monis/utf8.h>
+#include <monis/gfx.h>
 #include "lib.h"
 
 enum { S_NORMAL, S_ESC, S_CSI };
@@ -193,6 +195,57 @@ static void csi(struct term *t, char final)
     t->wrap_pending = false;
 }
 
+/* Map a code point to the one-byte cell value of the grid (WP-290): ASCII, CP437 look-alikes,
+ * the reserved Turkish slots 1..14, else an approximation or the replacement glyph. */
+static char cell_for_cp(uint32_t cp)
+{
+    if (cp < 0x80)
+        return (char)cp;
+    uint8_t slot = term_slot_for_cp(cp);
+    if (slot)
+        return (char)slot;
+    switch (cp) {
+    case 0xA0: return ' ';
+    case 0x2018: case 0x2019: return '\'';
+    case 0x201C: case 0x201D: return '"';
+    case 0x2013: case 0x2014: return '-';
+    case 0x2026: return '.';
+    case 0x2022: return (char)0xF9;
+    }
+    int b = cp437_from_cp(cp);
+    if (b)
+        return (char)b;
+    return (char)14;                          /* U+FFFD slot */
+}
+
+static void put_utf8(struct term *t, uint8_t b)
+{
+    if (t->u8need) {
+        if ((b & 0xC0) == 0x80) {
+            t->u8cp = (t->u8cp << 6) | (b & 0x3F);
+            if (--t->u8need == 0) {
+                static const uint32_t minv[5] = { 0, 0, 0x80, 0x800, 0x10000 };
+                uint32_t cp = t->u8cp;
+                if (cp < minv[t->u8len] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+                    cp = 0xFFFD;
+                put_char(t, cell_for_cp(cp));
+            }
+            return;
+        }
+        t->u8need = 0;                        /* truncated sequence */
+        put_char(t, (char)14);
+    }
+    if ((b & 0xE0) == 0xC0) {
+        t->u8need = 1; t->u8len = 2; t->u8cp = b & 0x1F;
+    } else if ((b & 0xF0) == 0xE0) {
+        t->u8need = 2; t->u8len = 3; t->u8cp = b & 0x0F;
+    } else if ((b & 0xF8) == 0xF0) {
+        t->u8need = 3; t->u8len = 4; t->u8cp = b & 0x07;
+    } else {
+        put_char(t, (char)14);                /* stray continuation or invalid lead byte */
+    }
+}
+
 static void putc_raw(struct term *t, char c)
 {
     switch (t->state) {
@@ -215,6 +268,14 @@ static void putc_raw(struct term *t, char c)
         case 0:
             break;
         default:
+            if ((uint8_t)c >= 0x80) {
+                put_utf8(t, (uint8_t)c);
+                break;
+            }
+            if (t->u8need) {                  /* ASCII inside a sequence: the sequence was truncated */
+                t->u8need = 0;
+                put_char(t, (char)14);
+            }
             if ((uint8_t)c >= 0x20)
                 put_char(t, c);
             break;
