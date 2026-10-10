@@ -8,6 +8,7 @@
 #include "gfx.h"
 #include "usb.h"
 #include "smp.h"
+#include <monis/i18n.h>
 
 extern char _text_start[], _text_end[];
 extern char kernel_stack_bottom[], kernel_stack_top[];
@@ -23,12 +24,47 @@ static int ox, oy;
 #define PANIC_DIM  0xE8C8CDu
 #define PANIC_HEAD 0xFFD9A0u
 
+/* The 8x16 cell font and VGA text mode have no Turkish letters: fold UTF-8 text to plain ASCII
+ * for those paths (Turkish stays readable: "Sorun olustu"). The rich framebuffer path draws the
+ * real letters. */
+static const char *fold(const char *s, char *buf, size_t n)
+{
+    static const struct { uint8_t b0, b1; char c; } map[] = {
+        { 0xC3, 0x87, 'C' }, { 0xC3, 0xA7, 'c' }, { 0xC4, 0x9E, 'G' }, { 0xC4, 0x9F, 'g' },
+        { 0xC4, 0xB0, 'I' }, { 0xC4, 0xB1, 'i' }, { 0xC3, 0x96, 'O' }, { 0xC3, 0xB6, 'o' },
+        { 0xC5, 0x9E, 'S' }, { 0xC5, 0x9F, 's' }, { 0xC3, 0x9C, 'U' }, { 0xC3, 0xBC, 'u' },
+        { 0xC3, 0xA2, 'a' }, { 0xC3, 0xAE, 'i' }, { 0xC3, 0xBB, 'u' },
+    };
+    size_t o = 0;
+    while (*s && o + 1 < n) {
+        uint8_t c = (uint8_t)*s;
+        if (c < 0x80) {
+            buf[o++] = (char)c;
+            s++;
+        } else if (c >= 0xC0 && s[1]) {
+            char r = '?';
+            for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+                if (map[i].b0 == c && map[i].b1 == (uint8_t)s[1])
+                    r = map[i].c;
+            buf[o++] = r;
+            s += 2;
+        } else {
+            buf[o++] = '?';
+            s++;
+        }
+    }
+    buf[o] = 0;
+    return buf;
+}
+
 /* ---- details view: 80x25 character cells, framebuffer or VGA text ---- */
 
 static void screen_text(int row, int col, const char *s, uint8_t a)
 {
     if (!to_screen)
         return;
+    char fb[128];
+    s = fold(s, fb, sizeof fb);
     if (fb_present()) {
         uint32_t fg = (a & 15) == 0 ? PANIC_BG : (a & 15) == 0xE ? PANIC_HEAD : PANIC_FG;
         uint32_t bg = (a >> 4) == 7 ? PANIC_FG : PANIC_BG;
@@ -209,6 +245,8 @@ static void face_vec(struct surface *s, int x, int y, int fh, bool sad)
 /* Scaled 8x16 text straight into the framebuffer: the fallback when there is no back buffer yet. */
 static void big_text(int x, int y, int scale, const char *str, uint32_t fg)
 {
+    char fb[160];
+    str = fold(str, fb, sizeof fb);
     for (; *str; str++, x += 8 * scale)
         for (int row = 0; row < 16; row++) {
             uint8_t bits = font8x16[(uint8_t)*str][row];
@@ -230,11 +268,11 @@ static void main_view(struct regs *r, bool egg)
 {
     char code[32], errl[48];
     const char *name = stop_name(r);
-    ksnprintf(code, sizeof code, "Stop code 0x%02lX", r ? (unsigned long)r->int_no : 0xFFul);
+    ksnprintf(code, sizeof code, T("Stop code 0x%02lX"), r ? (unsigned long)r->int_no : 0xFFul);
     errl[0] = 0;
     if (r && r->int_no != 3)
-        ksnprintf(errl, sizeof errl, "Error code 0x%lX", (unsigned long)r->err);
-    const char *sentence = "LumOS ran into a problem and had to stop.";
+        ksnprintf(errl, sizeof errl, T("Error code 0x%lX"), (unsigned long)r->err);
+    const char *sentence = T("LumOS ran into a problem and had to stop.");
 
     if (!fb_present()) {                              /* VGA text mode */
         volatile uint16_t *vga = (volatile uint16_t *)(HHDM_BASE + 0xB8000);
@@ -248,8 +286,8 @@ static void main_view(struct regs *r, bool egg)
         screen_text(8, 6, name, 0x4E);
         screen_text(9, 6, code, 0x4F);
         screen_text(10, 6, errl, 0x4F);
-        screen_text(21, 6, "Press R to restart", 0x4F);
-        screen_text(22, 6, "Press D for details", 0x4F);
+        screen_text(21, 6, T("Press R to restart"), 0x4F);
+        screen_text(22, 6, T("Press D for details"), 0x4F);
         return;
     }
 
@@ -278,8 +316,8 @@ static void main_view(struct regs *r, bool egg)
         if (errl[0])
             text_draw(&s, mx, y, &font_title, errl, PANIC_DIM);
         int by = H - H / 8;
-        text_draw(&s, mx, by, &font_title, "Press R to restart", PANIC_FG);
-        text_draw(&s, mx, by + font_title.line_h + 4, &font_title, "Press D for details", PANIC_FG);
+        text_draw(&s, mx, by, &font_title, T("Press R to restart"), PANIC_FG);
+        text_draw(&s, mx, by + font_title.line_h + 4, &font_title, T("Press D for details"), PANIC_FG);
         fb_blit((struct rect){ 0, 0, W, H });
         return;
     }
@@ -299,8 +337,8 @@ static void main_view(struct regs *r, bool egg)
     if (errl[0])
         big_text(mx, y, sm, errl, PANIC_DIM);
     int by = H - H / 8;
-    big_text(mx, by, sm, "Press R to restart", PANIC_FG);
-    big_text(mx, by + 16 * sm + 4, sm, "Press D for details", PANIC_FG);
+    big_text(mx, by, sm, T("Press R to restart"), PANIC_FG);
+    big_text(mx, by + 16 * sm + 4, sm, T("Press D for details"), PANIC_FG);
 }
 
 static void details_view(struct regs *r, const char *msg)
@@ -310,7 +348,7 @@ static void details_view(struct regs *r, const char *msg)
     details_clear();
     dump(r, msg);
     line = 23;
-    pline(0x4F, "Press D to go back, R to restart.");
+    pline(0x4F, "%s", T("Press D to go back, R to restart."));
 }
 
 static NORETURN void panic_screen(struct regs *r, const char *msg)

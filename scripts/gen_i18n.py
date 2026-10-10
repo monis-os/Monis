@@ -5,7 +5,7 @@ usage: gen_i18n.py gen   TR.tsv OUT.c          generate the lookup table
        gen_i18n.py check TR.tsv ROOT...        list T("...")/N_("...") keys without an entry
                                                (and entries that no source mentions)
 
-TR.tsv: one entry per line, "English key<TAB>Turkish text"; both in C-escape form (\\n, \\", \\\\).
+TR.tsv (+ every sibling tr_*.tsv): one entry per line, "English key<TAB>Turkish text"; both in C-escape form (\\n, \\", \\\\).
 Lines starting with '#' and blank lines are ignored.  The generator refuses
   - em dashes and en dashes anywhere (house rule: they look "AI" in UI text),
   - printf conversions that differ between key and translation (same count and types, any order
@@ -57,8 +57,17 @@ def fnv(b):
 
 
 def load(path):
+    """path = scripts/i18n/tr.tsv: also reads every sibling tr_*.tsv (one file per area)"""
+    d = os.path.dirname(path) or "."
+    files = [path] + sorted(os.path.join(d, n) for n in os.listdir(d) if n.startswith("tr_") and n.endswith(".tsv"))
     ents = []
     seen = {}
+    for p in files:
+        _load1(p, ents, seen)
+    return ents
+
+
+def _load1(path, ents, seen):
     for ln, line in enumerate(open(path, encoding="utf-8"), 1):
         line = line.rstrip("\n").rstrip("\r")
         if not line.strip() or line.startswith("#"):
@@ -73,10 +82,9 @@ def load(path):
         if FMT.findall(en) != FMT.findall(tr):
             sys.exit("%s:%d: printf conversions differ: %r vs %r" % (path, ln, FMT.findall(en), FMT.findall(tr)))
         if en in seen:
-            sys.exit("%s:%d: duplicate key (first at %d): %s" % (path, ln, seen[en], en))
-        seen[en] = ln
+            sys.exit("%s:%d: duplicate key (first at %s): %s" % (path, ln, seen[en], en))
+        seen[en] = "%s:%d" % (path, ln)
         ents.append((en, tr))
-    return ents
 
 
 def gen(tsv, out):
@@ -108,7 +116,7 @@ def check(tsv, roots):
             if "third_party" in dp or "/build" in dp.replace("\\", "/"):
                 continue
             for n in fn:
-                if not n.endswith((".c", ".h")):
+                if not n.endswith((".c", ".h")) or n == "i18n.h":
                     continue
                 p = os.path.join(dp, n)
                 try:

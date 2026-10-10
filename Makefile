@@ -478,7 +478,7 @@ $(GEN)/bigfonts.c: scripts/gen_fonts.py
 > @python3 $< big $@ > /dev/null
 
 # WP-291: the Turkish string table (T("...") in kernel and apps)
-$(GEN)/i18n_tab.c: scripts/gen_i18n.py scripts/i18n/tr.tsv
+$(GEN)/i18n_tab.c: scripts/gen_i18n.py $(wildcard scripts/i18n/*.tsv)
 > @mkdir -p $(@D)
 > @echo "  GEN     $@"
 > @python3 scripts/gen_i18n.py gen scripts/i18n/tr.tsv $@
