@@ -2783,8 +2783,8 @@ static void draw_toasts(struct surface *s)
         gfx_rrect_ex(s, r.x, r.y, WIN_ACCENT_EDGE + PANEL_RADIUS, r.h, PANEL_RADIUS, t->accent, t->accent, 255,
                      CORNER_TL | CORNER_BL);
         s->clip = saved;
-        text_draw(s, r.x + 16, r.y + 14, &font_ui, t->title, TEXT_HI);
-        text_draw(s, r.x + 16, r.y + 14 + font_ui.line_h + 2, &font_ui, t->body, TEXT_DIM);
+        text_draw_fit(s, r.x + 16, r.y + 14, r.w - 32, &font_ui, t->title, TEXT_HI);
+        text_draw_fit(s, r.x + 16, r.y + 14 + font_ui.line_h + 2, r.w - 32, &font_ui, t->body, TEXT_DIM);
     }
 }
 

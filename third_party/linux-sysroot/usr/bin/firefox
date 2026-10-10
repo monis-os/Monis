@@ -21,7 +21,7 @@ printf 'user_pref("intl.locale.requested", "%s");\nuser_pref("intl.accept_langua
 # pack is not loaded before the profile is locked): say it in the system language and stop
 PIDF="$P/launcher.pid"
 if [ -s "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; then
-  if [ "$LANGSEL" = tr ]; then MSG="Firefox zaten çalışıyor veya açılıyor, lütfen bekleyin"; else MSG="Firefox is already running or starting, please wait"; fi
+  if [ "$LANGSEL" = tr ]; then MSG="Firefox zaten çalışıyor veya açılıyor"; else MSG="Firefox is already running or starting, please wait"; fi
   [ -x /bin/notify ] && /bin/notify "Firefox" "$MSG"
   exit 0
 fi
