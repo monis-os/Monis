@@ -19,7 +19,7 @@
 #define PACKED __attribute__((packed))
 
 struct pci_dev { uint8_t bus, slot, func; uint16_t vendor, device; uint8_t class_code, subclass, prog_if; };
-struct pci_info { struct pci_dev dev; uint16_t sub_vendor, sub_device; const char *driver; };
+struct pci_info { struct pci_dev dev; uint16_t sub_vendor, sub_device; const char *driver; uint32_t bar[6]; uint8_t hdr_type, sec_bus, sub_bus, rev; bool via_ecam; };
 uint32_t pci_read32(const struct pci_dev *d, uint8_t off);
 uint16_t pci_read16(const struct pci_dev *d, uint8_t off);
 uint8_t pci_read8(const struct pci_dev *d, uint8_t off);

@@ -18,7 +18,7 @@
 #include "../kernel/net/iwlwifi/iwl.h"
 #include "../kernel/net/iwlwifi/iwl_fw.h"
 
-enum mode { M_OK, M_NOALIVE, M_DEADHW, M_NOFW, M_NOINIT, M_BADALIVE, M_HWERR };
+enum mode { M_OK, M_NOALIVE, M_DEADHW, M_NOFW, M_NOINIT, M_BADALIVE, M_HWERR, M_BADID };
 static enum mode mode;
 static int bad;                                   /* model-detected driver bugs */
 #define BUG(...) do { printf("MOCK BUG: " __VA_ARGS__); printf("\n"); bad++; } while (0)
@@ -304,6 +304,8 @@ void mock_wr(uint32_t off, uint32_t v)
     }
 }
 
+static void put_line(const char *l) { printf("%s\n", l); }
+
 /* ---------- test driver ---------- */
 int main(int argc, char **argv)
 {
@@ -315,6 +317,7 @@ int main(int argc, char **argv)
     else if (!strcmp(m, "noinit")) mode = M_NOINIT;
     else if (!strcmp(m, "badalive")) mode = M_BADALIVE;
     else if (!strcmp(m, "hwerr")) mode = M_HWERR;
+    else if (!strcmp(m, "badid")) mode = M_BADID;      /* WP-295: Intel class-0280 function with an id that is not in the table */
     else { printf("unknown mode %s\n", m); return 2; }
     if (argc > 2) fwdir = argv[2];
     prph = calloc(1 << 18, 4);
@@ -344,8 +347,13 @@ int main(int argc, char **argv)
     e.dev.vendor = 0x8086; e.dev.device = 0x06f0; e.dev.class_code = 2; e.dev.subclass = 0x80; e.dev.bus = 0; e.dev.slot = 20; e.dev.func = 3;
     e.sub_vendor = 0x8086; e.sub_device = 0x0074;
 
-    if (!iwl_match(0x8086, 0x06f0)) { printf("iwl_match failed\n"); return 1; }
+    if (mode == M_BADID) e.dev.device = 0x1234;
+    if (!iwl_candidate(&e)) { printf("iwl_candidate failed\n"); return 1; }
+    if (mode != M_BADID && !iwl_match(0x8086, 0x06f0)) { printf("iwl_match failed\n"); return 1; }
+    if (iwl_match(0x8086, 0x1234) || iwl_match(0x10ec, 0x06f0)) { printf("iwl_match accepts a wrong id\n"); return 1; }
     iwl_probe(&e);
+    printf("\n---- diagnostic report ----\n");
+    iwl_diag_lines(put_line);
     printf("\n---- driver log ----\n");
     static char logb[9000];
     size_t n = iwl_log_dump(logb, sizeof logb - 1);

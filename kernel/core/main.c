@@ -282,6 +282,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     net_init();
     hda_init();
     pci_report();
+    hwdiag_run();                       /* WP-295: PCI / Wi-Fi diagnostic report, /proc/pcidiag, `pcidiag` boot option */
     boot_stamp("drivers up (USB, net, audio)");
     gui_bootscreen(850);
 

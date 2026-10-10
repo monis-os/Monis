@@ -155,24 +155,8 @@ _Static_assert(sizeof(struct tfh_tfd) == 256, "TFD layout");
 struct rb_status { uint16_t closed_rb_num, closed_fr_num, finished_rb_num, finished_fr_num; uint32_t spare; } PACKED;
 
 /* ---- device table ---- */
-enum { FAM_QU, FAM_CC, FAM_AX210 };
-struct idtab { uint16_t dev; uint8_t fam; const char *name; };
-static const struct idtab ids[] = {
-    { 0x06f0, FAM_QU, "AX201" },       /* owner's Tulpar T5: 8086:06F0 subsystem 0074 */
-    { 0x02f0, FAM_QU, "AX201" },
-    { 0x34f0, FAM_QU, "AX201" },
-    { 0x3df0, FAM_QU, "AX201" },
-    { 0x4df0, FAM_QU, "AX201" },
-    { 0x43f0, FAM_QU, "AX201" },
-    { 0xa0f0, FAM_QU, "AX201" },
-    { 0x2723, FAM_CC, "AX200" },
-    { 0x2725, FAM_AX210, "AX210" },
-    { 0x51f0, FAM_AX210, "AX211" },
-    { 0x7af0, FAM_AX210, "AX211" },
-    { 0x7e40, FAM_AX210, "AX211" },
-    { 0x54f0, FAM_AX210, "AX211" },
-    { 0x7a70, FAM_AX210, "AX211" },
-};
+/* the id table lives in iwl_ids.h (WP-295), built from the Linux iwlwifi device lists */
+#include "iwl_ids.h"
 
 /* ---- state ---- */
 static struct {
@@ -181,8 +165,14 @@ static struct {
     uint8_t pci_rev, fam;
     const char *name;
     int step_n;
-    char step[40];
-    char err[100];
+    /* WP-295: per-step result table for the photographable report */
+    struct { char name[56]; int8_t res; char info[112]; } sr[14];   /* res: 0 running, 1 ok, -1 failed */
+    int nsr;
+    uint16_t vendor, sub_vendor;
+    const char *matched_by;                       /* "device id" or "class 0280 fallback" */
+    int fw_err;                                   /* last firmware read error (negative errno) */
+    char step[64];
+    char err[120];
     struct pci_dev pd;
     volatile uint8_t *regs;
     uint32_t hw_rev, hw_rf_id;
@@ -257,17 +247,38 @@ size_t iwl_log_dump(char *buf, size_t cap)
     return n;
 }
 
+
 static void step(const char *name)
 {
+    if (g.nsr > 0 && g.sr[g.nsr - 1].res == 0)
+        g.sr[g.nsr - 1].res = 1;                       /* the previous step ended without a failure */
+    if (g.nsr < (int)ARRAY_SIZE(g.sr)) {
+        strlcpy(g.sr[g.nsr].name, name, sizeof g.sr[g.nsr].name);
+        g.sr[g.nsr].res = 0;
+        g.sr[g.nsr].info[0] = 0;
+        g.nsr++;
+    }
     g.step_n++;
     ksnprintf(g.step, sizeof g.step, "%d %s", g.step_n, name);
     ilog("step %d: %s", g.step_n, name);
 }
 
+/* attach a short result to the running step (HW_REV, firmware file ...) */
+static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void note(const char *fmt, ...)
+{
+    if (g.nsr <= 0)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    kvsnprintf(g.sr[g.nsr - 1].info, sizeof g.sr[g.nsr - 1].info, fmt, ap);
+    va_end(ap);
+}
+
 static void fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void fail(const char *fmt, ...)
 {
-    char msg[84];
+    char msg[120];
     va_list ap;
     va_start(ap, fmt);
     kvsnprintf(msg, sizeof msg, fmt, ap);
@@ -276,12 +287,16 @@ static void fail(const char *fmt, ...)
         return;
     g.failed = true;
     strlcpy(g.err, msg, sizeof g.err);
+    if (g.nsr > 0) {
+        g.sr[g.nsr - 1].res = -1;
+        strlcpy(g.sr[g.nsr - 1].info, msg, sizeof g.sr[g.nsr - 1].info);
+    }
     ilog("FAIL at step %s: %s", g.step, msg);
     boot_warn("Wi-Fi: Intel %s stopped at step %s: %s", g.name ? g.name : "AX201", g.step, msg);
 }
 
 /* ---- register access ---- */
-#ifdef IWL_MOCK        /* host test (scripts/iwlmock.c): the registers are a software model of the NIC */
+#ifdef IWL_MOCK       /* host test (scripts/iwlmock.c): the registers are a software model of the NIC */
 uint32_t mock_rd(uint32_t off);
 void mock_wr(uint32_t off, uint32_t v);
 static inline uint32_t rd(uint32_t off) { return mock_rd(off); }
@@ -925,6 +940,7 @@ static int stage_pci(const struct pci_info *e)
         return -1;
     }
     ilog("registers mapped at %p", (void *)g.regs);
+    note("BAR0 %#lx size %#lx", (unsigned long)bar, (unsigned long)size);
     return 0;
 }
 
@@ -938,6 +954,7 @@ static int stage_identify(void)
     ilog("HW_REV %08x (type %03x step/dash %x), HW_IF_CONFIG %08x GP_CNTRL %08x", g.hw_rev,
          (g.hw_rev & 0xfff0) >> 4, g.hw_rev & 0xf, rd(CSR_HW_IF_CONFIG), rd(CSR_GP_CNTRL));
     ilog("radio switch (GP_CNTRL bit 27): %s", rd(CSR_GP_CNTRL) & GP_HW_RF_KILL_SW ? "on" : "OFF (rfkill)");
+    note("HW_REV %08x GP_CNTRL %08x", g.hw_rev, rd(CSR_GP_CNTRL));
     return 0;
 }
 
@@ -966,30 +983,53 @@ static struct iwl_fw fwi;
 static uint8_t *fwbuf;
 static size_t fwlen;
 
+/* Every file name stage A may request. The "hr" set is the AX201 (HR radio); the "jf" set is what Linux
+ * uses when a Qu-silicon CNVi carries the Jf radio of a 9560. scripts/fetch-iwlwifi-fw.sh fetches all six
+ * (keep the two lists in step; the API number is 77 here, Linux IWL_22000_UCODE_API_MAX). */
+#define IWL_QU_API "77"
+static const char *const qu_fw_names[6] = {
+    "iwlwifi-QuZ-a0-hr-b0-" IWL_QU_API ".ucode", "iwlwifi-Qu-c0-hr-b0-" IWL_QU_API ".ucode",
+    "iwlwifi-Qu-b0-hr-b0-" IWL_QU_API ".ucode",
+    "iwlwifi-QuZ-a0-jf-b0-" IWL_QU_API ".ucode", "iwlwifi-Qu-c0-jf-b0-" IWL_QU_API ".ucode",
+    "iwlwifi-Qu-b0-jf-b0-" IWL_QU_API ".ucode",
+};
+
 static int stage_firmware(void)
 {
-    static const char *const names[] = { "iwlwifi-QuZ-a0-hr-b0-77.ucode", "iwlwifi-Qu-c0-hr-b0-77.ucode",
-                                          "iwlwifi-Qu-b0-hr-b0-77.ucode" };
+    const char *const *names = qu_fw_names;
     unsigned type = (g.hw_rev & 0xfff0) >> 4;
-    int order[3];
-    int n = 0;
+    unsigned rftype = (g.hw_rf_id >> 12) & 0xfff;      /* CSR_HW_RFID_TYPE: 0x105 = Jf, 0x10a/0x10c = Hr */
+    int pref = -1;                                     /* which silicon: 0 QuZ, 1 Qu C0, 2 Qu B0 */
     if (g.hw_rev == 0x351 || type == 0x35)
-        order[n++] = 0;
+        pref = 0;
     else if (g.hw_rev == 0x332)
-        order[n++] = 1;
+        pref = 1;
     else if (g.hw_rev == 0x331)
-        order[n++] = 2;
-    else {
-        ilog("unknown HW_REV %08x: trying all three Qu firmware files", g.hw_rev);
-        order[n++] = 0; order[n++] = 1; order[n++] = 2;
+        pref = 2;
+    int set = rftype == 0x105 ? 1 : 0;                 /* 0 = hr names, 1 = jf names */
+    int order[6];
+    int n = 0;
+    for (int s = 0; s < 2; s++) {                      /* the chosen radio set first, then the other as a last resort */
+        int rs = s == 0 ? set : 1 - set;
+        if (pref >= 0)
+            order[n++] = rs * 3 + pref;
+        for (int k = 0; k < 3; k++)
+            if (k != pref)
+                order[n++] = rs * 3 + k;
     }
-    int err = 0;
-    for (int i = 0; i < n; i++) {
+    if (pref < 0)
+        ilog("unknown HW_REV %08x: trying every Qu firmware file", g.hw_rev);
+    ilog("firmware choice: HW_REV %08x (%s), RF type %03x (%s), first try %s", g.hw_rev,
+         pref == 0 ? "QuZ" : pref == 1 ? "Qu C0" : pref == 2 ? "Qu B0" : "unknown", rftype,
+         rftype == 0x105 ? "Jf" : rftype == 0x10a || rftype == 0x10c ? "Hr" : "unknown, assuming Hr", names[order[0]]);
+    int err = 0, tried = 0;
+    for (int i = 0; i < n && !fwbuf; i++) {
         char path[96];
         /* the firmware sits in the lazy payload (/linux/lib/firmware); /lib/firmware is the fallback */
         static const char *const dirs[] = { "/linux/lib/firmware", "/lib/firmware" };
         for (int d = 0; d < 2 && !fwbuf; d++) {
             ksnprintf(path, sizeof path, "%s/%s", dirs[d], names[order[i]]);
+            tried++;
             fwbuf = fw_read(path, &fwlen, &err);
             if (!fwbuf)
                 ilog("cannot read %s: error %d%s", path, err, err == -ENOENT && d == 1 ? " (not in the image: run scripts/fetch-iwlwifi-fw.sh and rebuild)" : "");
@@ -997,11 +1037,16 @@ static int stage_firmware(void)
         if (!fwbuf)
             continue;
         strlcpy(g.fwfile, names[order[i]], sizeof g.fwfile);
-        ilog("firmware file %s, %lu bytes", path, (unsigned long)fwlen);
-        break;
+        ilog("firmware file %s, %lu bytes%s", path, (unsigned long)fwlen, i > 0 ? " (NOT the first choice)" : "");
+        note("%s, %lu bytes", g.fwfile, (unsigned long)fwlen);
     }
+    g.fw_err = err;
     if (!fwbuf) {
-        fail("no firmware file for HW_REV %08x in /lib/firmware (last error %d)", g.hw_rev, err);
+        fail("firmware missing: %d paths tried, last error %d (wanted %s)", tried, err, names[order[0]]);
+        return -1;
+    }
+    if (fwlen < 4096) {
+        fail("firmware file %s is only %lu bytes (truncated or an LFS pointer)", g.fwfile, (unsigned long)fwlen);
         return -1;
     }
     if (iwl_fw_parse(fwbuf, fwlen, &fwi)) {
@@ -1341,25 +1386,42 @@ static void stage_extras(void)
 
 void iwl_probe(const struct pci_info *e)
 {
-    const struct idtab *tab = NULL;
-    for (unsigned i = 0; i < ARRAY_SIZE(ids); i++)
-        if (ids[i].dev == e->dev.device)
-            tab = &ids[i];
+    const struct iwl_idtab *tab = iwl_lookup(e->dev.vendor, e->dev.device);
     g.seen = true;
+    g.vendor = e->dev.vendor;
+    g.dev = e->dev.device;
+    g.sub_vendor = e->sub_vendor;
+    g.subdev = e->sub_device;
+    g.pci_rev = e->rev;
+    g.pd = e->dev;
+    g.matched_by = tab ? "device id" : "class 0280 fallback";
+    g.name = tab ? tab->name : "unknown";
+    g.fam = tab ? tab->fam : 0xff;
+    ksnprintf(g.step, sizeof g.step, "0 start");
+    step("match the PCI id");
+    ilog("PCI function %02x:%02x.%x %04x:%04x sub %04x:%04x class %02x%02x%02x rev %02x%s", e->dev.bus, e->dev.slot,
+         e->dev.func, e->dev.vendor, e->dev.device, e->sub_vendor, e->sub_device, e->dev.class_code,
+         e->dev.subclass, e->dev.prog_if, e->rev, e->via_ecam ? " (found through ECAM)" : "");
+    if (!tab) {
+        pci_claim(&e->dev, "iwlwifi-unmatched");
+        fail("id %04x:%04x not in the iwlwifi table (%u ids), taken by class 0280 only", e->dev.vendor, e->dev.device,
+             (unsigned)IWL_NIDS);
+        return;
+    }
+    note("%04x:%04x = %s (family %d), by %s", e->dev.vendor, e->dev.device, tab->name, tab->fam, g.matched_by);
+    step("driver enabled (boot option iwl)");
     if (!cmdline_has("iwl")) {                         /* opt in: an untested driver must not touch the boot */
         g.disabled = true;
+        note("NOT RUN: boot option iwl missing");
         ilog("AX201 present, driver disabled (boot entry 'LumOS (AX201 Wi-Fi test)' enables it)");
         return;
     }
-    g.name = tab ? tab->name : "AX2xx";
-    g.fam = tab ? tab->fam : FAM_QU;
-    ksnprintf(g.step, sizeof g.step, "0 start");
     ilog("Intel Wi-Fi %04x:%04x (%s), LumOS iwlwifi stage A", e->dev.vendor, e->dev.device, g.name);
+    step("chip family supported by stage A");
     if (g.fam != FAM_QU) {
         ilog("this chip family needs a different context info (gen3) or firmware; stage A leaves it alone");
-        g.failed = true;
-        strlcpy(g.err, "recognised but not supported in stage A", sizeof g.err);
         pci_claim(&e->dev, "iwlwifi");
+        fail("family %d (%s) recognised but not supported in stage A", g.fam, g.name);
         boot_warn("Wi-Fi: Intel %s (%04x:%04x) recognised, no driver for this family yet", g.name, e->dev.vendor,
                   e->dev.device);
         return;
@@ -1386,6 +1448,7 @@ void iwl_probe(const struct pci_info *e)
     step("extra commands (NVM_GET_INFO, ECHO)");
     stage_extras();
     step("firmware running");
+    g.sr[g.nsr - 1].res = 1;
     boot_ok("Wi-Fi: Intel %s, firmware %s running, MAC %02x:%02x:%02x:%02x:%02x:%02x", g.name, g.fwver,
             g.mac[0], g.mac[1], g.mac[2], g.mac[3], g.mac[4], g.mac[5]);
     return;
@@ -1401,12 +1464,49 @@ out:
 
 bool iwl_match(uint16_t vendor, uint16_t device)
 {
-    if (vendor != 0x8086)
+    return iwl_lookup(vendor, device) != NULL;
+}
+
+/* an Intel function that is either in the id table (any class) or an unlisted Intel network controller
+ * of class 0280: the second kind only gets a diagnostic, never a driver run */
+bool iwl_candidate(const struct pci_info *e)
+{
+    if (e->dev.vendor != 0x8086)
         return false;
-    for (unsigned i = 0; i < ARRAY_SIZE(ids); i++)
-        if (ids[i].dev == device)
-            return true;
-    return false;
+    if (iwl_lookup(e->dev.vendor, e->dev.device))
+        return true;
+    return e->dev.class_code == 0x02 && e->dev.subclass == 0x80;
+}
+
+/* The photographable report: what PCI saw, which table entry matched, and each driver step with its
+ * result. Short lines (<= 100 columns) so one photo of the screen holds all of it. */
+void iwl_diag_lines(void (*out)(const char *line))
+{
+    char l[200];
+    if (!g.seen) {
+        out("IWL: no Intel Wi-Fi function was handed to the driver");
+        return;
+    }
+    ksnprintf(l, sizeof l, "IWL: %04x:%04x sub %04x:%04x rev %02x at %02x:%02x.%x class %02x%02x%02x", g.vendor, g.dev,
+              g.sub_vendor, g.subdev, g.pci_rev, g.pd.bus, g.pd.slot, g.pd.func, g.pd.class_code, g.pd.subclass,
+              g.pd.prog_if);
+    out(l);
+    ksnprintf(l, sizeof l, "IWL: chip %s, matched by %s, driver %s", g.name ? g.name : "?", g.matched_by ? g.matched_by : "?",
+              g.disabled ? "DISABLED (boot option iwl missing)" : "enabled");
+    out(l);
+    for (int i = 0; i < g.nsr; i++) {
+        ksnprintf(l, sizeof l, "IWL step %d %s: %s%s%s", i + 1, g.sr[i].name,
+                  g.sr[i].res > 0 ? "ok" : g.sr[i].res < 0 ? "FAILED" : "not finished", g.sr[i].info[0] ? ", " : "",
+                  g.sr[i].info);
+        out(l);
+    }
+    ksnprintf(l, sizeof l, "IWL result: %s", g.running ? "firmware running" : g.err[0] ? g.err : g.disabled ? "not started" : "stopped");
+    out(l);
+    if (g.hw_rev || g.hw_rf_id) {
+        ksnprintf(l, sizeof l, "IWL: HW_REV %08x RF_ID %08x firmware %s (read error %d)", g.hw_rev, g.hw_rf_id,
+                  g.fwfile[0] ? g.fwfile : "none", g.fw_err);
+        out(l);
+    }
 }
 
 bool iwl_seen(void) { return g.seen; }
