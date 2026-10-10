@@ -395,23 +395,23 @@ static void draw_help(struct surface *s)
     struct rect c = help_card();
     gfx_rrect(s, c.x, c.y, c.w, c.h, 12, G_RAISED, 255);
     gfx_rrect_outline(s, c.x, c.y, c.w, c.h, 12, G_LINE, 255);
-    text_draw(s, c.x + 24, c.y + 20, &font_title, "How to play", G_TEXT_HI);
-    text_draw_fit(s, c.x + 24, c.y + 50, c.w - 48, &font_ui, "Open every safe cell without hitting a mine.", G_DIM);
+    text_draw(s, c.x + 24, c.y + 20, &font_title, T("How to play"), G_TEXT_HI);
+    text_draw_fit(s, c.x + 24, c.y + 50, c.w - 48, &font_ui, T("Open every safe cell without hitting a mine."), G_DIM);
     static const char *const rows_t[][2] = {
-        { "Left click", "Open a cell" },
-        { "Right click", "Place or remove a flag" },
-        { "Middle click", "Open around a satisfied number" },
-        { "Both buttons", "Same as middle click" },
-        { "N", "New game" },
-        { "1  2  3", "Beginner, Intermediate, Expert" },
-        { "Esc or click", "Close this card" },
+        { N_("Left click"), N_("Open a cell") },
+        { N_("Right click"), N_("Place or remove a flag") },
+        { N_("Middle click"), N_("Open around a satisfied number") },
+        { N_("Both buttons"), N_("Same as middle click") },
+        { "N", N_("New game") },
+        { "1  2  3", N_("Beginner, Intermediate, Expert") },
+        { N_("Esc or click"), N_("Close this card") },
     };
     int y = c.y + 84;
     for (int i = 0; i < 7; i++, y += 24) {
-        text_draw(s, c.x + 24, y, &font_ui_bold, rows_t[i][0], G_ACCENT);
-        text_draw_fit(s, c.x + 24 + 112, y, c.w - 48 - 112, &font_ui, rows_t[i][1], G_TEXT);
+        text_draw(s, c.x + 24, y, &font_ui_bold, T(rows_t[i][0]), G_ACCENT);
+        text_draw_fit(s, c.x + 24 + 112, y, c.w - 48 - 112, &font_ui, T(rows_t[i][1]), G_TEXT);
     }
-    text_draw_fit(s, c.x + 24, c.y + c.h - 34, c.w - 48, &font_ui, "10 points per safe cell, 500 for a win.", G_FAINT);
+    text_draw_fit(s, c.x + 24, c.y + c.h - 34, c.w - 48, &font_ui, T("10 points per safe cell, 500 for a win."), G_FAINT);
 }
 
 static void draw(void)
@@ -425,12 +425,12 @@ static void draw(void)
     gfx_rrect(s, sp.x, sp.y, sp.w, sp.h, THEME_RADIUS_CONTROL, G_RAISED, 255);
     gfx_rrect_outline(s, sp.x, sp.y, sp.w, sp.h, THEME_RADIUS_CONTROL,
                       state == ST_WON ? THEME_OK : state == ST_LOST ? THEME_DANGER : G_LINE, 255);
-    snprintf(buf, sizeof buf, "Score: %d", cur_score());
+    snprintf(buf, sizeof buf, T("Score: %d"), cur_score());
     text_draw_center(s, sp, &font_ui_bold, buf, G_TEXT_HI);
     draw_help_btn(s, help_btn(), g_in(help_btn(), mx, my));
 
     /* bottom text */
-    snprintf(buf, sizeof buf, "Your High Score: %d", g_max(hs[level], cur_score()));
+    snprintf(buf, sizeof buf, T("Your High Score: %d"), g_max(hs[level], cur_score()));
     text_draw_center(s, (struct rect){ 0, s->h - MARGIN - 20, s->w, 20 }, &font_ui, buf, G_DIM);
 
     /* board */
@@ -485,7 +485,7 @@ static void draw(void)
 
 int main(void)
 {
-    if (win_open(&win, "Mines", DESIGN_W, DESIGN_H, ICON_MINES, WIN_RESIZABLE) < 0)
+    if (win_open(&win, T("Mines"), DESIGN_W, DESIGN_H, ICON_MINES, WIN_RESIZABLE) < 0)
         return 0;
     g_min_size(&win, 480, 480);
     g_seed();

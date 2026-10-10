@@ -310,9 +310,9 @@ static void draw(void)
     struct surface *s = &win.s;
     gfx_fill(s, 0, 0, s->w, s->h, G_BG);
     text_draw(s, MARGIN, HDR_Y + (HDR_H - font_huge.line_h) / 2, &font_huge, "2048", G_ACCENT);
-    draw_stat(s, score_rect(), "SCORE", score);
-    draw_stat(s, best_rect(), "BEST", best);
-    g_button(s, new_rect(), "New game", g_in(new_rect(), mx, my), true, true);
+    draw_stat(s, score_rect(), T("SCORE"), score);
+    draw_stat(s, best_rect(), T("BEST"), best);
+    g_button(s, new_rect(), T("New game"), g_in(new_rect(), mx, my), true, true);
 
     struct rect b = board_rect();
     gfx_rrect(s, b.x, b.y, b.w, b.h, 12, G_RAIL, 255);
@@ -357,17 +357,17 @@ static void draw(void)
 
     if (over || (won && !keep_going)) {
         gfx_rrect(s, b.x, b.y, b.w, b.h, 12, G_BG, 200);
-        const char *msg = over ? "No moves left" : "You made 2048";
+        const char *msg = over ? T("No moves left") : T("You made 2048");
         text_draw_center(s, (struct rect){ b.x, b.y + b.h / 2 - 50, b.w, 36 }, &font_large, msg,
                          over ? G_TEXT_HI : G_ACCENT);
         char buf[48];
-        snprintf(buf, sizeof buf, "Score %d", score);
+        snprintf(buf, sizeof buf, T("Score %d"), score);
         text_draw_center(s, (struct rect){ b.x, b.y + b.h / 2 - 14, b.w, 20 }, &font_ui, buf, G_DIM);
         if (over) {
-            g_button(s, over_btn(1, 0), "Try again", g_in(over_btn(1, 0), mx, my), true, true);
+            g_button(s, over_btn(1, 0), T("Try again"), g_in(over_btn(1, 0), mx, my), true, true);
         } else {
-            g_button(s, over_btn(2, 0), "Keep going", g_in(over_btn(2, 0), mx, my), true, true);
-            g_button(s, over_btn(2, 1), "New game", g_in(over_btn(2, 1), mx, my), false, true);
+            g_button(s, over_btn(2, 0), T("Keep going"), g_in(over_btn(2, 0), mx, my), true, true);
+            g_button(s, over_btn(2, 1), T("New game"), g_in(over_btn(2, 1), mx, my), false, true);
         }
     }
 

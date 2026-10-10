@@ -1,6 +1,7 @@
 /* user/bin/calculator.c - graphical calculator built on libgui.
  * Fixed-point arithmetic (x1000000) so no float/double is used anywhere. */
 #include <gui.h>
+#include <monis/i18n.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -146,12 +147,22 @@ static void handle_key(int key)
 {
     if (key >= '0' && key <= '9') { add_char((char)key); return; }
     switch (key) {
-    case '.': add_char('.'); break;
+    case '.': case ',': add_char('.'); break;
     case '+': case '-': case '*': case '/': set_op((char)key); break;
     case '=': case '\n': case '\r': do_equals(); break;
     case '\b': case 127: backspace(); break;
     case 27: reset_all(); break;
     }
+}
+
+/* WP-291: the entry is kept with a '.', Turkish shows (and types) a decimal comma */
+static const char *localize(const char *in, char *out, size_t cap)
+{
+    size_t i = 0;
+    for (; in[i] && i + 1 < cap; i++)
+        out[i] = (in[i] == '.' && i18n_current() == LANG_TR) ? ',' : in[i];
+    out[i] = 0;
+    return out;
 }
 
 /* Draw the display panel: pending "a op" and the current entry. */
@@ -163,10 +174,12 @@ static void draw_display(struct surface *s, struct rect r)
     if (pend_op) {
         char ab[24];
         format_value(acc, ab, sizeof(ab));
-        snprintf(pend, sizeof(pend), "%s %c", ab, pend_op);
+        char lb[24];
+        snprintf(pend, sizeof(pend), "%s %c", localize(ab, lb, sizeof lb), pend_op);
     }
     text_draw(s, r.x + 14, r.y + 12, &font_ui, pend, UI_DIM);
-    const char *shown = err ? "Error" : entry;
+    char eb[ENTRY_MAX + 2];
+    const char *shown = err ? T("Error") : localize(entry, eb, sizeof eb);
     int tw = text_width(&font_large, shown);
     int tx = r.x + r.w - 14 - tw;
     int ty = r.y + r.h - 12 - font_large.line_h;
@@ -176,7 +189,7 @@ static void draw_display(struct surface *s, struct rect r)
 int main(void)
 {
     struct window w;
-    if (win_open(&w, "Calculator", 300, 400, ICON_CALC, 0) < 0)
+    if (win_open(&w, T("Calculator"), 300, 400, ICON_CALC, 0) < 0)
         return 0;
     struct ui ui = {0};
     ui.win = &w;
@@ -229,6 +242,8 @@ int main(void)
                     br.w = cw;
                 }
                 const char *label = labels[row][col];
+                if (row == 4 && col == 2 && i18n_current() == LANG_TR)
+                    label = ",";                        /* decimal comma */
                 bool primary = (row == 4 && col == 3); /* "=" */
                 if (ui_button(&ui, id, br, label, primary)) {
                     if (row == 0 && col == 0) reset_all();
@@ -238,7 +253,7 @@ int main(void)
                     else if (row == 4 && col == 2) add_char('.');
                     else if (row == 4 && col == 3) do_equals();
                     else if (col == 3) set_op(*labels[row][col]);
-                    else add_char(*label);
+                    else add_char(*labels[row][col]);
                 }
                 id++;
             }

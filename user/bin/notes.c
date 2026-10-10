@@ -7,6 +7,7 @@
  */
 
 #include <gui.h>
+#include <monis/i18n.h>
 #include <monis.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -275,7 +276,7 @@ static const char *basename_of(const char *p)
 static void update_title(struct window *w)
 {
     char t[300];
-    snprintf(t, sizeof(t), "%s%s - Notes", modified ? "*" : "", basename_of(path));
+    snprintf(t, sizeof(t), T("%s%s - Notes"), modified ? "*" : "", basename_of(path));
     if (strcmp(t, last_title) != 0) {
         win_set_title(w, t);
         strncpy(last_title, t, sizeof(last_title) - 1);
@@ -323,13 +324,13 @@ static void draw(struct ui *ui)
     int bx = 10;
     struct rect bnew = { bx, 6, 60, 28 };
     bx += 68;
-    if (ui_button(ui, ID_NEW, bnew, "New", false))
+    if (ui_button(ui, ID_NEW, bnew, T("New"), false))
         do_new();
     struct rect bsave = { bx, 6, 60, 28 };
     bx += 68;
-    if (ui_button(ui, ID_SAVE, bsave, "Save", true)) {
+    if (ui_button(ui, ID_SAVE, bsave, T("Save"), true)) {
         if (save_file(path) < 0)
-            snprintf(status_err, sizeof(status_err), "Error saving file");
+            snprintf(status_err, sizeof(status_err), T("Error saving file"));
         else
             status_err[0] = 0;
     }
@@ -338,8 +339,8 @@ static void draw(struct ui *ui)
     struct rect fpath = { bx, 6, bopen.x - bx - 10, 28 };
     if (fpath.w < 20)
         fpath.w = 20;
-    bool path_enter = ui_textbox(ui, ID_PATH, fpath, path_edit, sizeof(path_edit), "path");
-    bool open_click = ui_button(ui, ID_OPEN, bopen, "Open", false);
+    bool path_enter = ui_textbox(ui, ID_PATH, fpath, path_edit, sizeof(path_edit), T("path"));
+    bool open_click = ui_button(ui, ID_OPEN, bopen, T("Open"), false);
     if (path_enter || open_click)
         do_open(path_edit);
 
@@ -380,7 +381,7 @@ static void draw(struct ui *ui)
     int k = ui->modal ? 0 : ui->key;
     if (k == 19) {                             /* Ctrl+S */
         if (save_file(path) < 0)
-            snprintf(status_err, sizeof(status_err), "Error saving file");
+            snprintf(status_err, sizeof(status_err), T("Error saving file"));
         else
             status_err[0] = 0;
     } else if (k == 14) {                      /* Ctrl+N */
@@ -495,21 +496,21 @@ static void draw(struct ui *ui)
     gfx_fill(s, 0, sy, ww, 1, UI_BORDER);
     int ty = sy + (STATUS_H - font_ui.line_h) / 2;
     char lc[64];
-    snprintf(lc, sizeof(lc), "Ln %d, Col %d", caret_line + 1, caret_col + 1);
+    snprintf(lc, sizeof(lc), T("Ln %d, Col %d"), caret_line + 1, caret_col + 1);
     text_draw(s, 10, ty, &font_ui, lc, UI_DIM);
     char cc[32];
-    snprintf(cc, sizeof(cc), "%d chars", D.len);
+    snprintf(cc, sizeof(cc), T("%d chars"), D.len);
     text_draw(s, 160, ty, &font_ui, cc, UI_DIM);
-    const char *msg = status_err[0] ? status_err : (modified ? "Unsaved changes" : "Saved");
+    const char *msg = status_err[0] ? status_err : (modified ? T("Unsaved changes") : T("Saved"));
     uint32_t mc = status_err[0] ? UI_DANGER : UI_DIM;
     text_draw(s, ww - 10 - text_width(&font_ui, msg), ty, &font_ui, msg, mc);
 
     /* modal sheet: "Save changes?" / save errors (docs/design/rail.md #8) */
     if (want_close == 1 && !dlg.open) {
         char body[320];
-        snprintf(body, sizeof(body), "Do you want to save the changes you made to \"%s\"?", basename_of(path));
+        snprintf(body, sizeof(body), T("Do you want to save the changes you made to \"%s\"?"), basename_of(path));
         dlg_mode = 0;
-        ui_dialog_show(ui, &dlg, "Save changes?", body, "Save", "Don't save", "Cancel");
+        ui_dialog_show(ui, &dlg, T("Save changes?"), body, T("Save"), T("Don't save"), T("Cancel"));
         want_close = 2;
     }
     int dr = ui_dialog_run(ui, &dlg);
@@ -520,7 +521,7 @@ static void draw(struct ui *ui)
                 closing_done = 1;
             } else {
                 dlg_mode = 1;
-                ui_dialog_show(ui, &dlg, "Couldn't save", "The file couldn't be saved. Check that the location exists and has room.", "OK", NULL, NULL);
+                ui_dialog_show(ui, &dlg, T("Couldn't save"), T("The file couldn't be saved. Check that the location exists and has room."), T("OK"), NULL, NULL);
             }
         } else if (dr == 2) {
             closing_done = 1;
@@ -544,7 +545,7 @@ int main(int argc, char **argv)
     memset(&ui, 0, sizeof(ui));
 
     char title[300];
-    snprintf(title, sizeof(title), "%s - Notes", basename_of(path));
+    snprintf(title, sizeof(title), T("%s - Notes"), basename_of(path));
     if (win_open(&w, title, 700, 480, ICON_EDITOR, WIN_RESIZABLE) < 0)
         return 1;
     sys_win_ctl(w.id, WINCTL_SET_MIN, (unsigned long)((420 << 16) | 260));

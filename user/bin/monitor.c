@@ -1,5 +1,6 @@
 /* monitor: graphical System Monitor - memory, uptime, processes, kill. */
 #include <gui.h>
+#include <monis/i18n.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,19 +54,19 @@ static void maybe_sample(void)
 static const char *state_name(uint32_t s)
 {
     switch (s) {
-    case PROC_RUNNING:  return "running";
-    case PROC_READY:    return "ready";
-    case PROC_SLEEPING: return "sleeping";
-    default:            return "zombie";
+    case PROC_RUNNING:  return T("running");
+    case PROC_READY:    return T("ready");
+    case PROC_SLEEPING: return T("sleeping");
+    default:            return T("zombie");
     }
 }
 
 /* WP-274: friendly process names. Known names first, then Firefox helpers, then a
  * generic cleanup (strip "-bin" and trailing digits, capitalise). */
 static const struct { const char *raw, *nice; } NICE[] = {
-    { "firefox-bin", "Firefox" }, { "firefox", "Firefox" }, { "monis-wayland", "Display" },
-    { "terminal", "Terminal" }, { "warmd", "Preloader" }, { "audiod", "Audio" },
-    { "timesync", "Time sync" }, { "init", "System" }, { "selftest", "Self test" },
+    { "firefox-bin", N_("Firefox") }, { "firefox", N_("Firefox") }, { "monis-wayland", N_("Display") },
+    { "terminal", N_("Terminal") }, { "warmd", N_("Preloader") }, { "audiod", N_("Audio") },
+    { "timesync", N_("Time sync") }, { "init", N_("System") }, { "selftest", N_("Self test") },
 };
 static const char *FF_HELPERS[] = { "Web Content", "GPU", "Socket", "Privileged", "Isolated", "RDD", "Utility",
                                     "WebExtensions", "forkserver", "Data Decoder", "Isolated Servic" };
@@ -74,12 +75,12 @@ static void friendly_name(const char *raw, char *out, size_t cap)
 {
     for (unsigned i = 0; i < sizeof NICE / sizeof NICE[0]; i++)
         if (strcmp(raw, NICE[i].raw) == 0) {
-            snprintf(out, cap, "%s", NICE[i].nice);
+            snprintf(out, cap, "%s", T(NICE[i].nice));
             return;
         }
     for (unsigned i = 0; i < sizeof FF_HELPERS / sizeof FF_HELPERS[0]; i++)
         if (strncmp(raw, FF_HELPERS[i], strlen(FF_HELPERS[i])) == 0) {
-            snprintf(out, cap, "Firefox helper");
+            snprintf(out, cap, T("Firefox helper"));
             return;
         }
     snprintf(out, cap, "%s", raw);
@@ -115,7 +116,7 @@ static void draw_cards(struct surface *s, struct rect r)
     struct rect c2 = { r.x + (cw + gap) * 2, r.y, r.w - (cw + gap) * 2, r.h };
 
     ui_panel(s, c0);
-    text_draw(s, c0.x + 12, c0.y + 10, &font_ui_bold, "Memory", UI_TEXT);
+    text_draw(s, c0.x + 12, c0.y + 10, &font_ui_bold, T("Memory"), UI_TEXT);
     uint64_t used_mb = (si.total_ram - si.free_ram) >> 20;
     uint64_t total_mb = si.total_ram >> 20;
     char mb[48];
@@ -126,13 +127,13 @@ static void draw_cards(struct surface *s, struct rect r)
     draw_bar(s, bar, pct);
 
     ui_panel(s, c1);
-    text_draw(s, c1.x + 12, c1.y + 10, &font_ui_bold, "Processes", UI_TEXT);
+    text_draw(s, c1.x + 12, c1.y + 10, &font_ui_bold, T("Processes"), UI_TEXT);
     char pn[16];
     snprintf(pn, sizeof(pn), "%d", nprocs);
     text_draw(s, c1.x + 12, c1.y + 32, &font_large, pn, UI_TEXT);
 
     ui_panel(s, c2);
-    text_draw(s, c2.x + 12, c2.y + 10, &font_ui_bold, "Uptime", UI_TEXT);
+    text_draw(s, c2.x + 12, c2.y + 10, &font_ui_bold, T("Uptime"), UI_TEXT);
     uint64_t up = si.uptime_ms / 1000;
     char ub[32];
     snprintf(ub, sizeof(ub), "%lu:%02lu:%02lu",
@@ -144,7 +145,7 @@ static void draw_cards(struct surface *s, struct rect r)
 static void draw_graph(struct surface *s, struct rect r)
 {
     ui_panel(s, r);
-    text_draw(s, r.x + 12, r.y + 8, &font_ui_bold, "Memory history", UI_TEXT);
+    text_draw(s, r.x + 12, r.y + 8, &font_ui_bold, T("Memory history"), UI_TEXT);
     struct rect g = { r.x + 12, r.y + 30, r.w - 24, r.h - 42 };
     if (g.h < 10 || g.w < 10)
         return;
@@ -176,10 +177,10 @@ static struct rect draw_table(struct ui *ui, struct rect r)
     int namex = hdr.x + pidw;
     int statex = hdr.x + r.w - statew - memw;
     int memx = hdr.x + r.w - memw;
-    text_draw(s, hdr.x + 12, hdr.y + 4, &font_ui_bold, "PID", UI_DIM);
-    text_draw(s, namex, hdr.y + 4, &font_ui_bold, "Name", UI_DIM);
-    text_draw(s, statex, hdr.y + 4, &font_ui_bold, "State", UI_DIM);
-    text_draw(s, memx, hdr.y + 4, &font_ui_bold, "Memory", UI_DIM);
+    text_draw(s, hdr.x + 12, hdr.y + 4, &font_ui_bold, T("PID"), UI_DIM);
+    text_draw(s, namex, hdr.y + 4, &font_ui_bold, T("Name"), UI_DIM);
+    text_draw(s, statex, hdr.y + 4, &font_ui_bold, T("State"), UI_DIM);
+    text_draw(s, memx, hdr.y + 4, &font_ui_bold, T("Memory"), UI_DIM);
     gfx_fill(s, r.x, r.y + TABLE_HDR, r.w, 1, UI_BORDER);
 
     struct rect area = { r.x, r.y + TABLE_HDR + 1, r.w, r.h - TABLE_HDR - 1 };
@@ -257,8 +258,8 @@ static void draw(struct ui *ui)
     if (disabled) {
         gfx_rrect(s, btn.x, btn.y, btn.w, btn.h, 6, UI_PANEL, 140);
         gfx_rrect_outline(s, btn.x, btn.y, btn.w, btn.h, 6, UI_BORDER, 140);
-        text_draw_center(s, btn, &font_ui, "End task", UI_DIM);
-    } else if (ui_button(ui, 1, btn, "End task", false)) {
+        text_draw_center(s, btn, &font_ui, T("End task"), UI_DIM);
+    } else if (ui_button(ui, 1, btn, T("End task"), false)) {
         kill(sel_pid, SIGTERM);
         sample();
     }
@@ -268,7 +269,7 @@ int main(void)
 {
     struct window w;
     struct ui ui = {0};
-    if (win_open(&w, "System Monitor", 620, 460, ICON_MONITOR, WIN_RESIZABLE) < 0)
+    if (win_open(&w, T("System Monitor"), 620, 460, ICON_MONITOR, WIN_RESIZABLE) < 0)
         return 1;
     my_pid = getpid();
     ui.win = &w;
