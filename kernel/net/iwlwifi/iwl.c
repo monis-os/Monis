@@ -1413,6 +1413,7 @@ void iwl_probe(const struct pci_info *e)
     if (!cmdline_has("iwl")) {                         /* opt in: an untested driver must not touch the boot */
         g.disabled = true;
         note("NOT RUN: boot option iwl missing");
+        g.sr[g.nsr - 1].res = 2;                       /* skipped, not failed */
         ilog("AX201 present, driver disabled (boot entry 'LumOS (AX201 Wi-Fi test)' enables it)");
         return;
     }
@@ -1496,7 +1497,8 @@ void iwl_diag_lines(void (*out)(const char *line))
     out(l);
     for (int i = 0; i < g.nsr; i++) {
         ksnprintf(l, sizeof l, "IWL step %d %s: %s%s%s", i + 1, g.sr[i].name,
-                  g.sr[i].res > 0 ? "ok" : g.sr[i].res < 0 ? "FAILED" : "not finished", g.sr[i].info[0] ? ", " : "",
+                  g.sr[i].res == 2 ? "SKIPPED" : g.sr[i].res > 0 ? "ok" : g.sr[i].res < 0 ? "FAILED" : "not finished",
+                  g.sr[i].info[0] ? ", " : "",
                   g.sr[i].info);
         out(l);
     }
