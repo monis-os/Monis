@@ -1,0 +1,76 @@
+# Files app
+Modified	Değiştirilme
+%d items   |   1 selected	%d öğe   |   1 seçili
+%d items   |   1 selected, %s	%d öğe   |   1 seçili, %s
+%d items   |   %d selected, %s	%d öğe   |   %d seçili, %s
+%d item	%d öğe
+%d items	%d öğe
+Folder	Klasör
+Image	Resim
+Video	Video
+Audio	Ses
+Document	Belge
+Archive	Arşiv
+Source code	Kaynak kodu
+Program	Program
+File	Dosya
+Root	Kök
+Trash	Çöp Kutusu
+Files - %s	Dosyalar - %s
+Can't open folder	Klasör açılamıyor
+That folder doesn't exist or can't be opened.	Bu klasör yok veya açılamıyor.
+That folder can't be read.	Bu klasör okunamıyor.
+Can't open file	Dosya açılamıyor
+No app on this computer can open this kind of file yet.	Bu bilgisayarda bu tür dosyaları açabilen bir uygulama henüz yok.
+Delete permanently?	Kalıcı olarak silinsin mi?
+Move to Trash?	Çöp Kutusu'na taşınsın mı?
+\"%s\" will be deleted for good. This can't be undone.	\"%s\" kalıcı olarak silinecek. Bu işlem geri alınamaz.
+\"%s\" will be moved to the Trash. You can get it back from there.	\"%s\" Çöp Kutusu'na taşınacak. Oradan geri alabilirsiniz.
+Delete %d items permanently?	%d öğe kalıcı olarak silinsin mi?
+Move %d items to Trash?	%d öğe Çöp Kutusu'na taşınsın mı?
+These items will be deleted for good. This can't be undone.	Bu öğeler kalıcı olarak silinecek. Bu işlem geri alınamaz.
+They will be moved to the Trash. You can get them back from there.	Çöp Kutusu'na taşınacaklar. Oradan geri alabilirsiniz.
+Move to Trash	Çöp Kutusu'na taşı
+Couldn't delete	Silinemedi
+Couldn't move to Trash	Çöp Kutusu'na taşınamadı
+Some items couldn't be deleted. A folder must be empty before it can be deleted.	Bazı öğeler silinemedi. Bir klasörün silinebilmesi için boş olması gerekir.
+Some items couldn't be moved to the Trash.	Bazı öğeler Çöp Kutusu'na taşınamadı.
+Deleted %d item	%d öğe silindi
+Deleted %d items	%d öğe silindi
+Moved %d item to Trash	%d öğe Çöp Kutusu'na taşındı
+Moved %d items to Trash	%d öğe Çöp Kutusu'na taşındı
+Trash emptied	Çöp Kutusu boşaltıldı
+New folder	Yeni klasör
+New folder %d	Yeni klasör %d
+Couldn't create folder	Klasör oluşturulamadı
+A new folder couldn't be created here.	Burada yeni klasör oluşturulamadı.
+Invalid name	Geçersiz ad
+A name can't contain the / character.	Bir ad / karakterini içeremez.
+Name already in use	Ad zaten kullanımda
+Something with that name already exists in this folder.	Bu klasörde bu adla bir öğe zaten var.
+Couldn't rename	Yeniden adlandırılamadı
+The item couldn't be renamed.	Öğe yeniden adlandırılamadı.
+Path copied	Yol kopyalandı
+Location: %s\nItems: %d	Konum: %s\nÖğe sayısı: %d
+%s\n\nType: %s\nSize: %s\nModified: %s\nPath: %s	%s\n\nTür: %s\nBoyut: %s\nDeğiştirilme: %s\nYol: %s
+Properties	Özellikler
+Empty Trash?	Çöp Kutusu boşaltılsın mı?
+Everything in the Trash will be deleted for good. This can't be undone.	Çöp Kutusu'ndaki her şey kalıcı olarak silinecek. Bu işlem geri alınamaz.
+Empty Trash	Çöp Kutusu'nu boşalt
+Home	Ana klasör
+Desktop	Masaüstü
+Documents	Belgeler
+Downloads	İndirilenler
+Pictures	Resimler
+Music	Müzik
+Linux files	Linux dosyaları
+No results	Sonuç yok
+Trash is empty	Çöp Kutusu boş
+This folder is empty	Bu klasör boş
+Try a different search.	Başka bir arama deneyin.
+Deleted files will show up here.	Silinen dosyalar burada görünür.
+Right-click to create a folder.	Klasör oluşturmak için sağ tıklayın.
+Rename	Yeniden adlandır
+Copy path	Yolu kopyala
+Select all	Tümünü seç
+Refresh	Yenile

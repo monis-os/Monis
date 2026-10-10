@@ -5,6 +5,7 @@
  * 2>> 2>&1), sequences (;), conditionals (&& ||), background jobs (&), quoting
  * ('...' "..." \x), $? and $$, comments (#), and scripts (sh file, sh -c cmd). */
 #include <stdio.h>
+#include <monis/i18n.h>
 #include <stdlib.h>
 #include <string.h>
 #include <monis/utf8.h>
@@ -491,7 +492,7 @@ static int tokenize(const char *line, struct token *toks)
         if (!*p || *p == '#')
             break;
         if (n >= MAX_TOKENS - 1) {
-            fprintf(stderr, "sh: line too complex\n");
+            fprintf(stderr, T("sh: line too complex\n"));
             return -1;
         }
         struct token *t = &toks[n];
@@ -520,7 +521,7 @@ static int tokenize(const char *line, struct token *toks)
                 while (*p && *p != '\'')
                     if (wl < LINE_LEN - 1) w[wl++] = *p++; else p++;
                 if (*p != '\'') {
-                    fprintf(stderr, "sh: unterminated quote\n");
+                    fprintf(stderr, T("sh: unterminated quote\n"));
                     return -1;
                 }
                 p++;
@@ -541,7 +542,7 @@ static int tokenize(const char *line, struct token *toks)
                     }
                 }
                 if (*p != '"') {
-                    fprintf(stderr, "sh: unterminated quote\n");
+                    fprintf(stderr, T("sh: unterminated quote\n"));
                     return -1;
                 }
                 p++;
@@ -560,7 +561,7 @@ static int tokenize(const char *line, struct token *toks)
         t->type = T_WORD;
         t->text = store_word(w, wl);
         if (!t->text) {
-            fprintf(stderr, "sh: line too long\n");
+            fprintf(stderr, T("sh: line too long\n"));
             return -1;
         }
         n++;
@@ -591,7 +592,7 @@ static int open_redirect(const char *path, int flags)
 {
     int fd = open(path, flags);
     if (fd < 0)
-        fprintf(stderr, "sh: %s: %s\n", path, strerror(errno));
+        fprintf(stderr, T("sh: %s: %s\n"), path, strerror(errno));
     return fd;
 }
 
@@ -640,7 +641,7 @@ static int builtin(struct cmd *c)
     if (!strcmp(name, "cd")) {
         const char *dir = c->argc > 1 ? c->argv[1] : HOME;
         if (chdir(dir) < 0) {
-            fprintf(stderr, "cd: %s: %s\n", dir, strerror(errno));
+            fprintf(stderr, T("cd: %s: %s\n"), dir, strerror(errno));
             return 1;
         }
         return 0;
@@ -665,20 +666,20 @@ static int builtin(struct cmd *c)
     }
     if (!strcmp(name, "source") || !strcmp(name, ".")) {
         if (c->argc < 2) {
-            fprintf(stderr, "%s: file name required\n", name);
+            fprintf(stderr, T("%s: file name required\n"), name);
             return 2;
         }
         return run_script(c->argv[1]);
     }
     if (!strcmp(name, "help")) {
-        printf("\x1b[1mmsh\x1b[0m - the LumOS shell\n\n"
-               "Builtins:  cd [dir]  pwd  exit [code]  history  source FILE  help\n"
-               "Syntax:    cmd | cmd    cmd > file    cmd >> file    cmd < file    2> 2>&1\n"
-               "           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\n"
-               "Keys:      Tab completes, Up/Down browse history, Ctrl+C cancels,\n"
-               "           Ctrl+L clears the screen, Shift+PgUp/PgDn scroll back.\n\n"
-               "Programs live in /bin; try:  ls /bin   fetch   edit notes.txt   snake\n"
-               "                             ps   free   dmesg | tail   cat /proc/cpuinfo\n");
+        printf("\x1b[1mmsh\x1b[0m - %s\n\n", T("the LumOS shell"));
+        printf("%s", T("Builtins:  cd [dir]  pwd  exit [code]  history  source FILE  help\n"
+                       "Syntax:    cmd | cmd    cmd > file    cmd >> file    cmd < file    2> 2>&1\n"
+                       "           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\n"
+                       "Keys:      Tab completes, Up/Down browse history, Ctrl+C cancels,\n"
+                       "           Ctrl+L clears the screen, Shift+PgUp/PgDn scroll back.\n\n"
+                       "Programs live in /bin; try:  ls /bin   fetch   edit notes.txt   snake\n"
+                       "                             ps   free   dmesg | tail   cat /proc/cpuinfo\n"));
         return 0;
     }
     return 127;
@@ -720,9 +721,9 @@ static void exec_command(struct cmd *c)
         execv("/bin/sh", args);
     }
     if (err == ENOENT)
-        fprintf(stderr, "sh: %s: command not found\n", c->argv[0]);
+        fprintf(stderr, T("sh: %s: command not found\n"), c->argv[0]);
     else
-        fprintf(stderr, "sh: %s: %s\n", c->argv[0], strerror(err));
+        fprintf(stderr, T("sh: %s: %s\n"), c->argv[0], strerror(err));
     _exit(err == ENOENT ? 127 : 126);
 }
 
@@ -797,7 +798,7 @@ static int run_pipeline(struct pipeline *pl)
 
 static int parse_error(const char *what)
 {
-    fprintf(stderr, "sh: syntax error near %s\n", what);
+    fprintf(stderr, T("sh: syntax error near %s\n"), what);
     return 2;
 }
 
@@ -826,7 +827,7 @@ static int run_line(const char *line)
             if (t->type == T_IN || t->type == T_OUT || t->type == T_APPEND ||
                 t->type == T_ERR || t->type == T_ERR_APPEND) {
                 if (i + 1 >= n || toks[i + 1].type != T_WORD)
-                    return last_status = parse_error("redirection");
+                    return last_status = parse_error(T("redirection"));
                 char *target = toks[++i].text;
                 if (t->type == T_IN) c->in = target;
                 else if (t->type == T_OUT) { c->out = target; c->append = false; }
@@ -851,7 +852,7 @@ static int run_line(const char *line)
         }
         if (c->argc == 0) {
             if (pl.n > 1 || sep != T_SEMI)
-                return last_status = parse_error("an empty command");
+                return last_status = parse_error(T("an empty command"));
             continue;
         }
         pl.background = sep == T_BG;
@@ -869,7 +870,7 @@ static int run_script(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) {
-        fprintf(stderr, "sh: %s: %s\n", path, strerror(errno));
+        fprintf(stderr, T("sh: %s: %s\n"), path, strerror(errno));
         return 127;
     }
     char line[LINE_LEN];
@@ -887,7 +888,7 @@ static void reap_jobs(void)
     int status;
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
-        printf("[%d] done (status %d)\n", pid, WEXITSTATUS(status));
+        printf(T("[%d] done (status %d)\n"), pid, WEXITSTATUS(status));
 }
 
 static void make_prompt(char *buf, size_t n)
@@ -922,7 +923,7 @@ int main(int argc, char **argv)
     }
 
     chdir(HOME);
-    printf("Type \x1b[1mhelp\x1b[0m for a quick tour.\n\n");
+    printf(T("Type \x1b[1mhelp\x1b[0m for a quick tour.\n\n"));
     for (;;) {
         reap_jobs();
         char prompt[PATH_MAX + 96];

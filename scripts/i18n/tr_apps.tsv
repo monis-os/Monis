@@ -1,0 +1,61 @@
+# Notes, System Monitor, games and other small apps
+%s%s - Notes	%s%s - Notlar
+%s - Notes	%s - Notlar
+New	Yeni
+Error saving file	Dosya kaydedilirken hata oluştu
+path	yol
+Ln %d, Col %d	Sat %d, Sütun %d
+%d chars	%d karakter
+Unsaved changes	Kaydedilmemiş değişiklikler
+Saved	Kaydedildi
+Do you want to save the changes you made to \"%s\"?	\"%s\" dosyasında yaptığınız değişiklikleri kaydetmek istiyor musunuz?
+Save changes?	Değişiklikler kaydedilsin mi?
+Don't save	Kaydetme
+Couldn't save	Kaydedilemedi
+The file couldn't be saved. Check that the location exists and has room.	Dosya kaydedilemedi. Konumun var olduğundan ve yeterli yer bulunduğundan emin olun.
+Processes	İşlemler
+Memory history	Bellek geçmişi
+PID	PID
+State	Durum
+End task	Görevi sonlandır
+running	çalışıyor
+ready	hazır
+sleeping	uykuda
+zombie	zombi
+Preloader	Ön yükleyici
+Time sync	Saat eşitleme
+Self test	Kendi kendine sınama
+Firefox helper	Firefox yardımcısı
+SCORE	SKOR
+BEST	EN İYİ
+New game	Yeni oyun
+No moves left	Hamle kalmadı
+You made 2048	2048'e ulaştınız
+Score %d	Skor %d
+Try again	Tekrar dene
+Keep going	Devam et
+How to play	Nasıl oynanır
+Open every safe cell without hitting a mine.	Mayına basmadan tüm güvenli hücreleri açın.
+Left click	Sol tık
+Open a cell	Hücreyi aç
+Right click	Sağ tık
+Place or remove a flag	Bayrak koy veya kaldır
+Middle click	Orta tık
+Open around a satisfied number	Sayısı tamamlanmış hücrenin çevresini aç
+Both buttons	İki düğme
+Same as middle click	Orta tık ile aynı
+Beginner, Intermediate, Expert	Başlangıç, Orta, Uzman
+Esc or click	Esc veya tık
+Close this card	Bu kartı kapat
+10 points per safe cell, 500 for a win.	Her güvenli hücre 10 puan, kazanmak 500 puan.
+Score: %d	Skor: %d
+Your High Score: %d	En yüksek skorunuz: %d
+Draw 1	1 kart çek
+Draw 3	3 kart çek
+Undo	Geri al
+TIME	SÜRE
+MOVES	HAMLE
+You won	Kazandınız
+%d moves in %s	%d hamle, %s
+New best time %s	Yeni en iyi süre %s
+Best time %s	En iyi süre %s

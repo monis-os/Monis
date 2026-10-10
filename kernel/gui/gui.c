@@ -21,6 +21,7 @@
 #include <monis/utf8.h>
 #include <monis/keymap.h>
 #include <monis/wallpaper.h>
+#include <monis/i18n.h>
 
 /* ---- theme (tokens live in include/monis/theme.h; these are the local
  * short names the drawing code below uses) ---- */
@@ -140,19 +141,19 @@ struct app_def {
 };
 
 static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run time for unknown Wayland app ids */
-    [APP_TERMINAL] = { "Terminal",       "/bin/sh",         NULL, NULL, ICON_TERMINAL, false, true,  ACCENT_TERMINAL },
-    [APP_FILES]    = { "Files",          "/bin/files",      NULL, NULL, ICON_FILES,    true,  true,  ACCENT_FILES },
-    [APP_NOTES]    = { "Notes",          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true,  true,  ACCENT_NOTES_PINK },
-    [APP_CALC]     = { "Calculator",     "/bin/calculator", NULL, NULL, ICON_CALC,     true,  true,  ACCENT_CALC },
-    [APP_MONITOR]  = { "System Monitor", "/bin/monitor",    NULL, NULL, ICON_MONITOR,  true,  true,  ACCENT_MONITOR },
-    [APP_SETTINGS] = { "Settings",       "/bin/settings",   NULL, NULL, ICON_SETTINGS, true,  true,  ACCENT_SETTINGS },
-    [APP_SNAKE]    = { "Snake",          "/bin/snake",      NULL, NULL, ICON_SNAKE,    false, false, ACCENT_SNAKE },
-    [APP_INFO]     = { "System Info",    "/bin/sh",         "-c", "fetch; sh", ICON_INFO, false, false, ACCENT_INFO },
-    [APP_FIREFOX]  = { "Firefox",        "/linux/usr/bin/firefox", NULL, NULL, ICON_BROWSER, true, true, ACCENT_BROWSER },
-    [APP_MINES]    = { "Mines",          "/bin/mines",      NULL, NULL, ICON_MINES,    true,  false, ACCENT_GAMES_MINES },
-    [APP_SOLITAIRE] = { "Solitaire",     "/bin/solitaire",  NULL, NULL, ICON_CARDS,    true,  false, ACCENT_GAMES_CARDS },
-    [APP_2048]     = { "2048",           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
-    [APP_LINUX]    = { "Linux app",      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
+    [APP_TERMINAL] = { N_("Terminal"),       "/bin/sh",         NULL, NULL, ICON_TERMINAL, false, true,  ACCENT_TERMINAL },
+    [APP_FILES]    = { N_("Files"),          "/bin/files",      NULL, NULL, ICON_FILES,    true,  true,  ACCENT_FILES },
+    [APP_NOTES]    = { N_("Notes"),          "/bin/notes",      NULL, NULL, ICON_EDITOR,   true,  true,  ACCENT_NOTES_PINK },
+    [APP_CALC]     = { N_("Calculator"),     "/bin/calculator", NULL, NULL, ICON_CALC,     true,  true,  ACCENT_CALC },
+    [APP_MONITOR]  = { N_("System Monitor"), "/bin/monitor",    NULL, NULL, ICON_MONITOR,  true,  true,  ACCENT_MONITOR },
+    [APP_SETTINGS] = { N_("Settings"),       "/bin/settings",   NULL, NULL, ICON_SETTINGS, true,  true,  ACCENT_SETTINGS },
+    [APP_SNAKE]    = { N_("Snake"),          "/bin/snake",      NULL, NULL, ICON_SNAKE,    false, false, ACCENT_SNAKE },
+    [APP_INFO]     = { N_("System Info"),    "/bin/sh",         "-c", "fetch; sh", ICON_INFO, false, false, ACCENT_INFO },
+    [APP_FIREFOX]  = { N_("Firefox"),        "/linux/usr/bin/firefox", NULL, NULL, ICON_BROWSER, true, true, ACCENT_BROWSER },
+    [APP_MINES]    = { N_("Mines"),          "/bin/mines",      NULL, NULL, ICON_MINES,    true,  false, ACCENT_GAMES_MINES },
+    [APP_SOLITAIRE] = { N_("Solitaire"),     "/bin/solitaire",  NULL, NULL, ICON_CARDS,    true,  false, ACCENT_GAMES_CARDS },
+    [APP_2048]     = { N_("2048"),           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
+    [APP_LINUX]    = { N_("Linux app"),      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
 
 static const struct image *app_icon_find(const char *id)
@@ -926,7 +927,7 @@ static void pretty_appid(char *out, size_t cap, const char *id)
     }
     out[n] = 0;
     if (!n)
-        strlcpy(out, "Linux app", cap);
+        strlcpy(out, T("Linux app"), cap);
 }
 
 /* the rail entry for a Wayland app id: a built-in Linux app ("firefox" -> Firefox), else one entry per
@@ -1005,7 +1006,7 @@ static int launch_app(int app, const char *arg)
         int perr = 0;
         if (!vfs_lookup("/linux/opt/firefox/firefox-bin", &perr)) {
             toast_snd = SND_ERROR;
-            push_toast("Firefox", "Firefox files not found on this boot medium", ACCENT_BROWSER);
+            push_toast("Firefox", T("Firefox files not found on this boot medium"), ACCENT_BROWSER);
             return -1;
         }
     }
@@ -1031,7 +1032,7 @@ static int launch_app(int app, const char *arg)
     w->app = app;
     w->icon = apps[app].icon;
     w->workspace = current_ws;
-    strlcpy(w->title, apps[app].name, sizeof w->title);
+    strlcpy(w->title, T(apps[app].name), sizeof w->title);
     w->w = cw;
     w->h = ch + TITLE_H;
     int n = cascade++ % 6;
@@ -1182,14 +1183,14 @@ static void cmdbar_refresh(void)
         while (*cmd == ' ') cmd++;
         struct cmdbar_result *r = &results[nresults++];
         r->kind = RES_RUN;
-        ksnprintf(r->text, sizeof r->text, "Run: %s", cmd[0] ? cmd : "(nothing)");
+        ksnprintf(r->text, sizeof r->text, T("Run: %s"), cmd[0] ? cmd : T("(nothing)"));
         r->sub[0] = 0;
     } else if (q[0] == '?') {
         const char *words = q + 1;
         while (*words == ' ') words++;
         struct cmdbar_result *r = &results[nresults++];
         r->kind = RES_SEARCH;
-        ksnprintf(r->text, sizeof r->text, "Search the web for \"%s\"", words);
+        ksnprintf(r->text, sizeof r->text, T("Search the web for \"%s\""), words);
         r->sub[0] = 0;
     } else {
         int64_t v;
@@ -1200,13 +1201,13 @@ static void cmdbar_refresh(void)
             ksnprintf(r->sub, sizeof r->sub, "= %lld", (long long)v);
         }
         for (int i = 0; i < APP_COUNT && nresults < (int)ARRAY_SIZE(results); i++)
-            if (!q[0] || contains_ci(apps[i].name, q)) {
+            if (!q[0] || contains_ci(apps[i].name, q) || contains_ci(T(apps[i].name), q)) {
                 struct cmdbar_result *r = &results[nresults++];
                 r->kind = RES_APP;
                 r->app = i;
-                strlcpy(r->text, apps[i].name, sizeof r->text);
+                strlcpy(r->text, T(apps[i].name), sizeof r->text);
                 if (i == APP_MINES || i == APP_SOLITAIRE || i == APP_2048)
-                    strlcpy(r->sub, "Games", sizeof r->sub);   /* the "Games" group in the command bar */
+                    strlcpy(r->sub, T("Games"), sizeof r->sub);   /* the "Games" group in the command bar */
                 else
                     r->sub[0] = 0;
             }
@@ -1216,13 +1217,13 @@ static void cmdbar_refresh(void)
                     struct cmdbar_result *r = &results[nresults++];
                     r->kind = RES_SETTINGS;
                     r->app = APP_SETTINGS;
-                    ksnprintf(r->text, sizeof r->text, "Settings");
+                    ksnprintf(r->text, sizeof r->text, "%s", T("Settings"));
                     ksnprintf(r->sub, sizeof r->sub, "%s", settings_keywords[k]);
                 }
         if (q[0] && nresults == 0) {
             struct cmdbar_result *r = &results[nresults++];
             r->kind = RES_SEARCH;
-            ksnprintf(r->text, sizeof r->text, "Search the web for \"%s\"", q);
+            ksnprintf(r->text, sizeof r->text, T("Search the web for \"%s\""), q);
             r->sub[0] = 0;
         }
     }
@@ -1302,14 +1303,14 @@ static void message_screen(const char *line1, const char *line2)
 static void power_action(int which)
 {
     if (which == 0) {
-        message_screen("Restarting...", "Saving your files");
+        message_screen(T("Restarting..."), T("Saving your files"));
         persist_save();
         power_reboot();
     }
-    message_screen("Shutting down...", "Saving your files");
+    message_screen(T("Shutting down..."), T("Saving your files"));
     persist_save();
     power_off();
-    message_screen("It is now safe to turn off your computer.", "Hold the power button for a few seconds");
+    message_screen(T("It is now safe to turn off your computer."), T("Hold the power button for a few seconds"));
     cli();
     for (;;)
         hlt();
@@ -1332,7 +1333,7 @@ static void launch_terminal_cmd(const char *cmd)
     w->app = APP_TERMINAL;
     w->icon = ICON_TERMINAL;
     w->workspace = current_ws;
-    strlcpy(w->title, "Terminal", sizeof w->title);
+    strlcpy(w->title, T("Terminal"), sizeof w->title);
     w->w = cw;
     w->h = ch + TITLE_H;
     int n = cascade++ % 6;
@@ -1514,7 +1515,7 @@ static void kmenu_open(int x, int y, const struct kmenu_item *items, int n)
     for (int i = 0; i < n; i++) {
         h += kmenu_item_h(i);
         if (!items[i].sep) {
-            int lw = text_width(&font_ui, items[i].label) + (items[i].shortcut[0] ? text_width(&font_ui, items[i].shortcut) + 28 : 0);
+            int lw = text_width(&font_ui, T(items[i].label)) + (items[i].shortcut[0] ? text_width(&font_ui, items[i].shortcut) + 28 : 0);
             w = MAX(w, lw);
         }
     }
@@ -1565,11 +1566,11 @@ static void kmenu_key(int key)
 static void open_desktop_menu(void)
 {
     static const struct kmenu_item items[] = {
-        { "Change wallpaper", "", ICON_PALETTE, KM_WALLPAPER, false },
-        { "Display settings", "", ICON_DISPLAY, KM_DISPLAY, false },
+        { N_("Change wallpaper"), "", ICON_PALETTE, KM_WALLPAPER, false },
+        { N_("Display settings"), "", ICON_DISPLAY, KM_DISPLAY, false },
         { "", "", 0, 0, true },
-        { "Open Terminal here", "", ICON_TERMINAL, KM_TERMINAL, false },
-        { "Open Files", "Win+E", ICON_FILES, KM_FILES, false },
+        { N_("Open Terminal here"), "", ICON_TERMINAL, KM_TERMINAL, false },
+        { N_("Open Files"), "Win+E", ICON_FILES, KM_FILES, false },
     };
     kmenu_open(mx, my, items, (int)ARRAY_SIZE(items));
 }
@@ -1598,7 +1599,7 @@ static void draw_kmenu(struct surface *s)
         if (i == kmenu.sel)
             gfx_rrect(s, r.x, r.y, r.w, r.h, 6, RAISED_BG, a);
         gfx_image_tint(s, r.x + 10, r.y + (r.h - 20) / 2, &icons[kmenu.it[i].icon][ICON_32], i == kmenu.sel ? TEXT_HI : TEXT_DIM, a);
-        text_draw_a(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, &font_ui, kmenu.it[i].label, TEXT_HI, a);
+        text_draw_a(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, &font_ui, T(kmenu.it[i].label), TEXT_HI, a);
         if (kmenu.it[i].shortcut[0]) {
             int sw = text_width(&font_ui, kmenu.it[i].shortcut);
             text_draw_a(s, r.x + r.w - sw - 12, r.y + (r.h - font_ui.line_h) / 2, &font_ui, kmenu.it[i].shortcut, TEXT_FAINT, a);
@@ -1834,15 +1835,15 @@ static void draw_clock_widget(struct surface *s)
 {
     if (!show_clock || rect_empty(rect_intersect(clock_rect(), s->clip)))
         return;
-    static const char *const wd[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-    static const char *const mo[12] = { "January", "February", "March", "April", "May", "June", "July",
-                                        "August", "September", "October", "November", "December" };
+    static const char *const wd[7] = { N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday") };
+    static const char *const mo[12] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                        N_("August"), N_("September"), N_("October"), N_("November"), N_("December") };
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
     char hm[8], date[48];
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
     int mi = tm.month >= 1 && tm.month <= 12 ? (int)tm.month - 1 : 0;
-    ksnprintf(date, sizeof date, "%s, %u %s", wd[weekday_of((int)tm.year, mi + 1, (int)tm.day)], tm.day, mo[mi]);
+    ksnprintf(date, sizeof date, "%s, %u %s", T(wd[weekday_of((int)tm.year, mi + 1, (int)tm.day)]), tm.day, T(mo[mi]));
     const struct font *cf = desk_clock_font();
     int right = W - MAX(28, SC(48));
     int top = SC(26);
@@ -1888,13 +1889,13 @@ static void draw_lock_screen(struct surface *s, bool with_logo)
 
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
-    static const char *const wd[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-    static const char *const mo[12] = { "January", "February", "March", "April", "May", "June", "July",
-                                        "August", "September", "October", "November", "December" };
+    static const char *const wd[7] = { N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday") };
+    static const char *const mo[12] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                        N_("August"), N_("September"), N_("October"), N_("November"), N_("December") };
     char hm[8], date[48];
     ksnprintf(hm, sizeof hm, "%02u:%02u", tm.hour, tm.minute);
     int mi = tm.month >= 1 && tm.month <= 12 ? (int)tm.month - 1 : 0;
-    ksnprintf(date, sizeof date, "%s, %u %s", wd[weekday_of((int)tm.year, mi + 1, (int)tm.day)], tm.day, mo[mi]);
+    ksnprintf(date, sizeof date, "%s, %u %s", T(wd[weekday_of((int)tm.year, mi + 1, (int)tm.day)]), tm.day, T(mo[mi]));
 
     const struct font *cf = H >= 900 ? &font_big75 : &font_big54;
     const struct font *df = H >= 900 ? &font_date30 : &font_date22;
@@ -2182,7 +2183,7 @@ static void draw_icons(struct surface *s)
         else if (hv)
             gfx_rrect(s, r.x, r.y, r.w, r.h, 8, 0xFFFFFF, 30);
         draw_app_glyph(s, i, r.x + (r.w - 28) / 2, r.y + 6, ICON_48, 0xFFFFFF, 255);
-        draw_icon_label(s, r, r.y + 56, apps[i].name);
+        draw_icon_label(s, r, r.y + 56, T(apps[i].name));
     }
 }
 
@@ -2393,7 +2394,7 @@ static void draw_rail(struct surface *s)
         if (running)
             gfx_fill(s, 0, r.y + (r.h - RAIL_RUN_H) / 2, RAIL_RUN_W, RAIL_RUN_H, ACCENT);
         if (hv && timer_ticks() - rail_hover_t0 >= HOVER_LABEL_MS)
-            draw_rail_label(s, r.y + r.h / 2, apps[app].name);
+            draw_rail_label(s, r.y + r.h / 2, T(apps[app].name));
     }
 
     for (int i = 0; i < NWORKSPACES; i++) {
@@ -2485,29 +2486,29 @@ static void status_tile_click(int i)
     memset(&wst, 0, sizeof wst);
     int rc = wifi_ctl(WIFI_STATUS, &wst, 1);
     if (i == 1) {
-        status_set_hint("Bluetooth: not supported yet");
+        status_set_hint(T("Bluetooth: not supported yet"));
     } else if (i == 2) {
         int on = airplane_mode;                  /* airplane on -> radio on */
         if (rc < 0 || wst.state == WIFI_S_NONE) {
-            status_set_hint("No Wi-Fi card found");
+            status_set_hint(T("No Wi-Fi card found"));
             return;
         }
         if (wifi_ctl(WIFI_RADIO, &on, 0) < 0) {
-            status_set_hint("Wi-Fi radio is not available");
+            status_set_hint(T("Wi-Fi radio is not available"));
             return;
         }
         airplane_mode = !airplane_mode;
         if (!airplane_mode && wifi_ctl(WIFI_RECONNECT, NULL, 0) == 0)
-            status_set_hint("Reconnecting to Wi-Fi");
+            status_set_hint(T("Reconnecting to Wi-Fi"));
     } else {
         if (rc < 0 || wst.state == WIFI_S_NONE)
-            status_set_hint("No Wi-Fi card found");
+            status_set_hint(T("No Wi-Fi card found"));
         else if (airplane_mode)
-            status_set_hint("Turn off Airplane mode first");
+            status_set_hint(T("Turn off Airplane mode first"));
         else if (wst.state == WIFI_S_CONNECTED || wst.state == WIFI_S_CONNECTING)
             wifi_ctl(WIFI_DISCONNECT, NULL, 0);
         else if (wst.state == WIFI_S_IDLE && wifi_ctl(WIFI_RECONNECT, NULL, 0) < 0)
-            status_set_hint("No saved network yet");
+            status_set_hint(T("No saved network yet"));
     }
 }
 
@@ -2575,7 +2576,7 @@ static void draw_status_sheet(struct surface *s)
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     int wrc = wifi_ctl(WIFI_STATUS, &wst, 1);
-    static const char *const tile_names[3] = { "Wi-Fi", "Bluetooth", "Airplane" };
+    static const char *const tile_names[3] = { N_("Wi-Fi"), N_("Bluetooth"), N_("Airplane") };
     for (int i = 0; i < 3; i++) {
         struct rect tr = status_tile_rect(i);
         tr.x += dx;
@@ -2588,32 +2589,32 @@ static void draw_status_sheet(struct surface *s)
         uint32_t fg = i == 1 ? TEXT_FAINT : on ? ACCENT : hv ? TEXT_HI : TEXT;
         int icon = i == 0 ? ICON_WIFI3 : i == 1 ? ICON_BLUETOOTH : ICON_PLANE;
         gfx_image_tint(s, tr.x + (tr.w - 24) / 2, tr.y + 10, &icons[icon][ICON_40], fg, 255);
-        text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, tile_names[i],
+        text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, T(tile_names[i]),
                          i == 1 ? TEXT_FAINT : on ? ACCENT : TEXT_DIM);
     }
 
     struct audio_info ainfo;
     audio_get_info(&ainfo);
     bool have_audio = ainfo.state != AUDIO_S_NONE;
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 97, &font_caps, "SOUND", TEXT_DIM);
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 97, &font_caps, T("SOUND"), TEXT_DIM);
     struct rect sr = status_sound_slider();
     sr.x += dx;
     draw_slider(s, sr, audio_muted() ? 0 : audio_master() * 10, have_audio, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
 
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 147, &font_caps, "DISPLAY", TEXT_DIM);
+    text_draw(s, r.x + STATUS_PAD + dx, r.y + 147, &font_caps, T("DISPLAY"), TEXT_DIM);
     struct rect dr = status_disp_slider();
     dr.x += dx;
     draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
 
     static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
-    static const char *const power_labels[3] = { "Lock", "Restart", "Shut down" };
+    static const char *const power_labels[3] = { N_("Lock"), N_("Restart"), N_("Shut down") };
     for (int i = 0; i < 3; i++) {
         struct rect pr = status_power_row(i);
         pr.x += dx;
         bool hv = hot.kind == T_STATUS_POWER && hot.index == i;
         gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 14, RAISED_BG, hv ? 255 : 200);
         gfx_image_tint(s, pr.x + 14, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], TEXT, 255);
-        text_draw(s, pr.x + 40, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, power_labels[i], TEXT);
+        text_draw(s, pr.x + 40, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, T(power_labels[i]), TEXT);
     }
     if (status_hint[0] && timer_ticks() - status_hint_t0 < STATUS_HINT_MS) {      /* hint pill above the sheet */
         int hw = text_width(&font_ui, status_hint) + 28;
@@ -2707,7 +2708,7 @@ static void draw_osd(struct surface *s)
         gfx_blend(s, bx, by, fw, 4, ACCENT, a);
     char num[8];
     if (mute)
-        ksnprintf(num, sizeof num, "mute");
+        ksnprintf(num, sizeof num, "%s", T("mute"));
     else
         ksnprintf(num, sizeof num, "%d", audio_master());
     text_draw_a(s, r.x + r.w - 16 - text_width(&font_jbm13, num), r.y + (r.h - font_jbm13.line_h) / 2, &font_jbm13, num,
@@ -2796,7 +2797,7 @@ static void draw_cmdbar(struct surface *s)
         if (blink_on)
             gfx_fill(s, c.x + 37 + tw, ty + 1, 1, font_ui.line_h - 1, TEXT_HI);
     } else {
-        text_draw(s, c.x + 36, ty, &font_ui, "Ask LumOS or run anything...", TEXT_FAINT);
+        text_draw(s, c.x + 36, ty, &font_ui, T("Ask LumOS or run anything..."), TEXT_FAINT);
     }
     for (int k = 0; k < nresults; k++) {
         struct rect r = cmdbar_row_rect(k);
@@ -3671,6 +3672,35 @@ static void app_close(int wi)
     add_damage(rail_rect());
 }
 
+/* WP-291: the language changed. Window titles that are just the app name are re-translated,
+ * every GUI program gets a same-size WEV_RESIZE so it redraws in the new language, and the
+ * whole screen is repainted. */
+void gui_lang_changed(void)
+{
+    if (!active)
+        return;
+    for (int i = 0; i < MAXWIN; i++) {
+        struct gwin *w = &wins[i];
+        if (!w->used)
+            continue;
+        if (w->app >= 0 && w->app < APP_ALL && apps[w->app].name &&
+            (!strcmp(w->title, apps[w->app].name) ||
+             !strcmp(w->title, i18n_tr_lang(LANG_TR, apps[w->app].name))))
+            strlcpy(w->title, T(apps[w->app].name), sizeof w->title);
+        if (w->kind == WIN_APP && w->presented) {
+            struct win_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = WEV_RESIZE;
+            ev.w = w->content.w;
+            ev.h = w->content.h;
+            ev.buttons = (w->maximized ? WSTATE_MAXIMIZED : 0) | (w->snapped == 1 ? WSTATE_TILED_L : 0) |
+                         (w->snapped == 2 ? WSTATE_TILED_R : 0);
+            push_event(w, &ev);
+        }
+    }
+    add_damage((struct rect){ 0, 0, W, H });
+}
+
 int gui_app_ctl(int id, int op, uint64_t arg)
 {
     if (!active)
@@ -3681,6 +3711,10 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         wallpaper_preset = (int)arg;
         build_wallpaper();
         add_damage((struct rect){ 0, 0, W, H });
+        return 0;
+    }
+    if (op == WINCTL_LANG) {
+        i18n_set((int)arg);
         return 0;
     }
     if (op == WINCTL_SCREEN)

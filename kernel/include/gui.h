@@ -46,6 +46,7 @@ int gui_app_create(const struct win_desc *d);
 int gui_app_present(int id, const struct win_blit *b);
 int gui_app_event(int id, struct win_event *ev, int timeout_ms);
 int gui_app_ctl(int id, int op, uint64_t arg);
+void gui_lang_changed(void);     /* WP-291: the language was switched: repaint, retitle, tell the apps */
 void gui_app_key(int key, uint32_t mods);
 void gui_app_char(uint32_t cp, uint32_t mods);   /* a typed character (Unicode code point) */
 void gui_app_seq(const char *seq, uint32_t mods);
