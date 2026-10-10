@@ -17,6 +17,15 @@ LANGSEL=tr
 [ -r /home/.settings ] && case "$(grep '^lang=' /home/.settings | tail -1)" in lang=en*) LANGSEL=en ;; esac
 if [ "$LANGSEL" = tr ]; then LOC=tr; ACC="tr,en-US,en"; else LOC=en-US; ACC="en-US,en"; fi
 printf 'user_pref("intl.locale.requested", "%s");\nuser_pref("intl.accept_languages", "%s");\nuser_pref("extensions.autoDisableScopes", 0);\n' "$LOC" "$ACC" >> "$P/user.js"
+# WP-294: a second start would only reach Firefox's own English "already running" dialog (the Turkish language
+# pack is not loaded before the profile is locked): say it in the system language and stop
+PIDF="$P/launcher.pid"
+if [ -s "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; then
+  if [ "$LANGSEL" = tr ]; then MSG="Firefox zaten çalışıyor veya açılıyor, lütfen bekleyin"; else MSG="Firefox is already running or starting, please wait"; fi
+  [ -x /bin/notify ] && /bin/notify "Firefox" "$MSG"
+  exit 0
+fi
+echo $$ > "$PIDF"
 # test hook (WP-231): `echo URL > /tmp/firefox-url` makes the next argument-less start open that page
 [ $# -eq 0 ] && [ -s /tmp/firefox-url ] && set -- "$(cat /tmp/firefox-url)"
 exec "$FF/firefox-bin" --no-remote --profile "$P" "$@"
