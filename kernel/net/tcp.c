@@ -46,7 +46,8 @@ struct tcb {
     uint64_t rtx_at, deadline;
     uint32_t rto;
     int retries, dupacks;
-    void *chan;                     /* the socket to wake; NULL once its owner closed it */
+    uint32_t st_seg, st_ooo, st_old, st_zero;   /* WP-296 receive statistics */
+    void *chan;                    /* the socket to wake; NULL once its owner closed it */
 };
 
 static struct tcb *tcbs;
@@ -275,6 +276,9 @@ ssize_t tcp_send(struct tcb *t, const void *buf, size_t n)
 
 void tcp_close(struct tcb *t)
 {
+    if (t->st_seg > 100)
+        kprintf("tcp: :%u seg=%u ooo-dropped=%u old=%u nospace=%u\n", t->lport, t->st_seg, t->st_ooo,
+                t->st_old, t->st_zero);
     t->chan = NULL;
     switch (t->state) {
     case SYN_SENT:
@@ -527,6 +531,13 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
     if (dlen || (fl & F_FIN)) {
         ack_now = true;
         if (t->state == ESTABLISHED || t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2) {
+            t->st_seg++;
+            if (seq_lt(t->rcv_nxt, seq))
+                t->st_ooo++;
+            else if (seq_lt(seq, t->rcv_nxt))
+                t->st_old++;
+            if (BUF - t->rlen < dlen)
+                t->st_zero++;
             if (seq_lt(seq, t->rcv_nxt)) {     /* skip what we already have */
                 uint32_t skip = t->rcv_nxt - seq;
                 if (skip > dlen) {

@@ -90,6 +90,7 @@ int main(void)
         dt = 1;
     printf("NETTP total: %ld bytes in %llu ms = %llu kbit/s%s\n", bytes * conns, (unsigned long long)dt,
            (unsigned long long)((uint64_t)bytes * conns * 8 / dt), bad ? " (SOME FAILED)" : "");
+    sleep(4); /* let the kernel retire the connections so it prints their statistics */
     printf("NETTP done\n");
     return 0;
 }
