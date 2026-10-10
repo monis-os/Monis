@@ -9,6 +9,7 @@
 #include "multiboot2.h"
 #include <monis/keymap.h>
 #include <monis/utf8.h>
+#include <monis/i18n.h>
 
 static bool shift_l, shift_r, ctrl, alt, altgr, caps, num = true, e0;
 static bool super_down, super_used;     /* Windows key held / used in a combo */
@@ -76,7 +77,7 @@ static void cycle_layout(void)
     keymap = (keymap + 1) % LAYOUT_COUNT;
     tty_status_tick();
     if (gui_active())
-        gui_notify("Keyboard layout", names[keymap], 0x60A5FA);
+        gui_notify(T("Keyboard layout"), T(names[keymap]), 0x60A5FA);
 }
 
 static void wait_input_clear(void)

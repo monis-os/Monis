@@ -13,6 +13,7 @@
 #include <crypto.h>
 #include <gui.h>
 #include <monis/theme.h>
+#include <monis/i18n.h>
 #include <stdarg.h>
 #include "wifi_sup.h"
 
@@ -733,7 +734,7 @@ static void connected(void)
          play ? "user connect" : was_auto ? "automatic reconnect" : user ? "within 10 minutes of the last" : "not requested");
     if (play) {
         char body[64];
-        ksnprintf(body, sizeof body, "Connected to %s", want_ssid);
+        ksnprintf(body, sizeof body, T("Connected to %s"), want_ssid);
         gui_notify_sound("Wi-Fi", body, THEME_INFO, SND_WIFI);
     }
 }
@@ -1450,7 +1451,7 @@ int wifi_ctl(int op, void *arg, size_t count)
         pending_user = false;
         fail("disconnected");
         if (was_up)
-            gui_notify("Wi-Fi", "Disconnected", THEME_INFO);   /* only when the user asked for it */
+            gui_notify("Wi-Fi", T("Disconnected"), THEME_INFO);   /* only when the user asked for it */
         return 0;
     }
     }

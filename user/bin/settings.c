@@ -543,7 +543,7 @@ static void page_personal(struct cc *c)
         } else {
             gfx_rrect_outline(c->s, t.x, t.y, t.w, t.h, 10, hv ? THEME_TEXT_DIM : THEME_LINE, 255);
         }
-        text_draw_center(c->s, (struct rect){ t.x, t.y + t.h + 6, t.w, 20 }, &font_ui, wallpaper_names[i],
+        text_draw_center(c->s, (struct rect){ t.x, t.y + t.h + 6, t.w, 20 }, &font_ui, T(wallpaper_names[i]),
                          i == cur_wallpaper ? THEME_TEXT_HI : THEME_TEXT_DIM);
         if (hv && ui->pressed) {
             cur_wallpaper = i;

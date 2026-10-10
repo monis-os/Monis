@@ -58,3 +58,16 @@ Find: 	Bul:\x20
 Not found: %s	Bulunamadı: %s
 Goto line: 	Satıra git:\x20
 Warning: unsaved changes! Press Ctrl+Q again to quit	Uyarı: kaydedilmemiş değişiklikler var! Çıkmak için Ctrl+Q'ya yeniden basın
+
+# wallpaper names
+Graphite Glow	Grafit Parıltısı
+Ember	Kor
+Slate	Arduvaz
+Night	Gece
+Aurora	Kutup Işığı
+Dusk	Alacakaranlık
+
+# kernel toasts
+Keyboard layout	Klavye düzeni
+Connected to %s	%s ağına bağlanıldı
+Disconnected	Bağlantı kesildi
