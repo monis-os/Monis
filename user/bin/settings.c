@@ -281,7 +281,7 @@ static void page_system(struct cc *c)
         struct rect r = card(c, 68, "Storage", "No USB storage found. Changes are kept in memory only.", 0);
         (void)r;
     } else {
-        struct rect r = card_box(c, 150);
+        struct rect r = card_box(c, 136);
         text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, "Storage", THEME_TEXT_HI);
         char line[128];
         snprintf(line, sizeof line, "%s   |   %s", si.device[0] ? si.device : "USB drive",
@@ -293,10 +293,11 @@ static void page_system(struct cc *c)
                  (unsigned long long)(si.used_bytes / (1024 * 1024)),
                  (unsigned long long)(si.partition_bytes / (1024 * 1024)), si.files);
         text_draw(c->s, r.x + 20, r.y + 82, &font_ui, line, THEME_TEXT);
-        text_draw(c->s, r.x + 20, r.y + 108, &font_ui, si.dirty ? "You have unsaved changes" : "All changes are saved",
-                  si.dirty ? THEME_DANGER : THEME_OK);
-        if (ui_button(c->ui, 300, (struct rect){ r.x + r.w - 20 - 110, r.y + r.h - 20 - 34, 110, 34 }, "Save now", true))
-            monis_sync();
+        /* WP-292: saving is automatic; only a real failure uses the warning colour */
+        const char *sv = si.save_state == 2 ? "Could not save to the USB drive, retrying"
+                       : si.dirty           ? "Saving..." : "All changes are saved";
+        text_draw(c->s, r.x + 20, r.y + 108, &font_ui, sv,
+                  si.save_state == 2 ? THEME_DANGER : si.dirty ? THEME_TEXT_DIM : THEME_OK);
     }
     struct sysinfo info;
     if (sysinfo(&info) >= 0) {
