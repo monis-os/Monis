@@ -84,8 +84,15 @@ void win_close(struct window *w)
  * the kernel then falls back to the Terminal accent (kernel/gui/gui.c). */
 void win_notify(struct window *w, const char *title, const char *body)
 {
+    win_notify_level(w, title, body, NOTIFY_PLAIN);
+}
+
+/* WP-293: the same toast with a level (NOTIFY_*) that picks its sound */
+void win_notify_level(struct window *w, const char *title, const char *body, int level)
+{
     struct win_notify n;
     memset(&n, 0, sizeof n);
+    n.level = (uint8_t)level;
     if (title)
         strncpy(n.title, title, sizeof n.title - 1);
     if (body)

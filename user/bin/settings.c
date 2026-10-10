@@ -306,6 +306,7 @@ static void page_system(struct cc *c)
                   si.dirty ? THEME_DANGER : THEME_OK);
         if (ui_button(c->ui, 300, (struct rect){ r.x + r.w - 20 - 110, r.y + r.h - 20 - 34, 110, 34 }, "Save now", true))
             monis_sync();
+            sound_play("complete");                 /* WP-293: task finished */
     }
     struct sysinfo info;
     if (sysinfo(&info) >= 0) {

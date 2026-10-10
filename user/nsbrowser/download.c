@@ -143,7 +143,7 @@ static void ns_download_done(struct gui_download_window *dw)
         char title[128], body[128];
         snprintf(title, sizeof(title), "Downloaded %s", dw->name);
         snprintf(body, sizeof(body), "Saved to %s", DOWNLOAD_DIR);
-        win_notify(ns_current_os_window(), title, body);
+        win_notify_level(ns_current_os_window(), title, body, NOTIFY_COMPLETE);   /* WP-293: task complete sound */
     }
 
     free(dw);

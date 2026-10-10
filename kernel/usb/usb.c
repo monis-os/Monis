@@ -374,7 +374,6 @@ static int probe(struct usb_dev *d, uint8_t *dd)
         any = true;
         if (msd_attach(d, msd->num, m_in, m_in_addr, m_out, m_out_addr) == 0) {
             add_driver(d, "msd");
-            audio_sound(SND_USB_IN);                                 /* WP-228: silent until a sound card exists */
         }
     }
     for (int i = 0; i < nhid; i++) {
@@ -390,6 +389,8 @@ static int probe(struct usb_dev *d, uint8_t *dd)
     if (!any)
         kprintf("USB: device %04x:%04x (class %u) on %s has no driver\n", d->vendor, d->product, d->dev_class,
                 d->path);
+    else
+        audio_sound(SND_USB_IN);                 /* WP-228/293: once per device; hotplug only (boot sounds are filtered) */
     return 0;
 }
 
@@ -577,15 +578,19 @@ void usb_remove_port(struct xhci *x, int rootport)
         d->gone = true;
         kprintf("USB: %s port %s: %04x:%04x removed\n", d->ctl, d->path, d->vendor, d->product);
     }
+    bool gone = false;
     for (int i = 0; i < MAX_DEVS; i++) {
         struct usb_dev *d = &devs[i];
         if (!d->present || d->xhc != x || d->rootport != rootport)
             continue;
+        gone = true;
         hid_detach(d);
         msd_detach(d);
         xhci_free_device(d);
         d->present = false;
     }
+    if (gone)
+        audio_sound(SND_USB_OUT);                /* WP-293: one sound per unplug, however many devices sat behind the port */
     usb_publish();
 }
 

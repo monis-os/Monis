@@ -178,6 +178,12 @@ static bool active;
 static struct surface *back;
 static uint32_t *wallpaper;
 static bool locked = true;                   /* lock screen shown until a key/click */
+/* WP-293: shell sounds.  Silent on the lock screen / boot sequence; audio_sound() rate limits, never blocks. */
+static void ui_snd(int id)
+{
+    if (!locked)
+        audio_sound(id);
+}
 static bool show_desktop_icons;              /* Settings > Appearance > "Show desktop icons" (off by default) */
 static int W, H;
 
@@ -597,6 +603,11 @@ static bool alloc_term_buffers(struct gwin *w, int cw, int ch, bool resize)
 
 static void start_anim(struct gwin *w, int kind)
 {
+    /* WP-293: window sounds.  A client-decorated window that covers less than a sixth of the screen is a popup or
+     * tooltip of its application (Firefox menus): no sound for those. */
+    if (!(w->borderless && (int64_t)w->w * w->h * 6 < (int64_t)W * H))
+        ui_snd(kind == ANIM_OPEN ? SND_WIN_OPEN : kind == ANIM_CLOSE ? SND_WIN_CLOSE :
+               kind == ANIM_MIN ? SND_WIN_MIN : SND_WIN_RESTORE);
     w->anim = kind;
     w->anim_t0 = timer_ticks();
     if (!w->layer.px || w->layer.w != w->w || w->layer.h != w->h) {
@@ -1238,6 +1249,8 @@ static void set_cmdbar(bool open)
     if (cmdbar_open == open)
         return;
     cmdbar_open = open;
+    if (open)
+        ui_snd(SND_MENU_OPEN);
     if (open) {
         cmdbar_closing = false;
         cmdbar_len = 0;
@@ -1259,6 +1272,8 @@ static void set_status(bool open)
     if (status_open == open)
         return;
     status_open = open;
+    if (open)
+        ui_snd(SND_MENU_OPEN);
     if (open) {
         status_closing = false;
         status_t0 = timer_ticks();
@@ -1301,15 +1316,28 @@ static void message_screen(const char *line1, const char *line2)
     fb_blit((struct rect){ 0, 0, W, H });
 }
 
+/* WP-293: let the shutdown sound finish (at most 2 s after it started) before the power goes away.  The
+ * machine is idle here: sleep in hlt until the next timer tick, no spinning. */
+static void power_wait_sound(uint64_t t0)
+{
+    sti();
+    while (audio_sound_busy() && timer_ticks() - t0 < 2000)
+        hlt();
+}
+
 static void power_action(int which)
 {
+    audio_sound(SND_SHUTDOWN);                  /* WP-293: starts now, plays while the files are saved */
+    uint64_t snd_t0 = timer_ticks();
     if (which == 0) {
         message_screen("Restarting...", "Saving your files");
         persist_save();
+        power_wait_sound(snd_t0);
         power_reboot();
     }
     message_screen("Shutting down...", "Saving your files");
     persist_save();
+    power_wait_sound(snd_t0);
     power_off();
     message_screen("It is now safe to turn off your computer.", "Hold the power button for a few seconds");
     cli();
@@ -1361,6 +1389,8 @@ static void launch_selected(void)
     if (cmdbar_sel < 0 || cmdbar_sel >= nresults)
         return;
     struct cmdbar_result *r = &results[cmdbar_sel];
+    if (r->kind != RES_CALC)
+        ui_snd(SND_MENU_SELECT);
     switch (r->kind) {
     case RES_APP:
         set_cmdbar(false);
@@ -1512,6 +1542,7 @@ static void kmenu_open(int x, int y, const struct kmenu_item *items, int n)
     kmenu.sel = -1;
     kmenu.t0 = timer_ticks();
     kmenu.open = true;
+    ui_snd(SND_MENU_OPEN);
     add_damage(kmenu_outer());
 }
 
@@ -1521,6 +1552,7 @@ static void kmenu_activate(int i)
         return;
     int id = kmenu.it[i].id;
     kmenu_close();
+    ui_snd(SND_MENU_SELECT);
     switch (id) {
     case KM_WALLPAPER: launch_app(APP_SETTINGS, "personalisation"); break;
     case KM_DISPLAY:   launch_app(APP_SETTINGS, "display"); break;
@@ -2468,6 +2500,7 @@ static void status_set_hint(const char *msg)
  * (not supported yet), 2 Airplane mode (Wi-Fi radio off / on). */
 static void status_tile_click(int i)
 {
+    ui_snd(SND_CLICK);
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     int rc = wifi_ctl(WIFI_STATUS, &wst, 1);
@@ -3684,6 +3717,9 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     }
     if (op == WINCTL_NOTIFY) {
         const struct win_notify *n = (const struct win_notify *)arg;
+        /* WP-293: the toast sound follows the level the caller gave (0 = plain notification) */
+        static const int level_snd[] = { SND_NOTIFY, SND_INFO, SND_WARNING, SND_ERROR, SND_COMPLETE };
+        toast_snd = n->level < ARRAY_SIZE(level_snd) ? level_snd[n->level] : SND_NOTIFY;
         /* docs/design/rail.md #5: "the app accent comes from the calling
          * app's accent". A GUI program's own WIN_APP window (if it has one)
          * tells us which app it is; a plain CLI tool running in a terminal

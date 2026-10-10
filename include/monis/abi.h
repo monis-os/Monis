@@ -507,7 +507,13 @@ struct win_event {
 struct win_notify {
     char title[48];
     char body[80];
+    uint8_t level;      /* WP-293: sound of the toast: 0 notification, 1 info, 2 warning, 3 error, 4 task complete */
 };
+#define NOTIFY_PLAIN    0
+#define NOTIFY_INFO     1
+#define NOTIFY_WARNING  2
+#define NOTIFY_ERROR    3
+#define NOTIFY_COMPLETE 4
 
 #define WNOHANG       1
 #define WEXITSTATUS(s) (((s) >> 8) & 0xff)
