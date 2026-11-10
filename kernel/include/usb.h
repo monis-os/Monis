@@ -88,6 +88,8 @@ void xhci_free_device(struct usb_dev *d);
 int usb_enumerate(struct ehci *h, int depth, struct usb_dev *parent, uint8_t port);   /* port: root port or hub port, 1-based */
 int usb_enumerate_xhci(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed, uint8_t rootport);
 int usb_device_count(void);
+int usb_dev_capacity(void);
+struct usb_dev *usb_dev_at(int idx);
 void usb_publish(void);                         /* rewrite /proc/usb */
 void usb_remove_port(struct xhci *x, int rootport);
 void usb_deferred(void);                        /* hot plug work; call from a context that may spin */

@@ -645,10 +645,16 @@ void net_init(void)
     rng = rdtsc_raw() ^ 0x9E3779B97F4A7C15ULL;
     e1000_init();
     if (!nd)
+        r8169_init();
+    if (!nd)
+        rtl8139_init();
+    if (!nd)
+        alx_init();
+    if (!nd)
         jme_init();
     wifi_init();
     if (!nd) {
-        boot_warn("network: no supported wired network card (Intel e1000, JMicron JMC250/260)");
+        boot_warn("network: no supported wired network card (Intel e1000/e1000e/igb/igc, Realtek r8169/rtl8139, Atheros alx, JMicron jme)");
         return;
     }
     boot_ok("network: %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, link %s", nd->name,

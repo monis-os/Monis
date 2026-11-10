@@ -62,8 +62,35 @@ struct tx_desc {
     uint16_t special;
 } __attribute__((packed));
 
+/* Universal Intel Ethernet PCI IDs (universal.txt §2.2 #1..#12: e1000, e1000e, igb, igc) */
 static const uint16_t ids[] = {
+    /* 1. Intel 82540EM / 8254x (e1000) */
     0x100E, 0x100F, 0x1004, 0x1015, 0x1017, 0x1019, 0x101E, 0x1026, 0x1076, 0x1079, 0x107C,
+    /* 2. Intel 82574L (QEMU e1000e / PCIe desktop) */
+    0x10D3, 0x10F6,
+    /* 3. Intel 82579LM / 82579V */
+    0x1502, 0x1503,
+    /* 4. Intel I217-LM / I217-V */
+    0x153A, 0x153B,
+    /* 5. Intel I218-LM / I218-V */
+    0x1559, 0x155A, 0x15A0, 0x15A1, 0x15A2, 0x15A3,
+    /* 6. Intel I219-LM / I219-V (Skylake, Kaby Lake, Coffee Lake, Comet Lake, Tiger Lake, Alder/Raptor Lake) */
+    0x156F, 0x1570, 0x15B7, 0x15B8, 0x15B9, 0x15D6, 0x15D7, 0x15D8, 0x15E3,
+    0x15BB, 0x15BC, 0x15BD, 0x15BE, 0x15DF, 0x15E0, 0x15E1, 0x15E2,
+    0x0D4C, 0x0D4D, 0x0D4E, 0x0D4F, 0x0D53, 0x0D55,
+    0x15F9, 0x15FA, 0x15FB, 0x15FC, 0x1A1C, 0x1A1D, 0x1A1E, 0x1A1F,
+    /* 7. Intel I210-AT */
+    0x1533, 0x1536, 0x1537, 0x1538, 0x157B, 0x157C,
+    /* 8. Intel I211-AT */
+    0x1539,
+    /* 9. Intel I350-T2 / I350-T4 */
+    0x1521, 0x1522, 0x1523, 0x1524,
+    /* 10. Intel I225-LM / I225-V */
+    0x15F2, 0x15F3,
+    /* 11. Intel I226-LM / I226-V */
+    0x125B, 0x125C, 0x125D,
+    /* 12. Intel 82566MM / 82567LM (ICH8/ICH9/ICH10) */
+    0x1049, 0x104A, 0x104B, 0x104C, 0x104D, 0x10BD, 0x10BF, 0x10CB, 0x10CC, 0x10CD, 0x10CE, 0x10DE, 0x10DF, 0x10E5, 0x10F5,
 };
 
 static volatile uint8_t *regs;
@@ -152,6 +179,7 @@ void e1000_init(void)
     pci_claim(p, "e1000");
     regs = mmio_map(bar, 0x20000);
 
+    uint32_t pre_ral = rd(RAL), pre_rah = rd(RAH);
     wr(IMC, 0xFFFFFFFF);
     wr(CTRL, rd(CTRL) | CTRL_RST);
     mdelay(10);
@@ -162,11 +190,17 @@ void e1000_init(void)
     wr(CTRL, (rd(CTRL) | CTRL_SLU | CTRL_ASDE) & ~(CTRL_LRST | CTRL_PHY_RST | CTRL_ILOS));
 
     uint32_t ral = rd(RAL), rah = rd(RAH);
-    if (rah & (1u << 31)) {
+    if (!(rah & (1u << 31)) && (pre_rah & (1u << 31)) && pre_ral != 0 && pre_ral != 0xFFFFFFFFu) {
+        ral = pre_ral;
+        rah = pre_rah;
+    }
+    if ((rah & (1u << 31)) || (ral != 0 && ral != 0xFFFFFFFFu)) {
         for (int i = 0; i < 4; i++)
             dev.mac[i] = (uint8_t)(ral >> (8 * i));
         dev.mac[4] = (uint8_t)rah;
         dev.mac[5] = (uint8_t)(rah >> 8);
+        wr(RAL, ral);
+        wr(RAH, (rah & 0xFFFFu) | (1u << 31));
     } else {
         for (int i = 0; i < 3; i++) {
             uint16_t w = eeprom_read((uint8_t)i);

@@ -1659,6 +1659,35 @@ static void test_utf8_filenames(void) {
     test_pass("UTF-8 file names: create, list, rename, delete");
 }
 
+static void test_hwcompat(void) {
+    static char buf[8192];
+    int fd = open("/proc/hwcompat", O_RDONLY);
+    if (fd < 0) { test_fail("universal hardware compatibility db", "/proc/hwcompat missing"); return; }
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) { test_fail("universal hardware compatibility db", "/proc/hwcompat empty"); return; }
+    buf[n] = '\0';
+    if (!strstr(buf, "[Ethernet: 30 targets]") || !strstr(buf, "[Wi-Fi: 30 targets]") ||
+        !strstr(buf, "AR9285") || !strstr(buf, "AX201")) {
+        test_fail("universal hardware compatibility db", "missing target sections or verified models");
+        return;
+    }
+    int gfd = open("/proc/gpu", O_RDONLY);
+    if (gfd < 0) { test_fail("universal hardware compatibility db", "/proc/gpu missing"); return; }
+    ssize_t gn = read(gfd, buf, sizeof(buf) - 1);
+    close(gfd);
+    if (gn <= 0) { test_fail("universal hardware compatibility db", "/proc/gpu empty"); return; }
+    buf[gn] = '\0';
+    if (!strstr(buf, "active_framebuffer:") || !strstr(buf, "hybrid_graphics:")) {
+        test_fail("universal hardware compatibility db", "/proc/gpu malformed");
+        return;
+    }
+    int tfd = open("/proc/touchpad", O_RDONLY);
+    if (tfd < 0) { test_fail("universal hardware compatibility db", "/proc/touchpad missing"); return; }
+    close(tfd);
+    test_pass("universal hardware compatibility db (/proc/hwcompat, /proc/gpu, /proc/touchpad)");
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -1691,6 +1720,7 @@ int main(int argc, char **argv) {
     test_smp();
     test_linux_gs_tls();
     test_smp_stress();
+    test_hwcompat();
 
     if (g_fail == 0) {
         printf("SELFTEST: ALL PASSED\n");

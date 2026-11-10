@@ -52,9 +52,12 @@ int wifi_ctl(int op, void *arg, size_t count);
 size_t wifi_log_dump(char *buf, size_t cap);   /* WP-265: the last 64 AR9285 link events + counters */
 const char *wifi_diag(void);        /* why there is no Wi-Fi (for `wifi status`) */
 
-/* e1000.c, jme.c */
+/* e1000.c, jme.c, r8169.c */
 void e1000_init(void);
 void jme_init(void);
+void r8169_init(void);
+void rtl8139_init(void);
+void alx_init(void);
 
 /* tcp.c */
 struct tcb;

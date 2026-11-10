@@ -41,3 +41,5 @@ void pci_diag_print(void (*out)(const char *line));
 /* re-scan through the ECAM window (MCFG) for functions the port scan could not see; returns how many were added */
 int pci_scan_ecam(void);
 void hwdiag_run(void);                          /* WP-295: kernel/core/hwdiag.c */
+void hwcompat_init(void);                       /* WP-302: kernel/core/hwcompat.c (/proc/hwcompat, /proc/gpu) */
+void hwcompat_publish(void);

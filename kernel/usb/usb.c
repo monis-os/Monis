@@ -24,6 +24,18 @@ int usb_device_count(void)
     return n;
 }
 
+int usb_dev_capacity(void)
+{
+    return MAX_DEVS;
+}
+
+struct usb_dev *usb_dev_at(int idx)
+{
+    if (idx < 0 || idx >= MAX_DEVS || !devs[idx].present || devs[idx].gone)
+        return NULL;
+    return &devs[idx];
+}
+
 const char *usb_speed_name(uint8_t speed)
 {
     switch (speed) {

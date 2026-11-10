@@ -281,8 +281,10 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
         boot_warn("Payload: not found on the boot medium (Firefox files unavailable)");
     net_init();
     hda_init();
+    i2c_hid_init();
     pci_report();
     hwdiag_run();                       /* WP-295: PCI / Wi-Fi diagnostic report, /proc/pcidiag, `pcidiag` boot option */
+    hwcompat_init();                    /* WP-302: Universal hardware compatibility database (/proc/hwcompat, /proc/gpu) */
     boot_stamp("drivers up (USB, net, audio)");
     gui_bootscreen(850);
 
@@ -294,7 +296,6 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
 
     if (fb_backbuffer() && !cmdline_has("text")) {
         mouse_init();
-        i2c_hid_init();
         boot_ok("Starting the desktop...");
         gui_init();
         boot_stamp("lock screen up");
