@@ -320,6 +320,7 @@ static int probe(struct usb_dev *d, uint8_t *dd)
     bool is_hub = d->dev_class == 9;
     bool hub_mtt = false;
     struct ifc *msd = NULL;
+    struct ifc *bt = NULL;
     struct ifc *hid[4];
     int nhid = 0;
     for (int i = 0; i < nif; i++) {
@@ -329,6 +330,8 @@ static int probe(struct usb_dev *d, uint8_t *dd)
             hub_mtt = f->proto == 2;
         } else if (f->cls == 8 && f->sub == 6 && f->proto == 0x50 && !msd) {
             msd = f;
+        } else if (f->num == 0 && !bt && bt_is_device(d, f->cls, f->sub, f->proto)) {
+            bt = f;
         } else if (f->cls == 3 && nhid < 4 && d->xhc) {
             hid[nhid++] = f;
         }
@@ -337,7 +340,25 @@ static int probe(struct usb_dev *d, uint8_t *dd)
 
     /* Endpoints first (the xHCI needs a Configure Endpoint for each), then SET_CONFIGURATION. */
     struct usb_ep *m_in = NULL, *m_out = NULL, *h_ep[4] = { NULL, NULL, NULL, NULL };
+    struct usb_ep *bt_evt = NULL, *bt_acl_in = NULL, *bt_acl_out = NULL;
     uint8_t m_in_addr = 0, m_out_addr = 0, h_addr[4] = { 0 }, h_mps[4] = { 0 };
+    uint8_t bt_evt_addr = 0, bt_evt_mps = 64;
+    if (bt) {
+        for (int k = 0; k < bt->nep; k++) {
+            uint8_t et = bt->ep[k].attr & 3;
+            uint8_t ea = bt->ep[k].addr;
+            uint16_t emps = bt->ep[k].mps & 0x7FF;
+            if (et == 3 && (ea & 0x80) && !bt_evt && d->xhc) {
+                bt_evt_addr = ea;
+                bt_evt_mps = (uint8_t)MIN(emps ? emps : 64, 255);
+                bt_evt = usb_ep_open(d, ea, USB_EP_INT, emps ? emps : 64, bt->ep[k].interval, bt->ep[k].burst);
+            } else if (et == 2 && (ea & 0x80) && !bt_acl_in) {
+                bt_acl_in = usb_ep_open(d, ea, USB_EP_BULK, emps ? emps : 64, 0, bt->ep[k].burst);
+            } else if (et == 2 && !(ea & 0x80) && !bt_acl_out) {
+                bt_acl_out = usb_ep_open(d, ea, USB_EP_BULK, emps ? emps : 64, 0, bt->ep[k].burst);
+            }
+        }
+    }
     if (msd) {
         uint16_t mi = 512, mo = 512;
         uint8_t bi = 0, bo = 0;
@@ -386,6 +407,12 @@ static int probe(struct usb_dev *d, uint8_t *dd)
         any = true;
         if (msd_attach(d, msd->num, m_in, m_in_addr, m_out, m_out_addr) == 0) {
             add_driver(d, "msd");
+        }
+    }
+    if (bt) {
+        any = true;
+        if (bt_attach(d, bt->num, bt_evt, bt_evt_addr, bt_evt_mps, bt_acl_in, bt_acl_out) == 0) {
+            add_driver(d, "btusb");
         }
     }
     for (int i = 0; i < nhid; i++) {
@@ -598,6 +625,7 @@ void usb_remove_port(struct xhci *x, int rootport)
         gone = true;
         hid_detach(d);
         msd_detach(d);
+        bt_detach(d);
         xhci_free_device(d);
         d->present = false;
     }
@@ -610,6 +638,7 @@ void usb_poll(void)
 {
     xhci_poll();
     hid_drain();
+    bt_drain();
     usb_stat_publish();
 }
 

@@ -78,6 +78,8 @@ struct usb_ep *xhci_ep_open(struct usb_dev *d, uint8_t epaddr, uint8_t type, uin
                             uint8_t burst);
 void xhci_ep_reset(struct usb_dev *d, struct usb_ep *ep);
 int xhci_int_start(struct usb_dev *d, struct usb_ep *ep, void *ctx, uint8_t len);
+int xhci_int_start_cb(struct usb_dev *d, struct usb_ep *ep, void *ctx, uint8_t len,
+                      void (*cb)(void *ctx, const uint8_t *data, int len));
 int xhci_update_hub(struct usb_dev *d, int nports, int ttt, bool mtt);
 int xhci_enumerate_port(struct xhci *x, int port);
 int xhci_alloc_device(struct usb_dev *d);       /* Enable Slot + Address Device for a prepared d */
@@ -121,3 +123,12 @@ void hid_detach(struct usb_dev *d);
 void hid_input(void *ctx, const uint8_t *data, int len);       /* from the xHCI event handler */
 int hid_panic_poll(void);                                      /* panic screen: poll, returns r / d / 0 */
 void hid_drain(void);                                          /* timer tick */
+
+/* bt.c: USB Bluetooth HCI transport (WP-304) */
+bool bt_is_device(struct usb_dev *d, uint8_t if_cls, uint8_t if_sub, uint8_t if_proto);
+int bt_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_evt, uint8_t ep_evt_addr, uint8_t ep_evt_mps,
+              struct usb_ep *ep_acl_in, struct usb_ep *ep_acl_out);
+void bt_detach(struct usb_dev *d);
+void bt_drain(void);
+void bt_publish(void);
+void bt_init(void);

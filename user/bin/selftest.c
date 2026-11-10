@@ -1685,7 +1685,21 @@ static void test_hwcompat(void) {
     int tfd = open("/proc/touchpad", O_RDONLY);
     if (tfd < 0) { test_fail("universal hardware compatibility db", "/proc/touchpad missing"); return; }
     close(tfd);
-    test_pass("universal hardware compatibility db (/proc/hwcompat, /proc/gpu, /proc/touchpad)");
+    int bfd = open("/proc/bluetooth", O_RDONLY);
+    if (bfd < 0) { test_fail("universal hardware compatibility db", "/proc/bluetooth missing"); return; }
+    ssize_t bn = read(bfd, buf, sizeof(buf) - 1);
+    close(bfd);
+    if (bn <= 0) { test_fail("universal hardware compatibility db", "/proc/bluetooth empty"); return; }
+    buf[bn] = '\0';
+    if (!strstr(buf, "LumOS Bluetooth HCI Subsystem") || !strstr(buf, "Supported USB/M.2 Models : 30")) {
+        test_fail("universal hardware compatibility db", "/proc/bluetooth malformed");
+        return;
+    }
+    if (run_prog("/bin/btctl", 5000) != 0) {
+        test_fail("universal hardware compatibility db", "/bin/btctl failed");
+        return;
+    }
+    test_pass("universal hardware compatibility db (/proc/hwcompat, /proc/gpu, /proc/touchpad, /proc/bluetooth)");
 }
 
 int main(int argc, char **argv) {

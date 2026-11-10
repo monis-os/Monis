@@ -99,7 +99,8 @@ struct xep {
     uint8_t type;                       /* USB_EP_BULK / USB_EP_INT / 0 = control */
     uint8_t dci;
     uint16_t mps;
-    void *hid;                          /* interrupt endpoint feeding the HID layer */
+    void *hid;                          /* interrupt endpoint feeding the HID/BT layer */
+    void (*int_cb)(void *ctx, const uint8_t *data, int len);
     uint8_t *ibuf;
     uint64_t ibuf_phys;
     uint8_t ilen;
@@ -285,7 +286,10 @@ static void ev_handle(struct xhci *x, volatile struct xtrb *e)
         if (ep->hid) {
             if (cc == CC_SUCCESS || cc == CC_SHORT) {
                 int n = (int)ep->ilen - (int)(d2 & 0xFFFFFF);
-                hid_input(ep->hid, ep->ibuf, n < 0 ? 0 : n);
+                if (ep->int_cb)
+                    ep->int_cb(ep->hid, ep->ibuf, n < 0 ? 0 : n);
+                else
+                    hid_input(ep->hid, ep->ibuf, n < 0 ? 0 : n);
                 int_requeue(x, s, ep, slot);
             } else {
                 ep->err = cc;
@@ -795,22 +799,31 @@ void xhci_ep_reset(struct usb_dev *d, struct usb_ep *uep)
     unlock(x);
 }
 
-int xhci_int_start(struct usb_dev *d, struct usb_ep *uep, void *ctx, uint8_t len)
+int xhci_int_start_cb(struct usb_dev *d, struct usb_ep *uep, void *ctx, uint8_t len,
+                      void (*cb)(void *ctx, const uint8_t *data, int len))
 {
     struct xhci *x = d->xhc;
     struct xep *ep = (struct xep *)uep;
     struct xslot *s = &x->slot[d->slot];
-    if (!ep || len > 64)
+    if (!ep || !len)
         return -1;
     ep->ibuf = page_alloc(&ep->ibuf_phys);
     if (!ep->ibuf)
         return -1;
     ep->ilen = len;
     ep->hid = ctx;
+    ep->int_cb = cb;
     lock(x);
     int_requeue(x, s, ep, d->slot);
     unlock(x);
     return 0;
+}
+
+int xhci_int_start(struct usb_dev *d, struct usb_ep *uep, void *ctx, uint8_t len)
+{
+    if (len > 64)
+        return -1;
+    return xhci_int_start_cb(d, uep, ctx, len, hid_input);
 }
 
 void xhci_free_device(struct usb_dev *d)
@@ -823,8 +836,10 @@ void xhci_free_device(struct usb_dev *d)
     if (!s->used)
         return;
     lock(x);
-    for (int i = 0; i < 32; i++)
+    for (int i = 0; i < 32; i++) {
         s->ep[i].hid = NULL;
+        s->ep[i].int_cb = NULL;
+    }
     if (!x->dead)
         xcmd(x, 0, 0, 0, (CMD_DISABLE_SLOT << 10) | ((uint32_t)slot << 24), NULL);
     x->dcbaa[slot] = 0;

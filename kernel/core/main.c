@@ -269,6 +269,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
         boot_warn("USB: xHCI driver disabled by the noxhci boot option");
     else
         xhci_init_all();                /* WP-233 */
+    bt_init();                          /* WP-304: USB Bluetooth HCI subsystem (/proc/bluetooth) */
     usb_publish();
     persist_init();
     gui_bootscreen(650);
