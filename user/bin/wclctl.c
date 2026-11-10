@@ -225,10 +225,150 @@ static int run_stage2_demo(void)
     return 0;
 }
 
+/* Build and run a Stage 3 PE32+ executable that exercises ADVAPI32.dll
+ * (RegOpenKeyExA, RegQueryValueExA for "CurrentVersion" -> "10.0") and
+ * USER32.dll / GDI32.dll (CreateWindowExA, GetDC, FillRect, DestroyWindow). */
+static int run_stage3_demo(void)
+{
+    uint8_t pe[1536];
+    memset(pe, 0, sizeof(pe));
+
+    pe[0] = 'M';
+    pe[1] = 'Z';
+    *(uint32_t *)(pe + 0x3C) = 0x40;
+
+    *(uint32_t *)(pe + 0x40) = 0x00004550U;
+    *(uint16_t *)(pe + 0x44) = 0x8664U;
+    *(uint16_t *)(pe + 0x46) = 1;
+    *(uint16_t *)(pe + 0x54) = 240;
+    *(uint16_t *)(pe + 0x56) = 0x0022U;
+
+    uint8_t *opt = pe + 0x58;
+    *(uint16_t *)(opt + 0x00) = 0x020BU;
+    *(uint32_t *)(opt + 0x10) = 0x1000U;
+    *(uint32_t *)(opt + 0x14) = 0x1000U;
+    *(uint64_t *)(opt + 0x18) = 0x0000000140000000ULL;
+    *(uint32_t *)(opt + 0x20) = 0x1000U;
+    *(uint32_t *)(opt + 0x24) = 0x0200U;
+    *(uint32_t *)(opt + 0x38) = 0x2000U;
+    *(uint32_t *)(opt + 0x3C) = 0x0200U;
+    *(uint16_t *)(opt + 0x44) = 2;          /* IMAGE_SUBSYSTEM_WINDOWS_GUI */
+    *(uint32_t *)(opt + 0x6C) = 16;
+    *(uint32_t *)(opt + 0x78) = 0x1100U;
+    *(uint32_t *)(opt + 0x7C) = 40U;
+
+    uint8_t *sh = pe + 0x148;
+    memcpy(sh, ".text\0\0\0", 8);
+    *(uint32_t *)(sh + 0x08) = 0x0400U;
+    *(uint32_t *)(sh + 0x0C) = 0x1000U;
+    *(uint32_t *)(sh + 0x10) = 0x0400U;
+    *(uint32_t *)(sh + 0x14) = 0x0200U;
+    *(uint32_t *)(sh + 0x24) = 0xE0000020U;
+
+    static const uint8_t code[] = {
+        0x48, 0x83, 0xEC, 0x48,                                 /* sub rsp, 0x48 */
+        0xB9, 0x02, 0x00, 0x00, 0x80,                           /* mov ecx, HKEY_LOCAL_MACHINE */
+        0x48, 0x8D, 0x15, 0xF0, 0x02, 0x00, 0x00,               /* lea rdx, [0x1300] */
+        0x45, 0x31, 0xC0,                                       /* xor r8d, r8d */
+        0x45, 0x31, 0xC9,                                       /* xor r9d, r9d */
+        0x48, 0x8D, 0x05, 0x73, 0x03, 0x00, 0x00,               /* lea rax, [0x1390] (&hKey) */
+        0x48, 0x89, 0x44, 0x24, 0x20,                           /* mov [rsp+0x20], rax */
+        0xFF, 0x15, 0x58, 0x01, 0x00, 0x00,                     /* call [RegOpenKeyExA] (0x1180) */
+        0xB9, 0x01, 0x50, 0x00, 0x00,                           /* mov ecx, 0x5001 */
+        0x48, 0x8D, 0x15, 0x0C, 0x03, 0x00, 0x00,               /* lea rdx, [0x1340] ("CurrentVersion") */
+        0x45, 0x31, 0xC0,                                       /* xor r8d, r8d */
+        0x45, 0x31, 0xC9,                                       /* xor r9d, r9d */
+        0x48, 0x8D, 0x05, 0x5F, 0x03, 0x00, 0x00,               /* lea rax, [0x13A0] (valBuf) */
+        0x48, 0x89, 0x44, 0x24, 0x20,                           /* mov [rsp+0x20], rax */
+        0x48, 0x8D, 0x05, 0x4B, 0x03, 0x00, 0x00,               /* lea rax, [0x1398] (&cbData) */
+        0x48, 0x89, 0x44, 0x24, 0x28,                           /* mov [rsp+0x28], rax */
+        0xFF, 0x15, 0x30, 0x01, 0x00, 0x00,                     /* call [RegQueryValueExA] (0x1188) */
+        0x80, 0x3D, 0x41, 0x03, 0x00, 0x00, 0x31,               /* cmp byte ptr [0x13A0], '1' */
+        0x74, 0x07,                                             /* je +7 (0x1068) */
+        0xB9, 0x5C, 0x00, 0x00, 0x00,                           /* mov ecx, 92 */
+        0xEB, 0x51,                                             /* jmp 0x10B9 */
+        0x31, 0xC9,                                             /* xor ecx, ecx */
+        0x31, 0xD2,                                             /* xor edx, edx */
+        0x4C, 0x8D, 0x05, 0xED, 0x02, 0x00, 0x00,               /* lea r8, [0x1360] ("WCL Win32 Window") */
+        0x45, 0x31, 0xC9,                                       /* xor r9d, r9d */
+        0xC7, 0x44, 0x24, 0x30, 0x80, 0x00, 0x00, 0x00,         /* mov dword ptr [rsp+0x30], 128 */
+        0xC7, 0x44, 0x24, 0x38, 0x80, 0x00, 0x00, 0x00,         /* mov dword ptr [rsp+0x38], 128 */
+        0xFF, 0x15, 0x0C, 0x01, 0x00, 0x00,                     /* call [CreateWindowExA] (0x1198) */
+        0x48, 0x89, 0xC3,                                       /* mov rbx, rax */
+        0x48, 0x89, 0xD9,                                       /* mov rcx, rbx */
+        0xFF, 0x15, 0x08, 0x01, 0x00, 0x00,                     /* call [GetDC] (0x11A0) */
+        0x48, 0x89, 0xC1,                                       /* mov rcx, rax */
+        0x48, 0x8D, 0x15, 0xDE, 0x02, 0x00, 0x00,               /* lea rdx, [0x1380] (&RECT) */
+        0x45, 0x31, 0xC0,                                       /* xor r8d, r8d */
+        0xFF, 0x15, 0xFD, 0x00, 0x00, 0x00,                     /* call [FillRect] (0x11A8) */
+        0x48, 0x89, 0xD9,                                       /* mov rcx, rbx */
+        0xFF, 0x15, 0xFC, 0x00, 0x00, 0x00,                     /* call [DestroyWindow] (0x11B0) */
+        0xB9, 0x58, 0x00, 0x00, 0x00,                           /* mov ecx, 88 */
+        0xFF, 0x15, 0x09, 0x01, 0x00, 0x00,                     /* call [ExitProcess] (0x11C8) */
+        0xCC
+    };
+    memcpy(pe + 0x200, code, sizeof(code));
+
+    uint8_t *imp0 = pe + 0x300;
+    *(uint32_t *)(imp0 + 0x00) = 0x1128U;
+    *(uint32_t *)(imp0 + 0x0C) = 0x1200U;
+    *(uint32_t *)(imp0 + 0x10) = 0x1180U;
+
+    uint32_t hints[10] = {
+        0x1210U, 0x1222U, 0x1238U, 0x1248U, 0x125AU,
+        0x1264U, 0x1270U, 0x1280U, 0x1294U, 0x12A0U
+    };
+    for (int i = 0; i < 10; i++) {
+        *(uint64_t *)(pe + 0x328 + i * 8) = hints[i];
+        *(uint64_t *)(pe + 0x380 + i * 8) = hints[i];
+    }
+
+    memcpy(pe + 0x400, "ADVAPI32.dll", 13);
+    memcpy(pe + 0x412, "RegOpenKeyExA", 14);
+    memcpy(pe + 0x424, "RegQueryValueExA", 17);
+    memcpy(pe + 0x43A, "RegCloseKey", 12);
+    memcpy(pe + 0x44A, "CreateWindowExA", 16);
+    memcpy(pe + 0x45C, "GetDC", 6);
+    memcpy(pe + 0x466, "FillRect", 9);
+    memcpy(pe + 0x472, "DestroyWindow", 14);
+    memcpy(pe + 0x482, "CreateSolidBrush", 17);
+    memcpy(pe + 0x496, "SetPixel", 9);
+    memcpy(pe + 0x4A2, "ExitProcess", 12);
+
+    memcpy(pe + 0x500, "Software\\Microsoft\\Windows NT\\CurrentVersion", 45);
+    memcpy(pe + 0x540, "CurrentVersion", 15);
+    memcpy(pe + 0x560, "WCL Win32 Window", 17);
+    int32_t rc[4] = { 0, 0, 64, 64 };
+    memcpy(pe + 0x580, rc, sizeof(rc));
+    *(uint32_t *)(pe + 0x598) = 32U;
+
+    const char *exe = "/tmp/wcl_stage3.exe";
+    int fd = open(exe, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (fd < 0 || write(fd, pe, sizeof(pe)) != (ssize_t)sizeof(pe)) {
+        if (fd >= 0) close(fd);
+        return 1;
+    }
+    close(fd);
+
+    int pid = fork();
+    if (pid == 0) {
+        char *argv[] = { (char *)exe, NULL };
+        execv(exe, argv);
+        _exit(127);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    unlink(exe);
+    int code_out = (status > 255) ? WEXITSTATUS(status) : status;
+    return (code_out == 88) ? 0 : 5;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && strcmp(argv[1], "--selftest") == 0) {
         int r = run_stage2_demo();
+        if (r == 0)
+            r = run_stage3_demo();
         if (r == 0)
             show_status();
         return r;

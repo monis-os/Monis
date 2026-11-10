@@ -56,6 +56,30 @@ struct vma;
 #define WCL_API_DELETE_CRIT_SECT      38
 #define WCL_API_GET_ENV_VAR_A         39
 #define WCL_API_MESSAGE_BOX_A         40
+/* Stage 3: ADVAPI32 Registry + USER32/GDI32 Windowing & Drawing Bridge (WP-308) */
+#define WCL_API_REG_OPEN_KEY_EX_A     41
+#define WCL_API_REG_CREATE_KEY_EX_A   42
+#define WCL_API_REG_QUERY_VALUE_EX_A  43
+#define WCL_API_REG_SET_VALUE_EX_A    44
+#define WCL_API_REG_CLOSE_KEY         45
+#define WCL_API_REGISTER_CLASS_EX_A   46
+#define WCL_API_CREATE_WINDOW_EX_A    47
+#define WCL_API_SHOW_WINDOW           48
+#define WCL_API_UPDATE_WINDOW         49
+#define WCL_API_DESTROY_WINDOW        50
+#define WCL_API_PEEK_MESSAGE_A        51
+#define WCL_API_GET_MESSAGE_A         52
+#define WCL_API_TRANSLATE_MESSAGE     53
+#define WCL_API_DISPATCH_MESSAGE_A    54
+#define WCL_API_POST_QUIT_MESSAGE     55
+#define WCL_API_DEF_WINDOW_PROC_A     56
+#define WCL_API_GET_DC                57
+#define WCL_API_RELEASE_DC            58
+#define WCL_API_CREATE_SOLID_BRUSH    59
+#define WCL_API_DELETE_OBJECT         60
+#define WCL_API_FILL_RECT             61
+#define WCL_API_SET_PIXEL             62
+#define WCL_API_TEXT_OUT_A            63
 #define WCL_API_MAX                   64
 
 struct wcl_image {

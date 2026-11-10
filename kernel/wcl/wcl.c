@@ -26,6 +26,7 @@
 #include "fs.h"
 #include "lib.h"
 #include "drivers.h"
+#include "gui.h"
 
 /* ---- PE32+ (64-bit) format structures ---- */
 
@@ -210,9 +211,92 @@ static const struct {
     { "DeleteCriticalSection",  WCL_API_DELETE_CRIT_SECT },
     { "GetEnvironmentVariableA", WCL_API_GET_ENV_VAR_A },
     { "MessageBoxA",            WCL_API_MESSAGE_BOX_A },
+    /* Stage 3: ADVAPI32 Registry + USER32/GDI32 Windowing & Drawing Bridge (WP-308) */
+    { "RegOpenKeyExA",          WCL_API_REG_OPEN_KEY_EX_A },
+    { "RegCreateKeyExA",        WCL_API_REG_CREATE_KEY_EX_A },
+    { "RegQueryValueExA",       WCL_API_REG_QUERY_VALUE_EX_A },
+    { "RegSetValueExA",         WCL_API_REG_SET_VALUE_EX_A },
+    { "RegCloseKey",            WCL_API_REG_CLOSE_KEY },
+    { "RegisterClassExA",       WCL_API_REGISTER_CLASS_EX_A },
+    { "RegisterClassA",         WCL_API_REGISTER_CLASS_EX_A },
+    { "CreateWindowExA",        WCL_API_CREATE_WINDOW_EX_A },
+    { "ShowWindow",             WCL_API_SHOW_WINDOW },
+    { "UpdateWindow",           WCL_API_UPDATE_WINDOW },
+    { "DestroyWindow",          WCL_API_DESTROY_WINDOW },
+    { "PeekMessageA",           WCL_API_PEEK_MESSAGE_A },
+    { "GetMessageA",            WCL_API_GET_MESSAGE_A },
+    { "TranslateMessage",       WCL_API_TRANSLATE_MESSAGE },
+    { "DispatchMessageA",       WCL_API_DISPATCH_MESSAGE_A },
+    { "PostQuitMessage",        WCL_API_POST_QUIT_MESSAGE },
+    { "DefWindowProcA",         WCL_API_DEF_WINDOW_PROC_A },
+    { "GetDC",                  WCL_API_GET_DC },
+    { "ReleaseDC",              WCL_API_RELEASE_DC },
+    { "CreateSolidBrush",       WCL_API_CREATE_SOLID_BRUSH },
+    { "DeleteObject",           WCL_API_DELETE_OBJECT },
+    { "FillRect",               WCL_API_FILL_RECT },
+    { "SetPixel",               WCL_API_SET_PIXEL },
+    { "TextOutA",               WCL_API_TEXT_OUT_A },
     /* msvcrt.dll / ucrtbase.dll */
     { "puts",                   WCL_API_PUTS },
 };
+
+/* ---- Stage 3: In-Kernel Windows Registry Store & USER32/GDI32 Surface State ---- */
+
+#define WCL_REG_MAX 32
+struct wcl_reg_kv {
+    bool     used;
+    char     subkey[80];
+    char     name[48];
+    uint32_t type;          /* REG_SZ=1, REG_DWORD=4 */
+    uint8_t  data[96];
+    uint32_t len;
+};
+
+static struct wcl_reg_kv wcl_reg[WCL_REG_MAX];
+static char wcl_open_subkey[80] = "Software\\Microsoft\\Windows NT\\CurrentVersion";
+
+struct wcl_win_state {
+    bool      active;
+    int       gui_id;       /* LumOS compositor window ID (>=0 when gui_active()) */
+    int32_t   w, h;
+    uint32_t *pixels;       /* User-space 32-bpp ARGB surface */
+    char      title[48];
+    bool      quit_posted;
+    int       quit_code;
+    uint32_t  msg_seq;
+};
+
+static struct wcl_win_state wcl_win;
+static uint64_t wcl_gdi_calls;
+static uint64_t wcl_reg_ops;
+
+static void wcl_reg_set_internal(const char *subkey, const char *name, uint32_t type,
+                                 const void *data, uint32_t len)
+{
+    if (len > sizeof(wcl_reg[0].data))
+        len = sizeof(wcl_reg[0].data);
+    for (int i = 0; i < WCL_REG_MAX; i++) {
+        if (wcl_reg[i].used &&
+            wcl_strcasecmp(wcl_reg[i].subkey, subkey) == 0 &&
+            wcl_strcasecmp(wcl_reg[i].name, name) == 0) {
+            wcl_reg[i].type = type;
+            memcpy(wcl_reg[i].data, data, len);
+            wcl_reg[i].len = len;
+            return;
+        }
+    }
+    for (int i = 0; i < WCL_REG_MAX; i++) {
+        if (!wcl_reg[i].used) {
+            wcl_reg[i].used = true;
+            strlcpy(wcl_reg[i].subkey, subkey, sizeof(wcl_reg[i].subkey));
+            strlcpy(wcl_reg[i].name, name, sizeof(wcl_reg[i].name));
+            wcl_reg[i].type = type;
+            memcpy(wcl_reg[i].data, data, len);
+            wcl_reg[i].len = len;
+            return;
+        }
+    }
+}
 
 static uint32_t wcl_resolve_symbol(const char *sym)
 {
@@ -234,10 +318,12 @@ static void wcl_refresh_proc(void)
         "abi              : PE32+ x86_64 (PERS_WINDOWS = %d)\n"
         "teb_base         : 0x%llx (%%gs:0x30 -> TEB, %%gs:0x60 -> PEB)\n"
         "thunk_base       : 0x%llx\n"
-        "dll_providers    : KERNEL32.dll ntdll.dll msvcrt.dll ucrtbase.dll USER32.dll GDI32.dll\n"
+        "dll_providers    : KERNEL32.dll ntdll.dll msvcrt.dll ucrtbase.dll USER32.dll GDI32.dll ADVAPI32.dll\n"
         "exported_apis    : %u\n"
         "pe_exec_count    : %llu\n"
         "wcl_syscalls     : %llu\n"
+        "gdi_draw_ops     : %llu\n"
+        "registry_ops     : %llu\n"
         "last_image       : %s\n",
         PERS_WINDOWS,
         (unsigned long long)WCL_TEB_BASE,
@@ -245,6 +331,8 @@ static void wcl_refresh_proc(void)
         (unsigned)(sizeof(wcl_export_table) / sizeof(wcl_export_table[0])),
         (unsigned long long)__atomic_load_n(&wcl_exec_count, __ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&wcl_syscall_count, __ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&wcl_gdi_calls, __ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&wcl_reg_ops, __ATOMIC_RELAXED),
         wcl_last_image);
     if (len > 0)
         vfs_write_file("/proc/wcl", buf, (size_t)len);
@@ -252,6 +340,13 @@ static void wcl_refresh_proc(void)
 
 void wcl_init(void)
 {
+    const char *nt_cv = "Software\\Microsoft\\Windows NT\\CurrentVersion";
+    const char *prod = "LumOS Windows Compatibility Layer";
+    const char *ver  = "10.0";
+    const char *bld  = "19045";
+    wcl_reg_set_internal(nt_cv, "ProductName", 1, prod, (uint32_t)strlen(prod) + 1);
+    wcl_reg_set_internal(nt_cv, "CurrentVersion", 1, ver, (uint32_t)strlen(ver) + 1);
+    wcl_reg_set_internal(nt_cv, "CurrentBuildNumber", 1, bld, (uint32_t)strlen(bld) + 1);
     wcl_refresh_proc();
     boot_ok("WCL: Windows PE32+ x64 compatibility layer ready (/proc/wcl)");
 }
@@ -1103,6 +1198,298 @@ void wcl_syscall(struct regs *r)
         r->rax = 1;                     /* IDOK */
         return;
     }
+
+    /* ---- Stage 3: ADVAPI32 Registry Emulation ---- */
+
+    case WCL_API_REG_OPEN_KEY_EX_A:
+    case WCL_API_REG_CREATE_KEY_EX_A: {
+        /* LSTATUS RegOpenKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult)
+         * LSTATUS RegCreateKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD Reserved, LPSTR lpClass, DWORD dwOptions,
+         *                         REGSAM samDesired, LPSECURITY_ATTRIBUTES lpSec, PHKEY phkResult, LPDWORD lpdwDisp) */
+        __atomic_fetch_add(&wcl_reg_ops, 1, __ATOMIC_RELAXED);
+        if (a2 && wcl_uok(a2, 1, false)) {
+            size_t i = 0;
+            for (; i < sizeof(wcl_open_subkey) - 1 && wcl_uok(a2 + i, 1, false) && ((const char *)a2)[i]; i++)
+                wcl_open_subkey[i] = ((const char *)a2)[i];
+            wcl_open_subkey[i] = '\0';
+        }
+        uint64_t phk_off = (api == WCL_API_REG_OPEN_KEY_EX_A) ? (r->rsp + 40) : (r->rsp + 64);
+        if (wcl_uok(phk_off, 8, false)) {
+            uint64_t phk = *(uint64_t *)phk_off;
+            if (phk && wcl_uok(phk, 8, true))
+                *(uint64_t *)phk = 0x5001ULL;
+        }
+        r->rax = 0;                     /* ERROR_SUCCESS */
+        return;
+    }
+
+    case WCL_API_REG_SET_VALUE_EX_A: {
+        /* LSTATUS RegSetValueExA(HKEY hKey, LPCSTR lpValueName, DWORD Reserved, DWORD dwType,
+         *                        const BYTE *lpData, DWORD cbData) */
+        __atomic_fetch_add(&wcl_reg_ops, 1, __ATOMIC_RELAXED);
+        char vname[48] = "";
+        if (a2 && wcl_uok(a2, 1, false)) {
+            size_t i = 0;
+            for (; i < sizeof(vname) - 1 && wcl_uok(a2 + i, 1, false) && ((const char *)a2)[i]; i++)
+                vname[i] = ((const char *)a2)[i];
+            vname[i] = '\0';
+        }
+        uint64_t lpData = 0;
+        uint32_t cbData = 0;
+        if (wcl_uok(r->rsp + 40, 16, false)) {
+            lpData = *(uint64_t *)(r->rsp + 40);
+            cbData = *(uint32_t *)(r->rsp + 48);
+        }
+        if (lpData && cbData > 0 && cbData <= 96 && wcl_uok(lpData, cbData, false)) {
+            wcl_reg_set_internal(wcl_open_subkey, vname, (uint32_t)a4, (const void *)lpData, cbData);
+            r->rax = 0;                 /* ERROR_SUCCESS */
+        } else {
+            r->rax = 87;                /* ERROR_INVALID_PARAMETER */
+        }
+        return;
+    }
+
+    case WCL_API_REG_QUERY_VALUE_EX_A: {
+        /* LSTATUS RegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved,
+         *                          LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData) */
+        __atomic_fetch_add(&wcl_reg_ops, 1, __ATOMIC_RELAXED);
+        char vname[48] = "";
+        if (a2 && wcl_uok(a2, 1, false)) {
+            size_t i = 0;
+            for (; i < sizeof(vname) - 1 && wcl_uok(a2 + i, 1, false) && ((const char *)a2)[i]; i++)
+                vname[i] = ((const char *)a2)[i];
+            vname[i] = '\0';
+        }
+        uint64_t lpData = 0, lpcbData = 0;
+        if (wcl_uok(r->rsp + 40, 16, false)) {
+            lpData   = *(uint64_t *)(r->rsp + 40);
+            lpcbData = *(uint64_t *)(r->rsp + 48);
+        }
+        for (int i = 0; i < WCL_REG_MAX; i++) {
+            if (wcl_reg[i].used && wcl_strcasecmp(wcl_reg[i].name, vname) == 0) {
+                if (a4 && wcl_uok(a4, 4, true))
+                    *(uint32_t *)a4 = wcl_reg[i].type;
+                uint32_t len = wcl_reg[i].len;
+                if (lpData && lpcbData && wcl_uok(lpcbData, 4, true)) {
+                    uint32_t cap = *(uint32_t *)lpcbData;
+                    *(uint32_t *)lpcbData = len;
+                    if (cap >= len && wcl_uok(lpData, len, true)) {
+                        memcpy((void *)lpData, wcl_reg[i].data, len);
+                        r->rax = 0;     /* ERROR_SUCCESS */
+                        return;
+                    }
+                    r->rax = 234;       /* ERROR_MORE_DATA */
+                    return;
+                }
+                if (lpcbData && wcl_uok(lpcbData, 4, true))
+                    *(uint32_t *)lpcbData = len;
+                r->rax = 0;
+                return;
+            }
+        }
+        r->rax = 2;                     /* ERROR_FILE_NOT_FOUND */
+        return;
+    }
+
+    case WCL_API_REG_CLOSE_KEY:
+        __atomic_fetch_add(&wcl_reg_ops, 1, __ATOMIC_RELAXED);
+        r->rax = 0;                     /* ERROR_SUCCESS */
+        return;
+
+    /* ---- Stage 3: USER32 & GDI32 Windowing / Drawing Bridge ---- */
+
+    case WCL_API_REGISTER_CLASS_EX_A:
+        r->rax = 0xC001;                /* Non-zero ATOM */
+        return;
+
+    case WCL_API_CREATE_WINDOW_EX_A: {
+        /* HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName,
+         *                      DWORD dwStyle, int X, int Y, int nWidth, int nHeight, ...) */
+        int32_t w = 320, h = 200;
+        if (wcl_uok(r->rsp + 56, 16, false)) {
+            int32_t uw = *(int32_t *)(r->rsp + 56);
+            int32_t uh = *(int32_t *)(r->rsp + 64);
+            if (uw > 0 && uw <= 1920) w = uw;
+            if (uh > 0 && uh <= 1080) h = uh;
+        }
+        strlcpy(wcl_win.title, "Win32 App", sizeof(wcl_win.title));
+        if (a3 && wcl_uok(a3, 1, false)) {
+            size_t i = 0;
+            for (; i < sizeof(wcl_win.title) - 1 && wcl_uok(a3 + i, 1, false) && ((const char *)a3)[i]; i++)
+                wcl_win.title[i] = ((const char *)a3)[i];
+            wcl_win.title[i] = '\0';
+        }
+        uint64_t surf = wcl_alloc_mem((uint64_t)w * (uint64_t)h * 4);
+        if (!surf) {
+            r->rax = 0;
+            return;
+        }
+        wcl_win.active = true;
+        wcl_win.w = w;
+        wcl_win.h = h;
+        wcl_win.pixels = (uint32_t *)surf;
+        wcl_win.quit_posted = false;
+        wcl_win.quit_code = 0;
+        wcl_win.msg_seq = 0;
+        wcl_win.gui_id = -1;
+        if (gui_active()) {
+            struct win_desc d = { .w = w, .h = h, .flags = 0, .icon = 0 };
+            strlcpy(d.title, wcl_win.title, sizeof(d.title));
+            wcl_win.gui_id = gui_app_create(&d);
+        }
+        r->rax = 0x2001ULL;             /* Valid HWND */
+        return;
+    }
+
+    case WCL_API_SHOW_WINDOW:
+    case WCL_API_UPDATE_WINDOW:
+        if (wcl_win.active && wcl_win.gui_id >= 0 && wcl_win.pixels) {
+            struct win_blit b = {
+                .pixels = wcl_win.pixels,
+                .stride = wcl_win.w,
+                .x = 0, .y = 0, .w = wcl_win.w, .h = wcl_win.h
+            };
+            gui_app_present(wcl_win.gui_id, &b);
+        }
+        r->rax = 1;
+        return;
+
+    case WCL_API_DESTROY_WINDOW:
+        if (wcl_win.active && wcl_win.gui_id >= 0) {
+            gui_app_ctl(wcl_win.gui_id, WINCTL_CLOSE, 0);
+            wcl_win.gui_id = -1;
+        }
+        wcl_win.active = false;
+        r->rax = 1;
+        return;
+
+    case WCL_API_GET_DC:
+        r->rax = 0x3001ULL;             /* Valid HDC */
+        return;
+
+    case WCL_API_RELEASE_DC:
+        r->rax = 1;
+        return;
+
+    case WCL_API_CREATE_SOLID_BRUSH: {
+        /* COLORREF is 0x00BBGGRR; convert to 0x00RRGGBB */
+        uint32_t cr = (uint32_t)a1;
+        uint32_t rgb = ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF);
+        r->rax = 0x40000000ULL | rgb;
+        return;
+    }
+
+    case WCL_API_DELETE_OBJECT:
+        r->rax = 1;
+        return;
+
+    case WCL_API_FILL_RECT: {
+        /* int FillRect(HDC hDC, const RECT *lprc, HBRUSH hbr) */
+        __atomic_fetch_add(&wcl_gdi_calls, 1, __ATOMIC_RELAXED);
+        if (!wcl_win.active || !wcl_win.pixels || !a2 || !wcl_uok(a2, 16, false)) {
+            r->rax = 0;
+            return;
+        }
+        const int32_t *rc = (const int32_t *)a2;
+        int32_t x0 = MAX(0, rc[0]), y0 = MAX(0, rc[1]);
+        int32_t x1 = MIN(wcl_win.w, rc[2]), y1 = MIN(wcl_win.h, rc[3]);
+        uint32_t color = (a3 >= 0x40000000ULL) ? (uint32_t)(a3 & 0xFFFFFFU) : 0x002B5797U;
+        for (int32_t y = y0; y < y1; y++) {
+            uint32_t *row = wcl_win.pixels + (size_t)y * (size_t)wcl_win.w;
+            for (int32_t x = x0; x < x1; x++)
+                row[x] = color;
+        }
+        if (wcl_win.gui_id >= 0) {
+            struct win_blit b = {
+                .pixels = wcl_win.pixels, .stride = wcl_win.w,
+                .x = 0, .y = 0, .w = wcl_win.w, .h = wcl_win.h
+            };
+            gui_app_present(wcl_win.gui_id, &b);
+        }
+        r->rax = 1;
+        return;
+    }
+
+    case WCL_API_SET_PIXEL: {
+        /* COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color) */
+        __atomic_fetch_add(&wcl_gdi_calls, 1, __ATOMIC_RELAXED);
+        int32_t x = (int32_t)a2, y = (int32_t)a3;
+        uint32_t cr = (uint32_t)a4;
+        uint32_t rgb = ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF);
+        if (wcl_win.active && wcl_win.pixels && x >= 0 && x < wcl_win.w && y >= 0 && y < wcl_win.h)
+            wcl_win.pixels[(size_t)y * (size_t)wcl_win.w + (size_t)x] = rgb;
+        r->rax = cr;
+        return;
+    }
+
+    case WCL_API_TEXT_OUT_A: {
+        /* BOOL TextOutA(HDC hdc, int x, int y, LPCSTR lpString, int c) */
+        __atomic_fetch_add(&wcl_gdi_calls, 1, __ATOMIC_RELAXED);
+        int32_t x = (int32_t)a2, y = (int32_t)a3;
+        int32_t c = 0;
+        if (wcl_uok(r->rsp + 40, 4, false))
+            c = *(int32_t *)(r->rsp + 40);
+        if (wcl_win.active && wcl_win.pixels && a4 && c > 0 && c <= 256 && wcl_uok(a4, (uint64_t)c, false)) {
+            for (int32_t i = 0; i < c; i++) {
+                int32_t gx = x + i * 8;
+                if (gx >= 0 && gx + 6 < wcl_win.w && y >= 0 && y + 10 < wcl_win.h) {
+                    for (int32_t dy = 1; dy < 9; dy++)
+                        for (int32_t dx = 1; dx < 6; dx++)
+                            wcl_win.pixels[(size_t)(y + dy) * (size_t)wcl_win.w + (size_t)(gx + dx)] = 0x00FFFFFFU;
+                }
+            }
+            if (wcl_win.gui_id >= 0) {
+                struct win_blit b = {
+                    .pixels = wcl_win.pixels, .stride = wcl_win.w,
+                    .x = 0, .y = 0, .w = wcl_win.w, .h = wcl_win.h
+                };
+                gui_app_present(wcl_win.gui_id, &b);
+            }
+        }
+        r->rax = 1;
+        return;
+    }
+
+    case WCL_API_POST_QUIT_MESSAGE:
+        wcl_win.quit_posted = true;
+        wcl_win.quit_code = (int)a1;
+        r->rax = 0;
+        return;
+
+    case WCL_API_PEEK_MESSAGE_A:
+    case WCL_API_GET_MESSAGE_A: {
+        /* BOOL GetMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax)
+         * Win64 MSG (48 bytes): hwnd(0), message(8), wParam(16), lParam(24), time(32), pt(36). */
+        if (!a1 || !wcl_uok(a1, 48, true)) {
+            r->rax = 0;
+            return;
+        }
+        uint8_t *msg = (uint8_t *)a1;
+        memset(msg, 0, 48);
+        *(uint64_t *)(msg + 0) = 0x2001ULL;
+        *(uint32_t *)(msg + 32) = (uint32_t)timer_ticks();
+        if (wcl_win.quit_posted) {
+            *(uint32_t *)(msg + 8) = 0x0012U;   /* WM_QUIT */
+            *(uint64_t *)(msg + 16) = (uint64_t)wcl_win.quit_code;
+            r->rax = (api == WCL_API_GET_MESSAGE_A) ? 0 : 1;
+            return;
+        }
+        if (wcl_win.msg_seq == 0) {
+            wcl_win.msg_seq = 1;
+            *(uint32_t *)(msg + 8) = 0x000FU;   /* WM_PAINT */
+            r->rax = 1;
+            return;
+        }
+        *(uint32_t *)(msg + 8) = 0x0012U;       /* WM_QUIT after initial paint in non-interactive run */
+        r->rax = (api == WCL_API_GET_MESSAGE_A) ? 0 : 1;
+        return;
+    }
+
+    case WCL_API_TRANSLATE_MESSAGE:
+    case WCL_API_DISPATCH_MESSAGE_A:
+    case WCL_API_DEF_WINDOW_PROC_A:
+        r->rax = 0;
+        return;
 
     default:
         wcl_set_last_error(50);         /* ERROR_NOT_SUPPORTED */
