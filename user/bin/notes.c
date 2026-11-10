@@ -181,11 +181,20 @@ static void move_vert(int dlines)
     caret_moved = 1;
 }
 
+/* WP-292: notes save themselves 1.5 s after the last keystroke, on losing focus, on Ctrl+S and on close. */
+static int64_t last_edit_ms;
+static int64_t saving_until;     /* show "Saving..." until this uptime */
+static void note_edit(void)
+{
+    modified = 1;
+    last_edit_ms = uptime_ms();
+}
+
 static void insert_text(const char *s, int n)
 {
     doc_insert(&D, cur, s, n);
     cur += n;
-    modified = 1;
+    note_edit();
     want_col = -1;
     caret_moved = 1;
 }
@@ -196,7 +205,7 @@ static void do_backspace(void)
         int p = utf8_prev(D.buf, cur);
         doc_delete(&D, p, cur - p);
         cur = p;
-        modified = 1;
+        note_edit();
         want_col = -1;
         caret_moved = 1;
     }
@@ -206,7 +215,7 @@ static void do_delete_fwd(void)
 {
     if (cur < D.len) {
         doc_delete(&D, cur, char_len_at(cur));
-        modified = 1;
+        note_edit();
         want_col = -1;
         caret_moved = 1;
     }
@@ -282,6 +291,19 @@ static int save_file(const char *p)
     return 0;
 }
 
+static int autosave_now(int force)
+{
+    if (!modified && !force)
+        return 0;
+    saving_until = uptime_ms() + 700;
+    if (save_file(path) < 0) {
+        snprintf(status_err, sizeof(status_err), T("Error saving file"));
+        return -1;
+    }
+    status_err[0] = 0;
+    return 0;
+}
+
 static const char *basename_of(const char *p)
 {
     const char *b = strrchr(p, '/');
@@ -291,7 +313,7 @@ static const char *basename_of(const char *p)
 static void update_title(struct window *w)
 {
     char t[300];
-    snprintf(t, sizeof(t), T("%s%s - Notes"), modified ? "*" : "", basename_of(path));
+    snprintf(t, sizeof(t), T("%s%s - Notes"), "", basename_of(path));
     if (strcmp(t, last_title) != 0) {
         win_set_title(w, t);
         strncpy(last_title, t, sizeof(last_title) - 1);
@@ -301,6 +323,7 @@ static void update_title(struct window *w)
 
 static void do_new(void)
 {
+    autosave_now(0);
     doc_reset(&D);
     strcpy(path, "/home/notes.txt");
     strcpy(path_edit, path);
@@ -315,6 +338,7 @@ static void do_open(const char *p)
 {
     if (!p || !p[0])
         return;
+    autosave_now(0);
     strncpy(path, p, sizeof(path) - 1);
     path[sizeof(path) - 1] = 0;
     strncpy(path_edit, path, sizeof(path_edit) - 1);
@@ -341,14 +365,6 @@ static void draw(struct ui *ui)
     bx += 68;
     if (ui_button(ui, ID_NEW, bnew, T("New"), false))
         do_new();
-    struct rect bsave = { bx, 6, 60, 28 };
-    bx += 68;
-    if (ui_button(ui, ID_SAVE, bsave, T("Save"), true)) {
-        if (save_file(path) < 0)
-            snprintf(status_err, sizeof(status_err), T("Error saving file"));
-        else
-            status_err[0] = 0;
-    }
 
     struct rect bopen = { ww - 76, 6, 66, 28 };
     struct rect fpath = { bx, 6, bopen.x - bx - 10, 28 };
@@ -395,10 +411,7 @@ static void draw(struct ui *ui)
     /* editing input only reaches the text area when the path box isn't focused */
     int k = ui->modal ? 0 : ui->key;
     if (k == 19) {                             /* Ctrl+S */
-        if (save_file(path) < 0)
-            snprintf(status_err, sizeof(status_err), T("Error saving file"));
-        else
-            status_err[0] = 0;
+        autosave_now(1);
     } else if (k == 14) {                      /* Ctrl+N */
         do_new();
     } else if (k == 15) {                      /* Ctrl+O */
@@ -517,34 +530,22 @@ static void draw(struct ui *ui)
     char cc[32];
     snprintf(cc, sizeof(cc), T("%d chars"), utf8_count(D.buf, D.len));
     text_draw(s, 160, ty, &font_ui, cc, UI_DIM);
-    const char *msg = status_err[0] ? status_err : (modified ? T("Unsaved changes") : T("Saved"));
+    const char *msg = status_err[0] ? status_err : (uptime_ms() < saving_until ? T("Saving...") : T("Saved"));
     uint32_t mc = status_err[0] ? UI_DANGER : UI_DIM;
     text_draw(s, ww - 10 - text_width(&font_ui, msg), ty, &font_ui, msg, mc);
 
-    /* modal sheet: "Save changes?" / save errors (docs/design/rail.md #8) */
+    /* closing: the note is saved first; only a real failure shows a dialog */
     if (want_close == 1 && !dlg.open) {
-        char body[320];
-        snprintf(body, sizeof(body), T("Do you want to save the changes you made to \"%s\"?"), basename_of(path));
-        dlg_mode = 0;
-        ui_dialog_show(ui, &dlg, T("Save changes?"), body, T("Save"), T("Don't save"), T("Cancel"));
-        want_close = 2;
-    }
-    int dr = ui_dialog_run(ui, &dlg);
-    if (dr && dlg_mode == 0) {
         want_close = 0;
-        if (dr == 1) {
-            if (save_file(path) == 0) {
-                closing_done = 1;
-            } else {
-                dlg_mode = 1;
-                ui_dialog_show(ui, &dlg, T("Couldn't save"), T("The file couldn't be saved. Check that the location exists and has room."), T("OK"), NULL, NULL);
-            }
-        } else if (dr == 2) {
+        if (autosave_now(0) == 0) {
             closing_done = 1;
+        } else {
+            dlg_mode = 1;
+            ui_dialog_show(ui, &dlg, T("Couldn't save"), T("The file couldn't be saved. Check that the location exists and has room."), T("OK"), NULL, NULL);
         }
-    } else if (dr) {
-        dlg_mode = 0;
     }
+    if (ui_dialog_run(ui, &dlg))
+        dlg_mode = 0;
 
     update_title(w);
 }
@@ -574,7 +575,7 @@ int main(int argc, char **argv)
 
     for (;;) {
         struct win_event ev;
-        int r = win_wait(&w, &ev, ui_timeout(&ui, 530));
+        int r = win_wait(&w, &ev, (modified || uptime_ms() < saving_until) ? 100 : ui_timeout(&ui, 530));
         if (r < 0)
             break;
         if (r > 0 && ev.type == WEV_CLOSE) {
@@ -582,6 +583,10 @@ int main(int argc, char **argv)
                 break;
             want_close = 1;
         }
+        if (r > 0 && ev.type == WEV_FOCUS && !ev.x)
+            autosave_now(0);
+        if (modified && uptime_ms() - last_edit_ms >= 1500)
+            autosave_now(0);
         if (r > 0) {
             if (ev.type == WEV_KEY)
                 blink = 1;           /* caret stays solid while typing, like Notepad */

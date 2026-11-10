@@ -19,6 +19,8 @@ No LumOS partition	LumOS bölümü yok
 %llu MB used of %llu MB   |   %u files saved	%llu MB / %llu MB kullanılıyor   |   %u dosya kaydedildi
 You have unsaved changes	Kaydedilmemiş değişiklikleriniz var
 All changes are saved	Tüm değişiklikler kaydedildi
+Saving...	Kaydediliyor...
+Could not save to the USB drive, retrying	USB sürücüye kaydedilemedi, yeniden deneniyor
 Save now	Şimdi kaydet
 Memory	Bellek
 %llu MB in use of %llu MB	%llu MB / %llu MB kullanımda

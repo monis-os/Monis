@@ -742,3 +742,8 @@ clean:
 > rm -rf $(B)
 
 -include $(KERNEL_OBJ:.o=.d) $(LIBC_OBJ:.o=.d) $(PROGS:%=$(B)/user/bin/%.c.d) $(KSHARED_OBJ:.o=.d) $(LIBGUI_OBJ:.o=.d) $(NETSURF_OBJ:.o=.d) $(NETSURF_CORE_OBJ:.o=.d) $(NSBROWSER_OBJ:.o=.d) $(NS311_OBJ:.o=.d) $(NS311_CORE_OBJ:.o=.d)
+
+# WP-292: host test of the autosave scheduling policy
+test-psched:
+> @gcc -Wall -Werror -o $(B)/psched_test scripts/psched_test.c && $(B)/psched_test
+.PHONY: test-psched

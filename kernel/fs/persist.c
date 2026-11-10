@@ -4,6 +4,7 @@
  * is interrupted (power cut, pulled stick) never destroys the previous one.
  * Monis writes nothing to a partition that lacks its superblock. */
 #include "persist.h"
+#include "persist_sched.h"
 #include "blk.h"
 #include "fs.h"
 #include "mm.h"
@@ -12,7 +13,6 @@
 #include "arch.h"
 
 #define PART_TYPE    0x7F
-#define AUTOSAVE_MS  30000
 
 struct superblock {
     char magic[8];
@@ -32,7 +32,8 @@ struct slot_header {
 
 static struct partition part;
 static bool ready;
-static uint64_t slot_sectors, generation, saved_vfs_gen, last_save_tick, last_saved_at, last_bytes;
+static uint64_t slot_sectors, generation, last_saved_at, last_bytes;
+static struct psched sched;
 static uint32_t last_files;
 static int current_slot = -1;
 
@@ -187,13 +188,12 @@ int persist_save(void)
         if (!r) {
             generation++;
             current_slot = slot;
-            saved_vfs_gen = vfs_gen;
             last_saved_at = h->saved_at;
             last_bytes = t.len;
             last_files = t.files;
         }
     }
-    last_save_tick = timer_ticks();
+    ps_result(&sched, r == 0, vfs_gen, timer_ticks());
     kfree(sec);
     kfree(t.buf);
     if (r)
@@ -201,19 +201,31 @@ int persist_save(void)
     return r;
 }
 
-/* WP-247: lock-free hint for the idle loop: would persist_tick() save something right now? */
+/* WP-247/WP-292: lock-free hint for the idle loop: would persist_tick() save something right now?
+ * The scheduler state is only touched here and in persist_tick (BSP idle loop, BKL held). */
 bool persist_tick_due(void)
 {
-    return ready && vfs_generation() != saved_vfs_gen && timer_ticks() - last_save_tick >= AUTOSAVE_MS;
+    if (!ready)
+        return false;
+    ps_observe(&sched, vfs_generation(), timer_ticks());
+    return ps_due(&sched, timer_ticks());
 }
 
 void persist_tick(void)
 {
-    if (!ready || vfs_generation() == saved_vfs_gen)
-        return;
-    if (timer_ticks() - last_save_tick < AUTOSAVE_MS)
-        return;
-    persist_save();
+    if (persist_tick_due())
+        persist_save();
+}
+
+/* Save now if anything is unsaved (lock screen, shutdown).  Ignores the debounce, not the backoff. */
+int persist_flush(void)
+{
+    if (!ready)
+        return -ENODEV;
+    ps_observe(&sched, vfs_generation(), timer_ticks());
+    if (!sched.dirty)
+        return 0;
+    return persist_save();
 }
 
 /* ---- restoring at boot ---- */
@@ -304,8 +316,7 @@ void persist_init(void)
     }
     kfree(sec);
     ready = true;
-    saved_vfs_gen = vfs_generation();
-    last_save_tick = timer_ticks();
+    ps_init(&sched, vfs_generation(), timer_ticks());
     if (restored)
         boot_ok("Storage: %s, restored /home (%u files, snapshot #%lu)", part.dev->name, nf,
                 (unsigned long)generation);
@@ -326,6 +337,9 @@ void persist_info(struct storage_info *si)
     si->used_bytes = last_bytes;
     si->generation = generation;
     si->saved_at = last_saved_at;
-    si->dirty = vfs_generation() != saved_vfs_gen;
+    ps_observe(&sched, vfs_generation(), timer_ticks());
+    si->dirty = sched.dirty;
+    si->save_state = ps_state(&sched);
+    si->save_fails = sched.fails;
     strlcpy(si->device, part.dev->name, sizeof si->device);
 }

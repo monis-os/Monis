@@ -376,7 +376,7 @@ SYSCALL(sys_storage)
 SYSCALL(sys_power)
 {
     if (a1 == POWER_REBOOT || a1 == POWER_OFF)
-        persist_save();
+        persist_flush();
     if (a1 == POWER_REBOOT) {
         kprintf("\n\x1b[1;33mRebooting...\x1b[0m\n");
         power_reboot();
