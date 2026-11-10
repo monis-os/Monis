@@ -73,6 +73,13 @@ int main(void)
         _exit(127);
     }
 
+    if (strstr(si.cmdline, "autotest") && strstr(si.cmdline, "nettp=")) {   /* WP-296 throughput probe */
+        char *args[] = { "/bin/nettp", NULL };
+        run(args);
+        fflush(stdout);
+        power(POWER_OFF);
+    }
+
     if (strstr(si.cmdline, "autotest")) {
         printf("\x1b[1;36m[init]\x1b[0m autotest mode: running /bin/selftest\n");
         char *args[] = { "/bin/selftest", NULL };

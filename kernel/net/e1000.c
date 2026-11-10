@@ -1,6 +1,6 @@
 /* Intel 8254x (e1000) Ethernet: QEMU's default network card and the one in
- * many older PCs. Polled from the timer tick, legacy descriptors, 32 receive
- * and 32 transmit buffers of 2 KiB. */
+ * many older PCs. Polled from the timer tick, legacy descriptors, 256 receive
+ * and 256 transmit buffers of 2 KiB. */
 #include "net.h"
 #include "pci.h"
 #include "hw.h"
@@ -45,7 +45,7 @@
 #define ST_DD        0x01
 #define ST_EOP       0x02
 
-#define NDESC 32
+#define NDESC 256
 #define BUFSZ 2048
 
 struct rx_desc {
