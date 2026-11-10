@@ -653,8 +653,8 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
         t->sighand = sighand_new();
     set_user_entry(t->tf, &img);
     t->state = TASK_READY;
-    sched_kick(t);
     task_link(t);
+    sched_kick(t);
     return t->pid;
 }
 
@@ -698,8 +698,8 @@ int proc_fork(void)
         c->sigaltstack_flags = p->sigaltstack_flags;
     }
     c->state = TASK_READY;
-    sched_kick(c);
     task_link(c);
+    sched_kick(c);
     return c->pid;
 }
 
@@ -837,8 +837,8 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
         c->clear_child_tid = child_tidptr;
 
     c->state = TASK_READY;
-    sched_kick(c);
     task_link(c);
+    sched_kick(c);
 
     /* CLONE_VFORK: block until the child wakes us (proc_exec on a successful
      * execve, or task_exit) - see the wakeup(current) calls there. */

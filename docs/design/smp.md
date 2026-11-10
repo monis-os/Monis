@@ -167,3 +167,23 @@ laptop with a `dmesg | grep -i -e smp -e apic -e cpu` photo.
   The heavy work still runs under the BKL, only the label moves; the thread adds two context switches and two CR3
   loads per millisecond. The patch is kept in `docs/design/wp250-ktick.patch` (apply with `git apply`). It only pays
   off once the work it runs can drop the BKL (stage 3b and later).
+
+### WP-300 (stage 3b): per-mm lock, page-cache leaf lock, lock-free user page faults, chunked pipe I/O
+
+- Per-address-space nestable spinlock `mm->lock` (`mm_lock` / `mm_unlock` in `kernel/include/mm.h`) and page-cache leaf
+  spinlock `pc_lock` (`pagecache_peek_ref` in `kernel/mm/pagecache.c`).
+- Lock-free user page fault fast path `vmm_fault_fast()` (`kernel/mm/vma.c`) and `vmm_resolve_cow_fast()` (`kernel/mm/vmm.c`)
+  wired into `isr_dispatch()` (`kernel/arch/idt.c`) before `bkl_enter()`. Resolves anonymous demand-zero faults, stack growth,
+  unshared COW faults, stale-TLB retries, and cached file-backed RO/COW page faults in parallel across CPUs without taking the BKL.
+- Chunked ring-buffer `memcpy` pipe reads/writes in `kernel/fs/pipe.c`.
+
+### WP-303 (stage 3c): futex leaf lock, per-pipe spinlock, lock-free fast syscalls, scheduler load spread & IOAPIC inspection
+
+- Leaf spinlock `futex_lock` in `kernel/proc/futex.c` (lock order `BKL -> mm->lock -> futex_lock -> heap_lock -> pmm_lock`)
+  plus `futex_fast_try()` for lock-free uncontended `FUTEX_WAIT` (`-EAGAIN`) and `FUTEX_WAKE` (`0` when bucket empty) without the BKL.
+- Per-pipe `spinlock_t lock` in `struct pipe` (`kernel/fs/pipe.c`) protecting ring-buffer state.
+- Expanded `vdso_fast_syscall()` (`kernel/arch/vdso.c`) to handle `getpid`, `gettid`, `getppid`, `getuid`, `getgid`, `geteuid`,
+  `getegid`, `brk(0)`, `futex_fast_try`, and native LumOS `SYS_GETPID`, `SYS_GETPPID`, `SYS_UPTIME` without acquiring the BKL.
+- `sched_kick()` (`kernel/arch/bkl.c`) binds newly spawned tasks (`t->last_cpu < 0`) to the kicked idle CPU so the parent's CPU
+  does not immediately steal freshly forked children before the kicked AP wakes.
+- MADT IOAPIC hardware inspection and Interrupt Source Override reporting in `kernel/arch/smp.c` (`/proc/smp`).

@@ -29,9 +29,25 @@ int ncpu_slots = 1;                       /* cpus[0..n) have been used; some may
 
 /* ---- what the MADT says ---- */
 struct madt_cpu { uint32_t apic_id; uint32_t uid; bool enabled; };
+struct madt_ioapic {
+    uint8_t id;
+    uint32_t phys;
+    uint32_t gsi_base;
+    uint8_t ver;
+    uint8_t max_redir;
+    volatile uint32_t *mmio;
+};
+struct madt_iso {
+    uint8_t irq;
+    uint32_t gsi;
+    uint16_t flags;
+};
 static struct madt_cpu found[MAX_CPUS];
 static int nfound;
+static struct madt_ioapic ioapics[8];
 static int nioapics;
+static struct madt_iso isos[24];
+static int nisos;
 
 /* ---- local APIC ---- */
 #define LAPIC_ID        0x20
@@ -197,12 +213,28 @@ static void madt_parse(void)
         case 1:                                   /* I/O APIC */
             if (l < 12)
                 break;
+            if (nioapics < 8) {
+                struct madt_ioapic *io = &ioapics[nioapics];
+                io->id = p[2];
+                io->phys = rd32(p + 4);
+                io->gsi_base = rd32(p + 8);
+                io->mmio = mmio_map(io->phys, 64);
+                if (io->mmio) {
+                    io->mmio[0] = 0x01;           /* IOREGSEL = IOAPICVER */
+                    uint32_t v = io->mmio[4];     /* IOWIN */
+                    io->ver = (uint8_t)(v & 0xFF);
+                    io->max_redir = (uint8_t)((v >> 16) & 0xFF);
+                }
+            }
             nioapics++;
             kprintf("SMP: MADT: IOAPIC id %u at 0x%x, GSI base %u\n", p[2], rd32(p + 4), rd32(p + 8));
             break;
         case 2:                                   /* interrupt source override */
-            if (l >= 10)
+            if (l >= 10) {
+                if (nisos < 24)
+                    isos[nisos++] = (struct madt_iso){ p[3], rd32(p + 4), (uint16_t)rd16(p + 8) };
                 kprintf("SMP: MADT: IRQ %u -> GSI %u (flags 0x%x)\n", p[3], rd32(p + 4), rd16(p + 8));
+            }
             break;
         case 4:                                   /* local APIC NMI */
             if (l >= 6)
@@ -583,6 +615,15 @@ int smp_proc_text(char *buf, size_t n)
         w += k;
         if (w > (int)n - 1)
             w = (int)n - 1;
+    }
+    for (int i = 0; i < nioapics && i < 8 && w < (int)n - 128; i++) {
+        struct madt_ioapic *io = &ioapics[i];
+        w += ksnprintf(buf + w, n - w, "\nioapic %d: id=%u phys=0x%x gsi=%u..%u ver=0x%02x\n",
+                       i, io->id, io->phys, io->gsi_base, io->gsi_base + io->max_redir, io->ver);
+    }
+    for (int i = 0; i < nisos && w < (int)n - 64; i++) {
+        w += ksnprintf(buf + w, n - w, "iso: irq %u -> gsi %u flags=0x%x\n",
+                       isos[i].irq, isos[i].gsi, isos[i].flags);
     }
     return w;
 }

@@ -165,22 +165,49 @@ static bool user_w_ok(uint64_t va, uint64_t len)
     return true;
 }
 
-/* Linux time syscalls without the Big Kernel Lock. Returns true when the call was completed (r->rax set). */
+/* Linux and native LumOS fast syscalls without the Big Kernel Lock (WP-247, WP-303).
+ * Returns true when the call was completed (r->rax set). */
 bool vdso_fast_syscall(struct regs *r)
 {
-    if (!vdso_ready)
-        return false;
-    uint64_t nr = r->rax;
-    if (nr != 228 && nr != 96 && nr != 201 && nr != 309)
-        return false;
     struct cpu *c = this_cpu();
     struct task *t = current;
-    if (c->need_resched || t->killed || t->sig_pending || (t->sighand && t->sighand->pending))
+    if (!t || c->need_resched || t->killed || t->sig_pending || (t->sighand && t->sighand->pending))
         return false;                   /* let the normal path run the scheduler and signal delivery */
-    long long s, n;
+
+    uint64_t nr = r->rax;
+    if (t->personality != PERS_LINUX) {
+        if (nr == SYS_GETPID) {
+            r->rax = (uint64_t)t->pid;
+        } else if (nr == SYS_GETPPID) {
+            r->rax = (uint64_t)t->ppid;
+        } else if (nr == SYS_UPTIME) {
+            r->rax = timer_ticks();
+        } else {
+            return false;
+        }
+        __atomic_fetch_add(&vdso_fast_calls, 1, __ATOMIC_RELAXED);
+        return true;
+    }
+
     switch (nr) {
+    case 39:                            /* getpid() */
+        r->rax = (uint64_t)t->tgid;
+        break;
+    case 186:                           /* gettid() */
+        r->rax = (uint64_t)t->pid;
+        break;
+    case 110:                           /* getppid() */
+        r->rax = (uint64_t)t->ppid;
+        break;
+    case 102:                           /* getuid() */
+    case 104:                           /* getgid() */
+    case 107:                           /* geteuid() */
+    case 108:                           /* getegid() */
+        r->rax = 0;
+        break;
     case 228: {                         /* clock_gettime(clk, ts) */
-        if (!user_w_ok(r->rsi, 16) || vvar_clock(vv, (int)r->rdi, &s, &n) < 0)
+        long long s, n;
+        if (!vdso_ready || !user_w_ok(r->rsi, 16) || vvar_clock(vv, (int)r->rdi, &s, &n) < 0)
             return false;
         ((long long *)r->rsi)[0] = s;
         ((long long *)r->rsi)[1] = n;
@@ -188,7 +215,8 @@ bool vdso_fast_syscall(struct regs *r)
         break;
     }
     case 96: {                          /* gettimeofday(tv, tz) */
-        if ((r->rdi && !user_w_ok(r->rdi, 16)) || (r->rsi && !user_w_ok(r->rsi, 8)))
+        long long s, n;
+        if (!vdso_ready || (r->rdi && !user_w_ok(r->rdi, 16)) || (r->rsi && !user_w_ok(r->rsi, 8)))
             return false;
         if (r->rdi) {
             vvar_clock(vv, 0, &s, &n);
@@ -201,7 +229,8 @@ bool vdso_fast_syscall(struct regs *r)
         break;
     }
     case 201: {                         /* time(t) */
-        if (r->rdi && !user_w_ok(r->rdi, 8))
+        long long s, n;
+        if (!vdso_ready || (r->rdi && !user_w_ok(r->rdi, 8)))
             return false;
         vvar_clock(vv, 5, &s, &n);
         if (r->rdi)
@@ -209,7 +238,7 @@ bool vdso_fast_syscall(struct regs *r)
         r->rax = (uint64_t)s;
         break;
     }
-    default: {                          /* getcpu(cpu, node, cache) */
+    case 309: {                         /* getcpu(cpu, node, cache) */
         if ((r->rdi && !user_w_ok(r->rdi, 4)) || (r->rsi && !user_w_ok(r->rsi, 4)))
             return false;
         if (r->rdi)
@@ -219,6 +248,8 @@ bool vdso_fast_syscall(struct regs *r)
         r->rax = 0;
         break;
     }
+    default:
+        return false;
     }
     __atomic_fetch_add(&vdso_fast_calls, 1, __ATOMIC_RELAXED);
     return true;

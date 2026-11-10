@@ -417,6 +417,8 @@ bool sched_kick(struct task *t)
         __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);
         return false;                            /* every CPU is busy: the waker flags a reschedule itself */
     }
+    if (t && t->last_cpu < 0)
+        t->last_cpu = target;                    /* WP-303: bind new task to the kicked idle CPU so waker does not steal it */
     cpus[target].idle_flag = 0;                  /* the next wakeup goes to another idle CPU */
     __atomic_store_n(&cpus[target].kicked, 1, __ATOMIC_RELEASE);
     st_kicks++;
