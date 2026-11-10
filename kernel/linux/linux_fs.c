@@ -127,13 +127,16 @@ static struct file *text_file(char *buf, size_t len)
 
 static struct file *proc_maps(void)
 {
+    uint64_t fl = mm_lock(current->mm);
     size_t cnt = 0;
     for (struct vma *v = current->mm->vmas; v; v = v->next)
         cnt++;
+    mm_unlock(current->mm, fl);
     size_t cap = (cnt + 1) * 320;
     char *buf = kmalloc(cap);
     if (!buf)
         return NULL;
+    fl = mm_lock(current->mm);
     size_t pos = 0;
     for (struct vma *v = current->mm->vmas; v; v = v->next) {
         char name[PATH_MAX];
@@ -158,6 +161,7 @@ static struct file *proc_maps(void)
             break;
         pos += (size_t)w;
     }
+    mm_unlock(current->mm, fl);
     return text_file(buf, pos);
 }
 

@@ -62,10 +62,11 @@ void prof_event(const char *fmt, ...)
 
 static void acc(struct pstat *s, uint64_t cyc)
 {
-    s->n++;
-    s->cyc += cyc;
-    if (cyc > s->max)
-        s->max = cyc;
+    __atomic_fetch_add(&s->n, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s->cyc, cyc, __ATOMIC_RELAXED);
+    uint64_t m = __atomic_load_n(&s->max, __ATOMIC_RELAXED);
+    if (cyc > m)
+        __atomic_store_n(&s->max, cyc, __ATOMIC_RELAXED);
 }
 
 void prof_syscall(bool lx, uint64_t nr, uint64_t cyc)
@@ -82,12 +83,16 @@ void prof_irq(int irq, uint64_t cyc)
 {
     if (irq >= 0 && irq < 16)
         acc(&P.irq[irq], cyc);
-    P.irq_total += cyc;
+    __atomic_fetch_add(&P.irq_total, cyc, __ATOMIC_RELAXED);
 }
-uint64_t prof_irq_total(void) { return P.irq_total; }
-void prof_idle(uint64_t cyc) { P.idle += cyc; }
+uint64_t prof_irq_total(void) { return __atomic_load_n(&P.irq_total, __ATOMIC_RELAXED); }
+void prof_idle(uint64_t cyc) { __atomic_fetch_add(&P.idle, cyc, __ATOMIC_RELAXED); }
 void prof_tick_part(int part, uint64_t cyc) { acc(&P.tick[part], cyc); }
-void prof_named(int w, uint64_t cyc, uint64_t amount) { acc(&P.named[w], cyc); P.named[w].extra += amount; }
+void prof_named(int w, uint64_t cyc, uint64_t amount)
+{
+    acc(&P.named[w], cyc);
+    __atomic_fetch_add(&P.named[w].extra, amount, __ATOMIC_RELAXED);
+}
 
 void prof_blit(uint64_t cyc, uint64_t bytes)
 {

@@ -254,6 +254,11 @@ void isr_dispatch(struct regs *r)
     }
     if (v == 0x80 && current && current->personality == PERS_LINUX && vdso_fast_syscall(r))
         return;                                        /* WP-247: clock_gettime & co never wait for the BKL */
+    if (v == 14 && (r->cs & 3) == 3 && current && current->pid > 0 && current->mm) {
+        uint64_t fault_va = read_cr2();
+        if (fault_va < USER_TOP && vmm_fault_fast(current, fault_va, r->err))
+            return;                                    /* WP-300: user page fault resolved without the BKL */
+    }
     if (v == 32)
         pit_tick_early();                              /* the clock and the PIC must not wait for the BKL */
 

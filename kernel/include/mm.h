@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#include "smp.h"
 
 #define PTE_P    (1ULL << 0)
 #define PTE_W    (1ULL << 1)
@@ -43,6 +44,7 @@ void vmm_free_space(uint64_t pml4);
 uint64_t vmm_user_pages(uint64_t pml4);
 bool vmm_user_ok(uint64_t pml4, uint64_t va, uint64_t len, bool write);
 bool vmm_resolve_cow(uint64_t pml4, uint64_t va);      /* true if it was a COW page, now fixed up */
+bool vmm_resolve_cow_fast(struct task *t, uint64_t va);/* lock-free fast path (caller holds t->mm->lock) */
 uint64_t vmm_nx(void);                                 /* PTE_NX if the CPU has NX, else 0 */
 static inline uint64_t vmm_current(void)
 {
@@ -92,7 +94,40 @@ struct mm {
     uint64_t mmap_next;         /* bump allocator for linux_syscall's anonymous mmap() */
     int users;                  /* thread-group refcount (atomic since WP-246) */
     uint64_t cpu_mask;          /* WP-246: CPUs whose current task uses this space (atomic) */
+    spinlock_t lock;            /* WP-300: per-address-space lock (BKL -> mm->lock -> pc_lock -> heap -> pmm) */
+    int32_t lock_owner;         /* 0 = unowned, else cpu_id + 1 */
+    uint32_t lock_depth;
 };
+
+static inline uint64_t mm_lock(struct mm *mm)
+{
+    uint64_t fl;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(fl) : : "memory");
+    int32_t me = this_cpu()->id + 1;
+    if (mm->lock_owner == me) {
+        mm->lock_depth++;
+        return fl;
+    }
+    while (__atomic_exchange_n(&mm->lock.v, 1, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&mm->lock.v, __ATOMIC_RELAXED)) {
+            __asm__ volatile("pause" ::: "memory");
+            if (this_cpu()->flush_pending)
+                tlb_flush_if_pending();
+        }
+    }
+    mm->lock_owner = me;
+    mm->lock_depth = 1;
+    return fl;
+}
+
+static inline void mm_unlock(struct mm *mm, uint64_t fl)
+{
+    if (--mm->lock_depth == 0) {
+        mm->lock_owner = 0;
+        __atomic_store_n(&mm->lock.v, 0, __ATOMIC_RELEASE);
+    }
+    __asm__ volatile("pushq %0; popfq" : : "r"(fl) : "memory", "cc");
+}
 
 struct mm *mm_new(void);                                   /* fresh empty space, users=1 */
 struct mm *mm_new_with(uint64_t pml4, struct vma *vmas, uint64_t brk);
@@ -120,6 +155,8 @@ int vma_clone_list(struct task *dst, struct task *src);
 bool vma_overlaps(struct task *t, uint64_t start, uint64_t end);
 uint64_t vma_find_gap_topdown(struct task *t, uint64_t below, uint64_t len);
 bool vmm_fault(struct task *t, uint64_t va, bool write, bool exec);
+bool vmm_fault_fast(struct task *t, uint64_t va, uint64_t err);
+extern uint64_t st_fast_faults;
 
 /* pagecache.c (WP-213) */
 struct pagecache_stats {
@@ -131,6 +168,7 @@ struct pagecache_stats {
 #define PAGECACHE_ON 1   /* 0 = pre-WP-213 behaviour (eager ELF load, per-process file page copies) */
 uint64_t pagecache_get(struct inode *ino, uint64_t idx);
 uint64_t pagecache_peek(struct inode *ino, uint64_t idx);   /* frame if already cached, else 0 (never reads) */
+uint64_t pagecache_peek_ref(struct inode *ino, uint64_t idx); /* atomic peek + page_ref under pc_lock */
 void pagecache_invalidate(struct inode *ino);
 uint64_t pagecache_shrink(void);
 void pagecache_stats(struct pagecache_stats *s);

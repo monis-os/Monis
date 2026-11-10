@@ -50,9 +50,15 @@ ssize_t pipe_read(struct pipe *p, void *buf, size_t n, bool nonblock)
     uint8_t *out = buf;
     size_t done = 0;
     while (done < n && p->count) {
-        out[done++] = p->buf[p->rpos];
-        p->rpos = (p->rpos + 1) % PIPE_SIZE;
-        p->count--;
+        size_t chunk = n - done;
+        if (chunk > p->count)
+            chunk = p->count;
+        if (chunk > PIPE_SIZE - p->rpos)
+            chunk = PIPE_SIZE - p->rpos;
+        memcpy(out + done, p->buf + p->rpos, chunk);
+        p->rpos = (p->rpos + (uint32_t)chunk) % PIPE_SIZE;
+        p->count -= (uint32_t)chunk;
+        done += chunk;
     }
     wakeup(p);
     return (ssize_t)done;
@@ -79,8 +85,15 @@ ssize_t pipe_write(struct pipe *p, const void *buf, size_t n, bool nonblock)
             continue;
         }
         while (done < n && p->count < PIPE_SIZE) {
-            p->buf[(p->rpos + p->count) % PIPE_SIZE] = in[done++];
-            p->count++;
+            uint32_t wpos = (p->rpos + p->count) % PIPE_SIZE;
+            size_t chunk = n - done;
+            if (chunk > PIPE_SIZE - p->count)
+                chunk = PIPE_SIZE - p->count;
+            if (chunk > PIPE_SIZE - wpos)
+                chunk = PIPE_SIZE - wpos;
+            memcpy(p->buf + wpos, in + done, chunk);
+            p->count += (uint32_t)chunk;
+            done += chunk;
         }
     }
     wakeup(p);

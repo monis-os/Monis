@@ -250,11 +250,11 @@ int bkl_stats_text(char *buf, size_t n)
         (unsigned long)st_deferred_frames, (unsigned long)st_kicks);
     w += ksnprintf(buf + w, n - w,
         "hold histogram: <10us %lu, <100us %lu, <1ms %lu, <10ms %lu, <100ms %lu, <1s %lu, >=1s %lu\n"
-        "tick: deferred %lu, forced to wait %lu; trylock failures %lu; vdso fast syscalls %lu\n",
+        "tick: deferred %lu, forced to wait %lu; trylock failures %lu; vdso fast syscalls %lu; fast page faults %lu\n",
         (unsigned long)st_hist[0], (unsigned long)st_hist[1], (unsigned long)st_hist[2], (unsigned long)st_hist[3],
         (unsigned long)st_hist[4], (unsigned long)st_hist[5], (unsigned long)st_hist[6],
         (unsigned long)st_tick_deferred, (unsigned long)st_tick_forced, (unsigned long)st_try_fail,
-        (unsigned long)vdso_fast_calls);
+        (unsigned long)vdso_fast_calls, (unsigned long)st_fast_faults);
     /* top 5 entry points by total spin time (the waiters) and by hold time (the holders) */
     for (int pass = 0; pass < 2; pass++) {
         w += ksnprintf(buf + w, n - w, pass ? "top holders (hold us / count):\n" : "top waiters (spin us / count):\n");
@@ -332,7 +332,7 @@ void tlb_ipi_handler(void)
 
 bool tlb_defer_free(uint64_t phys)
 {
-    if (!tlb_pending)
+    if (!bkl_held() || !tlb_pending)
         return false;
     if (ndeferred == DEFER_MAX) {
         tlb_sync();

@@ -107,32 +107,45 @@ int64_t lx_mremap(uint64_t old, uint64_t oldlen, uint64_t newlen, uint64_t flags
         return -EINVAL;
     oldlen = ALIGN_UP(oldlen, PAGE_SIZE);
     newlen = ALIGN_UP(newlen, PAGE_SIZE);
+    uint64_t fl = mm_lock(current->mm);
     struct vma *v = vma_find(current, old);
-    if (!v || old + oldlen > v->end)
+    if (!v || old + oldlen > v->end) {
+        mm_unlock(current->mm, fl);
         return -EFAULT;
-    if (newlen == oldlen)
+    }
+    if (newlen == oldlen) {
+        mm_unlock(current->mm, fl);
         return (int64_t)old;
+    }
     if (newlen < oldlen) {
         vma_remove_range(current, old + newlen, old + oldlen);
+        mm_unlock(current->mm, fl);
         return (int64_t)old;
     }
     uint64_t grow_end = old + newlen;
     if (old + oldlen == v->end && grow_end < USER_TOP && !vma_overlaps(current, v->end, grow_end)) {
         v->end = grow_end;
+        mm_unlock(current->mm, fl);
         return (int64_t)old;
     }
-    if (!(flags & 1))
+    if (!(flags & 1)) {
+        mm_unlock(current->mm, fl);
         return -ENOMEM;
+    }
     uint64_t na = vma_find_gap_topdown(current, LINUX_MMAP_TOP, newlen);
-    if (!na)
+    if (!na) {
+        mm_unlock(current->mm, fl);
         return -ENOMEM;
+    }
     uint32_t prot = v->prot, vflags = v->flags;
     struct inode *ino = v->ino;
     struct shm *shm = v->shm;
     uint64_t voff = (ino || shm) ? v->off + (old - v->start) : 0;
     struct vma *nv = vma_insert(current, na, na + newlen, prot, vflags, ino, voff);
-    if (!nv)
+    if (!nv) {
+        mm_unlock(current->mm, fl);
         return -ENOMEM;
+    }
     nv->shm = shm;
     if (shm)
         shm_ref(shm);
@@ -145,6 +158,7 @@ int64_t lx_mremap(uint64_t old, uint64_t oldlen, uint64_t newlen, uint64_t flags
         vmm_map(pml4, na + (va - old), e & PTE_ADDR, e & ~(PTE_ADDR | PTE_P));
     }
     vma_remove_range(current, old, old + oldlen);
+    mm_unlock(current->mm, fl);
     return (int64_t)na;
 }
 

@@ -293,13 +293,22 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
         }
     }
 
+    uint64_t fl = mm_lock(current->mm);
     uint64_t addr;
     if (fixed || fixed_ne) {
-        if (!hint || ALIGN_DOWN(hint, PAGE_SIZE) != hint || hint >= USER_TOP || len > USER_TOP - hint)
+        if (!hint || ALIGN_DOWN(hint, PAGE_SIZE) != hint || hint >= USER_TOP || len > USER_TOP - hint) {
+            mm_unlock(current->mm, fl);
+            if (shm)
+                shm_unref(shm);
             return -EINVAL;
+        }
         addr = hint;
-        if (fixed_ne && vma_overlaps(current, addr, addr + len))
+        if (fixed_ne && vma_overlaps(current, addr, addr + len)) {
+            mm_unlock(current->mm, fl);
+            if (shm)
+                shm_unref(shm);
             return -EEXIST;
+        }
         if (fixed)
             vma_remove_range(current, addr, addr + len);
     } else if (hint && ALIGN_DOWN(hint, PAGE_SIZE) == hint && hint < USER_TOP && len <= USER_TOP - hint &&
@@ -308,6 +317,7 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
     } else {
         addr = vma_find_gap_topdown(current, LX_MMAP_TOP, len);
         if (!addr) {
+            mm_unlock(current->mm, fl);
             if (shm)
                 shm_unref(shm);
             return -ENOMEM;
@@ -317,11 +327,13 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
     struct vma *nv = vma_insert(current, addr, addr + len, vprot,
                      shm ? VMA_SHARED : anon ? VMA_ANON : (VMA_FILE | (shared ? VMA_SHARED : 0)), ino, anon ? 0 : off);
     if (!nv) {
+        mm_unlock(current->mm, fl);
         if (shm)
             shm_unref(shm);
         return -ENOMEM;
     }
     nv->shm = shm;                           /* the VMA now owns our reference */
+    mm_unlock(current->mm, fl);
 
     if (flags & LINUX_MAP_POPULATE)
         for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE)
@@ -637,6 +649,7 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_mprotect: {
         uint64_t start = a1, end = ALIGN_UP(a1 + a2, PAGE_SIZE);
         if (!a2 || start != ALIGN_DOWN(start, PAGE_SIZE) || start >= USER_TOP) { ret = -EINVAL; break; }
+        uint64_t fl = mm_lock(current->mm);
         uint64_t cur = start;
         bool covered = true;
         while (cur < end) {
@@ -646,19 +659,22 @@ void linux_syscall(struct regs *r)
         }
         ret = covered ? (vma_protect(current, start, end, (uint32_t)a3 &
                           (VMA_PROT_READ | VMA_PROT_WRITE | VMA_PROT_EXEC)) == 0 ? 0 : -ENOMEM) : -ENOMEM;
+        mm_unlock(current->mm, fl);
         break;
     }
     case LINUX_SYS_mremap:
         ret = lx_mremap(a1, a2, a3, a4, a5);
         break;
     case LINUX_SYS_brk: {
+        uint64_t fl = mm_lock(current->mm);
         uint64_t old = current->mm->brk;
-        if (a1 == 0) { ret = (int64_t)old; break; }
+        if (a1 == 0) { mm_unlock(current->mm, fl); ret = (int64_t)old; break; }
         uint64_t maxbrk = USER_STACK_TOP - USER_STACK_VMA_SIZE - (16ULL << 20);
-        if (a1 < current->mm->brk_start || a1 > maxbrk) { ret = (int64_t)old; break; }
+        if (a1 < current->mm->brk_start || a1 > maxbrk) { mm_unlock(current->mm, fl); ret = (int64_t)old; break; }
         /* Linux brk is lazy: only the heap VMA moves, pages come on fault. */
         vma_heap_sync(current, ALIGN_UP(current->mm->brk_start, PAGE_SIZE), ALIGN_UP(a1, PAGE_SIZE));
         current->mm->brk = a1;
+        mm_unlock(current->mm, fl);
         ret = (int64_t)a1;
         break;
     }

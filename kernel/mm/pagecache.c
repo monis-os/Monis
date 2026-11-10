@@ -22,6 +22,8 @@ struct pc_entry {
 
 static struct pc_entry *buckets[PC_BUCKETS];
 static uint64_t pc_hits, pc_misses, pc_total, pc_evicted;
+/* WP-300: leaf lock for the page-cache hash table (lock order: BKL -> mm->lock -> pc_lock -> heap -> pmm). */
+static spinlock_t pc_lock = SPINLOCK_INIT;
 
 static inline uint32_t hash(struct inode *ino, uint64_t idx)
 {
@@ -29,7 +31,7 @@ static inline uint32_t hash(struct inode *ino, uint64_t idx)
     return (uint32_t)(h >> 40) & (PC_BUCKETS - 1);
 }
 
-static void drop(struct pc_entry **pp)
+static void drop_locked(struct pc_entry **pp)
 {
     struct pc_entry *e = *pp;
     *pp = e->next;
@@ -44,11 +46,12 @@ static void drop(struct pc_entry **pp)
 uint64_t pagecache_shrink(void)
 {
     uint64_t n = 0;
+    uint64_t fl = spin_lock_irqsave(&pc_lock);
     for (uint32_t b = 0; b < PC_BUCKETS; b++) {
         struct pc_entry **pp = &buckets[b];
         while (*pp) {
             if (page_refs((*pp)->frame) <= 1) {
-                drop(pp);
+                drop_locked(pp);
                 n++;
             } else {
                 pp = &(*pp)->next;
@@ -56,10 +59,11 @@ uint64_t pagecache_shrink(void)
         }
     }
     pc_evicted += n;
+    spin_unlock_irqrestore(&pc_lock, fl);
     return n;
 }
 
-static uint64_t pc_find(struct inode *ino, uint64_t idx)
+static uint64_t pc_find_locked(struct inode *ino, uint64_t idx)
 {
     for (struct pc_entry *e = buckets[hash(ino, idx)]; e; e = e->next)
         if (e->ino == ino && e->idx == idx)
@@ -67,9 +71,31 @@ static uint64_t pc_find(struct inode *ino, uint64_t idx)
     return 0;
 }
 
+static uint64_t pc_find(struct inode *ino, uint64_t idx)
+{
+    uint64_t fl = spin_lock_irqsave(&pc_lock);
+    uint64_t fr = pc_find_locked(ino, idx);
+    spin_unlock_irqrestore(&pc_lock, fl);
+    return fr;
+}
+
 uint64_t pagecache_peek(struct inode *ino, uint64_t idx)
 {
     return pc_find(ino, idx);
+}
+
+/* WP-300: looks up (ino, idx) and takes a page_ref atomically under pc_lock so a concurrent
+ * pagecache_shrink() or pagecache_invalidate() on another CPU cannot free the frame underneath us. */
+uint64_t pagecache_peek_ref(struct inode *ino, uint64_t idx)
+{
+    uint64_t fl = spin_lock_irqsave(&pc_lock);
+    uint64_t fr = pc_find_locked(ino, idx);
+    if (fr) {
+        pc_hits++;
+        page_ref(fr);
+    }
+    spin_unlock_irqrestore(&pc_lock, fl);
+    return fr;
 }
 
 /* Inserts a new cache page for (ino, idx) filled with len bytes of src (zero-padded). */
@@ -90,6 +116,14 @@ static uint64_t pc_insert(struct inode *ino, uint64_t idx, const void *src, size
     if (len)
         memcpy(P2V(pa), src, len > PAGE_SIZE ? PAGE_SIZE : len);
     uint32_t b = hash(ino, idx);
+    uint64_t fl = spin_lock_irqsave(&pc_lock);
+    uint64_t existing = pc_find_locked(ino, idx);
+    if (existing) {
+        spin_unlock_irqrestore(&pc_lock, fl);
+        pmm_free(pa);
+        kfree(e);
+        return existing;
+    }
     e->ino = ino;
     e->idx = idx;
     e->frame = pa;
@@ -98,6 +132,7 @@ static uint64_t pc_insert(struct inode *ino, uint64_t idx, const void *src, size
     ino->pc_pages++;
     pc_total++;
     pc_misses++;
+    spin_unlock_irqrestore(&pc_lock, fl);
     return pa;
 }
 
@@ -119,6 +154,14 @@ static uint64_t pc_add_frame(struct inode *ino, uint64_t idx, uint64_t pa)
         return 0;
     }
     uint32_t b = hash(ino, idx);
+    uint64_t fl = spin_lock_irqsave(&pc_lock);
+    uint64_t existing = pc_find_locked(ino, idx);
+    if (existing) {
+        spin_unlock_irqrestore(&pc_lock, fl);
+        pmm_free(pa);
+        kfree(e);
+        return existing;
+    }
     e->ino = ino;
     e->idx = idx;
     e->frame = pa;
@@ -127,6 +170,7 @@ static uint64_t pc_add_frame(struct inode *ino, uint64_t idx, uint64_t pa)
     ino->pc_pages++;
     pc_total++;
     pc_misses++;
+    spin_unlock_irqrestore(&pc_lock, fl);
     return pa;
 }
 
@@ -184,11 +228,13 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
 {
     uint64_t fr;
     for (;;) {
-        fr = pc_find(ino, idx);
-        if (fr) {
+        uint64_t fl = spin_lock_irqsave(&pc_lock);
+        fr = pc_find_locked(ino, idx);
+        if (fr)
             pc_hits++;
+        spin_unlock_irqrestore(&pc_lock, fl);
+        if (fr)
             return fr;
-        }
         if (!pc_io_busy(ino, idx) || !current || current->pid == 0 || current->killed)
             break;
         sleep_on(&pc_io_chan);                 /* someone else is reading this page: wait for them, then look again */
@@ -287,22 +333,27 @@ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
 
 void pagecache_invalidate(struct inode *ino)
 {
-    if (!ino->pc_pages)
+    uint64_t fl = spin_lock_irqsave(&pc_lock);
+    if (!ino->pc_pages) {
+        spin_unlock_irqrestore(&pc_lock, fl);
         return;
+    }
     for (uint32_t b = 0; b < PC_BUCKETS && ino->pc_pages; b++) {
         struct pc_entry **pp = &buckets[b];
         while (*pp) {
             if ((*pp)->ino == ino)
-                drop(pp);
+                drop_locked(pp);
             else
                 pp = &(*pp)->next;
         }
     }
+    spin_unlock_irqrestore(&pc_lock, fl);
 }
 
 void pagecache_stats(struct pagecache_stats *s)
 {
     memset(s, 0, sizeof *s);
+    uint64_t fl = spin_lock_irqsave(&pc_lock);
     s->hits = pc_hits;
     s->misses = pc_misses;
     s->evicted = pc_evicted;
@@ -315,4 +366,5 @@ void pagecache_stats(struct pagecache_stats *s)
             if (r > 2)
                 s->shared++;
         }
+    spin_unlock_irqrestore(&pc_lock, fl);
 }

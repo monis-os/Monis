@@ -1106,11 +1106,14 @@ int proc_kill_group(int pgid, int sig)
 
 int64_t proc_sbrk(int64_t incr)
 {
+    uint64_t fl = mm_lock(current->mm);
     uint64_t old = current->mm->brk;
     uint64_t newbrk = old + (uint64_t)incr;
     if (incr > 0) {
-        if (newbrk < old || newbrk > USER_STACK_TOP - USER_STACK_SIZE - (16ULL << 20))
+        if (newbrk < old || newbrk > USER_STACK_TOP - USER_STACK_SIZE - (16ULL << 20)) {
+            mm_unlock(current->mm, fl);
             return -ENOMEM;
+        }
         uint64_t va;
         for (va = ALIGN_UP(old, PAGE_SIZE); va < ALIGN_UP(newbrk, PAGE_SIZE); va += PAGE_SIZE) {
             uint64_t pa = pmm_alloc_zero();
@@ -1122,12 +1125,15 @@ int64_t proc_sbrk(int64_t incr)
                     if (f)
                         pmm_free(f);
                 }
+                mm_unlock(current->mm, fl);
                 return -ENOMEM;
             }
         }
     } else if (incr < 0) {
-        if (newbrk < current->mm->brk_start || newbrk > old)
+        if (newbrk < current->mm->brk_start || newbrk > old) {
+            mm_unlock(current->mm, fl);
             return -EINVAL;
+        }
         for (uint64_t va = ALIGN_UP(newbrk, PAGE_SIZE); va < ALIGN_UP(old, PAGE_SIZE); va += PAGE_SIZE) {
             uint64_t f = vmm_unmap(current->mm->pml4, va);
             if (f)
@@ -1138,6 +1144,7 @@ int64_t proc_sbrk(int64_t incr)
     /* proc_sbrk stays eager (pages above are already mapped/unmapped); keep
      * the heap VMA's bounds in sync so mmap/mprotect/fork see the true extent. */
     vma_heap_sync(current, ALIGN_UP(current->mm->brk_start, PAGE_SIZE), ALIGN_UP(newbrk, PAGE_SIZE));
+    mm_unlock(current->mm, fl);
     return (int64_t)old;
 }
 

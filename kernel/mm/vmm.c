@@ -241,25 +241,35 @@ uint64_t vmm_clone_space(uint64_t src)
  * false if the page isn't a COW page (caller should treat the fault as fatal). */
 bool vmm_resolve_cow(uint64_t pml4, uint64_t va)
 {
+    struct mm *cur_mm = (current && current->mm && current->mm->pml4 == (pml4 & PTE_ADDR)) ? current->mm : NULL;
+    uint64_t fl = cur_mm ? mm_lock(cur_mm) : 0;
     uint64_t *pte = walk(pml4, va, false);
-    if (!pte || !(*pte & PTE_P) || !(*pte & PTE_COW))
+    if (!pte || !(*pte & PTE_P) || !(*pte & PTE_COW)) {
+        if (cur_mm)
+            mm_unlock(cur_mm, fl);
         return false;
+    }
     uint64_t frame = *pte & PTE_ADDR;
     /* WP-213: page-cache pages are mapped COW even into read-only VMAs; a write
      * the VMA doesn't allow must stay a fault. (Addresses with no VMA keep the
      * old always-resolve behaviour.) */
-    if (current && current->mm && current->mm->pml4 == (pml4 & PTE_ADDR)) {
+    if (cur_mm) {
         struct vma *cv = vma_find(current, va);
-        if (cv && !(cv->prot & VMA_PROT_WRITE))
+        if (cv && !(cv->prot & VMA_PROT_WRITE)) {
+            mm_unlock(cur_mm, fl);
             return false;
+        }
     }
     uint64_t flags = (*pte & (PTE_U | PTE_NX)) | PTE_W;
     if (page_refs(frame) <= 1) {
         *pte = (frame & PTE_ADDR) | flags | PTE_P;     /* sole owner: just make it writable */
     } else {
         uint64_t np = pmm_alloc();
-        if (!np)
+        if (!np) {
+            if (cur_mm)
+                mm_unlock(cur_mm, fl);
             return false;                              /* OOM: let the caller kill the task */
+        }
         memcpy(P2V(np), P2V(frame), PAGE_SIZE);
         *pte = (np & PTE_ADDR) | flags | PTE_P;
         tlb_note(pml4);                                /* WP-246: other CPUs may still read the old frame */
@@ -267,6 +277,37 @@ bool vmm_resolve_cow(uint64_t pml4, uint64_t va)
     }
     if (vmm_current() == (pml4 & PTE_ADDR))
         invlpg(va);
+    if (cur_mm)
+        mm_unlock(cur_mm, fl);
+    return true;
+}
+
+/* WP-300: resolve a COW write fault under t->mm->lock without the BKL when no cross-CPU TLB shootdown is needed. */
+bool vmm_resolve_cow_fast(struct task *t, uint64_t va)
+{
+    struct mm *mm = t->mm;
+    bool single_cpu = (__atomic_load_n(&mm->cpu_mask, __ATOMIC_ACQUIRE) & ~(1ULL << this_cpu()->id)) == 0;
+    uint64_t *pte = walk(mm->pml4, va, false);
+    if (!pte || !(*pte & PTE_P) || !(*pte & PTE_COW))
+        return false;
+    uint64_t frame = *pte & PTE_ADDR;
+    if (page_refs(frame) > 1 && !single_cpu)
+        return false;
+    struct vma *cv = vma_find(t, va);
+    if (cv && !(cv->prot & VMA_PROT_WRITE))
+        return false;
+    uint64_t flags = (*pte & (PTE_U | PTE_NX)) | PTE_W;
+    if (page_refs(frame) <= 1) {
+        *pte = (frame & PTE_ADDR) | flags | PTE_P;
+    } else {
+        uint64_t np = pmm_alloc();
+        if (!np)
+            return false;
+        memcpy(P2V(np), P2V(frame), PAGE_SIZE);
+        *pte = (np & PTE_ADDR) | flags | PTE_P;
+        page_unref(frame);
+    }
+    invlpg(va);
     return true;
 }
 

@@ -43,8 +43,10 @@ struct mm *mm_fork(struct task *child, struct task *parent)
     struct mm *mm = kzalloc(sizeof *mm);
     if (!mm)
         return NULL;
+    uint64_t fl = mm_lock(parent->mm);
     mm->pml4 = vmm_clone_space(parent->mm->pml4);
     if (!mm->pml4) {
+        mm_unlock(parent->mm, fl);
         kfree(mm);
         return NULL;
     }
@@ -54,11 +56,13 @@ struct mm *mm_fork(struct task *child, struct task *parent)
     mm->users = 1;
     child->mm = mm;
     if (vma_clone_list(child, parent) < 0) {
+        mm_unlock(parent->mm, fl);
         child->mm = NULL;
         vmm_free_space(mm->pml4);
         kfree(mm);
         return NULL;
     }
+    mm_unlock(parent->mm, fl);
     return mm;
 }
 
