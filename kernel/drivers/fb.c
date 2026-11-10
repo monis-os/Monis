@@ -5,6 +5,8 @@
 #include "lib.h"
 #include "multiboot2.h"
 #include "prof.h"
+#include "hw.h"
+#include "pci.h"
 
 void fb_copy_nt(void *dst, const void *src, size_t bytes);   /* arch/fbcopy.asm: movntdq, bytes % 64 == 0, dst 16-aligned */
 
@@ -18,7 +20,10 @@ const uint32_t term_palette[16] = {
 
 static bool present;
 static uint8_t *front;
+static uint8_t *front_base;
 static uint32_t width, height, pitch, bpp, bytespp;
+static uint32_t hw_width, hw_height, hw_pitch;
+static uint64_t mapped_size;
 static uint8_t rpos, rsize, gpos, gsize, bpos, bsize;
 static bool std32, pat_ok;
 bool fb_tune_old;
@@ -250,7 +255,12 @@ void fb_init(void)
     for (uint64_t o = 0; o < size; o += PAGE_SIZE)
         vmm_map(kernel_pml4, FB_VBASE + o, ALIGN_DOWN(phys, PAGE_SIZE) + o, flags);
     write_cr3(read_cr3());
-    front = (uint8_t *)(FB_VBASE + off);
+    front_base = (uint8_t *)(FB_VBASE + off);
+    front = front_base;
+    hw_width = width;
+    hw_height = height;
+    hw_pitch = pitch;
+    mapped_size = size;
 
     back.px = kmalloc((size_t)width * height * 4);
     if (!back.px)
@@ -260,6 +270,108 @@ void fb_init(void)
     back.stride = (int)width;
     back.clip = (struct rect){ 0, 0, (int)width, (int)height };
     memset(back.px, 0, (size_t)width * height * 4);
+}
+
+/* Bochs / QEMU / VirtualBox VBE Dispi I/O ports (0x01CE / 0x01CF) */
+#define VBE_DISPI_IOPORT_INDEX  0x01CE
+#define VBE_DISPI_IOPORT_DATA   0x01CF
+#define VBE_DISPI_INDEX_ID      0x0
+#define VBE_DISPI_INDEX_XRES    0x1
+#define VBE_DISPI_INDEX_YRES    0x2
+#define VBE_DISPI_INDEX_BPP     0x3
+#define VBE_DISPI_INDEX_ENABLE  0x4
+#define VBE_DISPI_INDEX_VIRT_W  0x6
+#define VBE_DISPI_INDEX_VIRT_H  0x7
+#define VBE_DISPI_INDEX_X_OFF   0x8
+#define VBE_DISPI_INDEX_Y_OFF   0x9
+#define VBE_DISPI_ENABLED       0x01
+#define VBE_DISPI_LFB_ENABLED   0x40
+
+static void bga_write(uint16_t idx, uint16_t val)
+{
+    outw(VBE_DISPI_IOPORT_INDEX, idx);
+    outw(VBE_DISPI_IOPORT_DATA, val);
+}
+
+static uint16_t bga_read(uint16_t idx)
+{
+    outw(VBE_DISPI_IOPORT_INDEX, idx);
+    return inw(VBE_DISPI_IOPORT_DATA);
+}
+
+static bool bga_supported(void)
+{
+    uint16_t id = bga_read(VBE_DISPI_INDEX_ID);
+    return id >= 0xB0C0 && id <= 0xB0C5;
+}
+
+/* WP-305: Runtime display resolution switching.
+ * Uses Bochs/QEMU BGA hardware mode set when available, or hardware LFB viewport
+ * scaling/centering on fixed VBE/GOP laptop panels. */
+int fb_set_resolution(int new_w, int new_h)
+{
+    if (!present || !front_base || new_w < 640 || new_h < 480 || new_w > 3840 || new_h > 2160)
+        return -1;
+    if (new_w == (int)width && new_h == (int)height)
+        return 0;
+
+    bool use_bga = bga_supported();
+    if (!use_bga && ((uint32_t)new_w > hw_width || (uint32_t)new_h > hw_height))
+        return -1;
+
+    uint32_t *new_px = kmalloc((size_t)new_w * new_h * 4);
+    if (!new_px)
+        return -1;
+    memset(new_px, 0, (size_t)new_w * new_h * 4);
+
+    uint32_t new_pitch = use_bga ? (uint32_t)new_w * bytespp : hw_pitch;
+    uint64_t phys = bootinfo.fb.addr;
+    uint64_t off = phys & (PAGE_SIZE - 1);
+    uint64_t need_size = ALIGN_UP(off + (uint64_t)new_pitch * (uint32_t)(use_bga ? new_h : hw_height), PAGE_SIZE);
+    if (need_size > mapped_size) {
+        uint64_t flags = PTE_W | vmm_nx() | (pat_ok ? PTE_PWT : 0);
+        for (uint64_t o = mapped_size; o < need_size; o += PAGE_SIZE)
+            vmm_map(kernel_pml4, FB_VBASE + o, ALIGN_DOWN(phys, PAGE_SIZE) + o, flags);
+        write_cr3(read_cr3());
+        mapped_size = need_size;
+    }
+
+    if (use_bga) {
+        bga_write(VBE_DISPI_INDEX_ENABLE, 0);
+        bga_write(VBE_DISPI_INDEX_XRES, (uint16_t)new_w);
+        bga_write(VBE_DISPI_INDEX_YRES, (uint16_t)new_h);
+        bga_write(VBE_DISPI_INDEX_VIRT_W, (uint16_t)new_w);
+        bga_write(VBE_DISPI_INDEX_VIRT_H, (uint16_t)new_h);
+        bga_write(VBE_DISPI_INDEX_X_OFF, 0);
+        bga_write(VBE_DISPI_INDEX_Y_OFF, 0);
+        bga_write(VBE_DISPI_INDEX_BPP, (uint16_t)bpp);
+        bga_write(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
+        front = front_base;
+        pitch = new_pitch;
+    } else {
+        /* Clear full hardware panel and center the new viewport */
+        memset(front_base, 0, (size_t)hw_pitch * hw_height);
+        uint32_t xoff = (hw_width - (uint32_t)new_w) / 2;
+        uint32_t yoff = (hw_height - (uint32_t)new_h) / 2;
+        front = front_base + (size_t)yoff * hw_pitch + (size_t)xoff * bytespp;
+        pitch = hw_pitch;
+    }
+
+    if (back.px)
+        kfree(back.px);
+    back.px = new_px;
+    width = (uint32_t)new_w;
+    height = (uint32_t)new_h;
+    bootinfo.fb.width = width;
+    bootinfo.fb.height = height;
+    bootinfo.fb.pitch = pitch;
+    back.w = new_w;
+    back.h = new_h;
+    back.stride = new_w;
+    back.clip = (struct rect){ 0, 0, new_w, new_h };
+    hwcompat_init();
+    kprintf("FB: switched display resolution to %dx%d (%s)\n", new_w, new_h, use_bga ? "BGA modeset" : "LFB viewport");
+    return 0;
 }
 
 void fb_blit(struct rect r)

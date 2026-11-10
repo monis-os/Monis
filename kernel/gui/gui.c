@@ -3774,6 +3774,42 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     }
     if (op == WINCTL_SCREEN)
         return (W << 16) | H;
+    if (op == WINCTL_SET_RESOLUTION) {
+        int nw = (int)(arg >> 16) & 0xFFFF;
+        int nh = (int)arg & 0xFFFF;
+        if (nw < 640 || nh < 480 || nw > 3840 || nh > 2160)
+            return -EINVAL;
+        if (nw == W && nh == H)
+            return 0;
+        uint32_t *new_wp = kmalloc((size_t)nw * nh * 4);
+        if (!new_wp)
+            return -ENOMEM;
+        if (fb_set_resolution(nw, nh) < 0) {
+            kfree(new_wp);
+            return -EIO;
+        }
+        if (wallpaper)
+            kfree(wallpaper);
+        wallpaper = new_wp;
+        back = fb_backbuffer();
+        W = back->w;
+        H = back->h;
+        mx = clampi(mx, 0, W - 1);
+        my = clampi(my, 0, H - 1);
+        build_wallpaper();
+        int rw = rail_w();
+        for (int i = 0; i < MAXWIN; i++) {
+            struct gwin *win = &wins[i];
+            if (!win->used)
+                continue;
+            if (win->x + win->w > W)
+                win->x = MAX(rw, W - win->w);
+            if (win->y + win->h > H)
+                win->y = MAX(0, H - win->h);
+        }
+        add_damage((struct rect){ 0, 0, W, H });
+        return 0;
+    }
     if (op == WINCTL_SHOW_CLOCK) {
         show_clock = arg != 0;
         add_damage((struct rect){ 0, 0, W, H });

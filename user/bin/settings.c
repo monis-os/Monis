@@ -36,6 +36,7 @@ static int cur_keymap = KEYMAP_TR;          /* default: Turkish Q */
 static int cur_lang = LANG_TR;          /* lang= (WP-291): Turkish unless the file says "en" */
 static int show_icons = 0;
 static int show_clock = 1;
+static int saved_res_w = 0, saved_res_h = 0;            /* WP-305: optional saved screen resolution */
 static char saved_tz[TZ_NAME_MAX] = "Europe/Istanbul";   /* tz= from the file (boot apply) */
 static int snd_scheme, snd_sysvol = 100;                /* WP-293: sound scheme (SNDSCHEME_*) and system sound volume */
 static int snd_volume = 70, snd_muted, snd_sys = 1;   /* Sound page (WP-228); live values come from the kernel */
@@ -99,6 +100,10 @@ static void load_settings(void)
             show_icons = atoi(line + 11) != 0;
         } else if (strncmp(line, "clock=", 6) == 0) {
             show_clock = atoi(line + 6) != 0;
+        } else if (strncmp(line, "res_w=", 6) == 0) {
+            saved_res_w = atoi(line + 6);
+        } else if (strncmp(line, "res_h=", 6) == 0) {
+            saved_res_h = atoi(line + 6);
         } else if (strncmp(line, "volume=", 7) == 0) {
             snd_volume = atoi(line + 7);
             snd_have_cfg = true;
@@ -132,6 +137,8 @@ static void save_settings(void)
     fprintf(f, "lang=%s\n", i18n_code(cur_lang));
     fprintf(f, "show_icons=%d\n", show_icons);
     fprintf(f, "clock=%d\n", show_clock);
+    if (saved_res_w > 0 && saved_res_h > 0)
+        fprintf(f, "res_w=%d\nres_h=%d\n", saved_res_w, saved_res_h);
     char tzn[TZ_NAME_MAX];
     tz_get_name(tzn, sizeof tzn);
     fprintf(f, "tz=%s\n", tzn);
@@ -190,6 +197,8 @@ static int apply_only(void)
     }
     sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)show_icons);
     sys_win_ctl(0, WINCTL_SHOW_CLOCK, (unsigned long)show_clock);
+    if (saved_res_w >= 800 && saved_res_h >= 600)
+        sys_win_ctl(0, WINCTL_SET_RESOLUTION, ((unsigned long)saved_res_w << 16) | (unsigned long)saved_res_h);
     if (snd_have_cfg) {
         audio(AUDIO_VOLUME, snd_volume < 0 ? 0 : snd_volume > 100 ? 100 : snd_volume, 0);
         audio(AUDIO_MUTE, snd_muted, 0);
@@ -348,9 +357,46 @@ static void page_display(struct cc *c)
     memset(&info, 0, sizeof info);
     sysinfo(&info);
     char v[48];
-    struct rect r = card(c, 68, T("Screen resolution"), T("Set by the display the system started with"), 200);
+    struct rect r = card_box(c, 112);
+    text_draw(c->s, r.x + 20, r.y + 14, &font_ui_bold, T("Screen resolution"), THEME_TEXT_HI);
+    text_draw_fit(c->s, r.x + 20, r.y + 34, r.w - 180, &font_ui, T("Set by the display the system started with"), THEME_TEXT_DIM);
     snprintf(v, sizeof v, "%u x %u", info.screen_w, info.screen_h);
-    value_text(c, r, v, THEME_TEXT);
+    int vw = text_width(&font_ui, v);
+    text_draw(c->s, r.x + r.w - 20 - vw, r.y + 14, &font_ui, v, THEME_TEXT);
+    static const struct { int w, h; const char *label; } modes[5] = {
+        { 1024, 768,  "1024x768"  },
+        { 1280, 720,  "1280x720"  },
+        { 1366, 768,  "1366x768"  },
+        { 1600, 900,  "1600x900"  },
+        { 1920, 1080, "1920x1080" },
+    };
+    for (int i = 0; i < 5; i++) {
+        struct rect b = { r.x + 20 + i * 102, r.y + 64, 96, 32 };
+        bool active_mode = ((int)info.screen_w == modes[i].w && (int)info.screen_h == modes[i].h);
+        if (ui_button(c->ui, 1600 + i, b, modes[i].label, active_mode) && !active_mode) {
+            if (sys_win_ctl(0, WINCTL_SET_RESOLUTION, ((unsigned long)modes[i].w << 16) | (unsigned long)modes[i].h) == 0) {
+                saved_res_w = modes[i].w;
+                saved_res_h = modes[i].h;
+                save_settings();
+            }
+        }
+    }
+    char gpu_desc[96] = "VESA / UEFI GOP Framebuffer";
+    FILE *gf = fopen("/proc/gpu", "r");
+    if (gf) {
+        char gline[128];
+        while (fgets(gline, sizeof gline, gf)) {
+            if (strncmp(gline, "gpu0:", 5) == 0) {
+                char *p = gline + 5;
+                while (*p == ' ') p++;
+                p[strcspn(p, "\r\n")] = 0;
+                snprintf(gpu_desc, sizeof gpu_desc, "%s", p);
+                break;
+            }
+        }
+        fclose(gf);
+    }
+    r = card(c, 68, T("Graphics adapter"), gpu_desc, 0);
     r = card(c, 68, T("Colour depth"), T("How many colours each pixel can show"), 200);
     value_text(c, r, T("32-bit"), THEME_TEXT);
     r = card(c, 68, T("Scale"), T("Size of text and apps"), 200);

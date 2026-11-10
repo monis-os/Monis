@@ -504,6 +504,7 @@ struct win_event {
 #define WINCTL_MAXIMIZE  14  /* arg = 1 maximize, 0 restore                                           */
 #define WINCTL_MINIMIZE  15
 #define WINCTL_LANG      16  /* id 0, arg = 0 English, 1 Turkish (WP-291): switches the whole UI now */
+#define WINCTL_SET_RESOLUTION 17 /* id 0, arg = (width << 16) | height (WP-305) */
 /* WEV_RESIZE carries the window state in win_event.buttons */
 #define WSTATE_MAXIMIZED 1
 #define WSTATE_TILED_L   2
