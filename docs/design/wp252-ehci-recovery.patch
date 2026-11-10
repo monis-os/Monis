@@ -1,0 +1,745 @@
+diff --git a/kernel/include/usb.h b/kernel/include/usb.h
+index 76ed044..74ff595 100644
+--- a/kernel/include/usb.h
++++ b/kernel/include/usb.h
+@@ -30,6 +30,7 @@ struct usb_dev {
+     char name[40];
+     char ctl[16];               /* "xhci 00:14.0" */
+     char path[24];              /* "3" or "3.2" (root port . hub ports) */
++    uint8_t config;             /* WP-252: SET_CONFIGURATION value, replayed after an EHCI recovery */
+ };
+ 
+ #define USB_OK       0
+@@ -50,6 +51,13 @@ int ehci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value
+                  void *data, uint16_t len);
+ int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len);   /* WP-226: chained qTDs, up to ~1 MiB */
+ const char *ehci_name(struct ehci *h);
++bool ehci_reset_port(struct ehci *h, int i);
++bool ehci_recover(struct ehci *h);                  /* WP-252: reset the controller and replay the enumeration */
++bool ehci_need_recover(struct ehci *h);
++void ehci_inject_next(void);                        /* WP-252: the next bulk transfer never starts (self-test) */
++void ehci_stats(uint64_t *timeouts, uint64_t *halts, uint64_t *recoveries, int *dead);
++bool usb_hc_failed(struct usb_dev *d);              /* the controller of d timed out and wants a recovery */
++bool usb_hc_recover(struct usb_dev *d);
+ 
+ /* xhci.c: USB 3 host controllers (WP-233). Polled event ring, one sync transfer at a time. */
+ void xhci_init_all(void);
+@@ -70,7 +78,7 @@ int xhci_fix_ep0(struct usb_dev *d, uint16_t mps);
+ void xhci_free_device(struct usb_dev *d);
+ 
+ /* usb.c: enumeration, hubs, the table behind /proc/usb */
+-int usb_enumerate(struct ehci *h, int depth);
++int usb_enumerate(struct ehci *h, int depth, struct usb_dev *parent, uint8_t port);   /* port: root port or hub port, 1-based */
+ int usb_enumerate_xhci(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed, uint8_t rootport);
+ int usb_device_count(void);
+ void usb_publish(void);                         /* rewrite /proc/usb */
+diff --git a/kernel/mm/pagecache.c b/kernel/mm/pagecache.c
+index 28d7c2a..e7314e9 100644
+--- a/kernel/mm/pagecache.c
++++ b/kernel/mm/pagecache.c
+@@ -166,6 +166,20 @@ static void pc_io_end(int slot)
+     wakeup(&pc_io_chan);
+ }
+ 
++/* WP-252: the windows being read right now (hang dump) */
++int pagecache_io_text(char *buf, size_t n)
++{
++    int w = 0, used = 0;
++    for (int i = 0; i < PC_IO_MAX && w < (int)n - 80; i++)
++        if (pcio[i].ino) {
++            w += ksnprintf(buf + w, n - w, "pcio slot %d: inode %p pages %lu..+%lu\n", i, (void *)pcio[i].ino,
++                           (unsigned long)pcio[i].start, (unsigned long)pcio[i].n);
++            used++;
++        }
++    w += ksnprintf(buf + w, n - w, "pcio: %d windows in flight, chan %p\n", used, (void *)&pc_io_chan);
++    return w;
++}
++
+ uint64_t pagecache_get(struct inode *ino, uint64_t idx)
+ {
+     uint64_t fr;
+diff --git a/kernel/usb/ehci.c b/kernel/usb/ehci.c
+index 383b253..3aa896c 100644
+--- a/kernel/usb/ehci.c
++++ b/kernel/usb/ehci.c
+@@ -8,6 +8,8 @@
+ #include "lib.h"
+ #include "arch.h"
+ #include "smp.h"
++#include "multiboot2.h"
++#include "sched.h"
+ 
+ #define MAX_HC      4
+ #define NQH         42          /* 96-byte queue heads in one page */
+@@ -93,8 +95,65 @@ struct ehci {
+     uint8_t next_addr;
+     char name[16];
+     bool dead;
++    /* WP-252: recovery. A timed-out transfer stops the controller and sets need_recover; the class driver then calls
++     * ehci_recover(), which resets the controller and replays the enumeration. Three recoveries within 60 s give up. */
++    bool need_recover;
++    uint32_t timeouts, halts, recoveries, nrec;
++    uint64_t rec_t[3];
++    uint64_t stall_until;
+ };
+ 
++/* WP-252: fault injection for the recovery tests. Kernel options: usbfault=N (the Nth bulk transfer never starts),
++ * usbfault=every:N, usbstall (the injected fault switches the async schedule off instead). ehci_inject_next() arms
++ * the next bulk transfer from the self-test. */
++static int inj_n, inj_every, inj_count, inj_next;
++static bool inj_stall, inj_parsed;
++
++static void inj_parse(void)
++{
++    char v[24];
++    inj_parsed = true;
++    inj_stall = cmdline_has("usbstall");
++    if (cmdline_get("usbfault", v, sizeof v)) {
++        const char *p = v;
++        bool every = !strncmp(v, "every:", 6);
++        if (every)
++            p += 6;
++        int n = 0;
++        while (*p >= '0' && *p <= '9')
++            n = n * 10 + (*p++ - '0');
++        if (every)
++            inj_every = n;
++        else
++            inj_n = n;
++    }
++}
++
++static bool inj_hit(void)
++{
++    if (!inj_parsed)
++        inj_parse();
++    inj_count++;
++    if (inj_next) {
++        inj_next = 0;
++        return true;
++    }
++    return (inj_n && inj_count == inj_n) || (inj_every && inj_count % inj_every == 0);
++}
++
++void ehci_inject_next(void)
++{
++    inj_next = 1;
++}
++
++/* BKL-free delay for the recovery path (nobody else touches this controller: the storage lock is held) */
++static void hc_delay(uint32_t ms)
++{
++    uint32_t d = bkl_drop();
++    mdelay(ms);
++    bkl_retake(d);
++}
++
+ static struct ehci hcs[MAX_HC];
+ static int nhc;
+ 
+@@ -198,12 +257,42 @@ static void td_fill(struct ehci *h, struct qtd *t, struct qtd *next, uint32_t pi
+                (pid << 8) | TOK_ACTIVE;
+ }
+ 
+-/* Runs the qTD chain first..last (consecutive in the qTD page) on an endpoint. */
++/* Decodes a qTD / overlay token for the failure dump. */
++static void tok_text(char *b, size_t n, uint32_t t)
++{
++    ksnprintf(b, n, "%08x[st %02x pid %u cerr %u cpage %u bytes %u dt %u]", t, t & 0xFF, (t >> 8) & 3, (t >> 10) & 3, (t >> 12) & 7,
++              (t >> 16) & 0x7FFF, t >> 31);
++}
++
++/* WP-252: everything needed to understand a failed transfer, once per failure, into the kernel log. */
++static void xfer_diag(struct ehci *h, struct usb_ep *ep, struct qtd *first, struct qtd *last, const char *what,
++                      uint64_t waited_us, bool bkl_was_dropped)
++{
++    struct qh *q = ep->qh;
++    char t[96];
++    kprintf("USB: %s: %s after %lu ms on CPU %d (BKL %s), USBCMD %08x USBSTS %08x PORTSC", h->name, what,
++            (unsigned long)(waited_us / 1000), this_cpu()->id, bkl_was_dropped ? "dropped while polling" : "held",
++            h->op[R_USBCMD], h->op[R_USBSTS]);
++    for (int i = 0; i < h->nports && i < 8; i++)
++        kprintf(" %d:%08x", i + 1, h->op[R_PORTSC + i]);
++    kprintf("\n");
++    tok_text(t, sizeof t, q->token);
++    kprintf("USB:   qh ch=%08x caps=%08x cur=%08x next=%08x alt=%08x (NakCnt %u) overlay token %s\n", q->ep_char, q->ep_caps, q->cur,
++            q->next, q->alt_next, (q->alt_next >> 1) & 15, t);
++    int shown = 0;
++    for (struct qtd *x = first; x <= last && shown < 6; x++, shown++) {
++        tok_text(t, sizeof t, x->token);
++        kprintf("USB:   qtd %ld next=%08x token %s\n", (long)(x - first), x->next, t);
++    }
++    kprintf("USB:   counters: %u timeouts, %u halts, %u recoveries\n", h->timeouts, h->halts, h->recoveries);
++}
++
++/* Runs the qTD chain first..last (consecutive in the qTD page) on an endpoint. The wait runs without the BKL. */
+ static int run(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint64_t timeout_us)
+ {
+     struct ehci *h = ep->hc;
+     struct qh *q = ep->qh;
+-    if (h->dead)
++    if (h->dead || h->need_recover)
+         return USB_ERROR;
+     q->alt_next = PTR_T;
+     q->next = qtd_phys(h, first);
+@@ -211,27 +300,41 @@ static int run(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint64_t
+     q->token &= (1u << 31);                     /* keep the toggle, clear any halt */
+     __sync_synchronize();
+ 
+-    uint64_t end = tsc_now_us() + timeout_us;
++    uint64_t t0 = tsc_now_us(), end = t0 + timeout_us;
++    uint32_t depth = bkl_drop();
++    int res = 0;
+     for (;;) {
+         __sync_synchronize();
+         for (struct qtd *t = first; t <= last; t++) {
+             uint32_t tok = t->token;
+             if (tok & TOK_HALTED) {
+                 q->next = PTR_T;
+-                return (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
++                res = (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
++                break;
+             }
+         }
+-        if (!(last->token & TOK_ACTIVE))
+-            return USB_OK;
++        if (res)
++            break;
++        if (!(last->token & TOK_ACTIVE)) {
++            res = USB_OK;
++            break;
++        }
+         if (tsc_now_us() > end) {
+-            /* A transfer that never finishes: stop the controller for good. */
+-            h->op[R_USBCMD] &= ~CMD_RUN;
+-            h->dead = true;
+-            kprintf("USB: transfer timed out, controller stopped\n");
+-            return USB_TIMEOUT;
++            h->op[R_USBCMD] &= ~CMD_RUN;        /* stop it so it cannot touch the buffers any more */
++            wait_reg(&h->op[R_USBSTS], STS_HALTED, STS_HALTED, 20000);
++            res = USB_TIMEOUT;
++            break;
+         }
+         cpu_relax();
++        tlb_flush_if_pending();
++    }
++    bkl_retake(depth);
++    if (res == USB_TIMEOUT) {
++        h->timeouts++;
++        h->need_recover = true;
++        xfer_diag(h, ep, first, last, "control transfer timed out", tsc_now_us() - t0, depth != 0);
+     }
++    return res;
+ }
+ 
+ int ehci_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index,
+@@ -285,66 +388,67 @@ static int run_bulk(struct usb_ep *ep, struct qtd *first, struct qtd *last, uint
+ {
+     struct ehci *h = ep->hc;
+     struct qh *q = ep->qh;
+-    if (h->dead)
++    if (h->dead || h->need_recover)
+         return USB_ERROR;
++    bool inject = inj_hit();
+     q->alt_next = PTR_T;
+-    q->next = qtd_phys(h, first);
++    q->next = (inject && !inj_stall) ? PTR_T : qtd_phys(h, first);   /* injected fault: the chain never starts */
+     __sync_synchronize();
+     q->token &= (1u << 31);                     /* keep the toggle, clear any halt */
+     __sync_synchronize();
++    if (inject && inj_stall) {
++        h->op[R_USBCMD] &= ~CMD_ASE;            /* injected fault: the device "stops responding" for 6 s */
++        h->stall_until = tsc_now_us() + 6000000;
++    }
+ 
+-    uint64_t end = tsc_now_us() + timeout_us;
+-    {
+-        /* WP-247: poll the queue head WITHOUT the Big Kernel Lock (hardware-written memory and the clock only),
+-         * then act on the outcome with the lock back. */
+-        uint32_t depth = bkl_drop();
+-        uint32_t tok;
+-        int state = 0;                          /* 0 running, 1 halted, 2 done, 3 timed out */
+-        for (;;) {
+-            __sync_synchronize();
+-            tok = q->token;
+-            if (tok & TOK_HALTED) {
+-                state = 1;
+-                break;
+-            }
+-            if (!(tok & TOK_ACTIVE) && (q->next & PTR_T) && !(first->token & TOK_ACTIVE)) {
+-                state = 2;                      /* idle: the chain is done, or ended on a short packet */
+-                break;
+-            }
+-            if (tsc_now_us() > end) {
+-                state = 3;
+-                break;
+-            }
+-            cpu_relax();
+-            tlb_flush_if_pending();
+-            irq_window();                       /* WP-242: keep the compositor and input alive during bulk reads */
++    uint64_t t0 = tsc_now_us(), end = t0 + timeout_us;
++    uint32_t tok = 0;
++    int state = 0;                              /* 0 running, 1 halted, 2 done, 3 timed out */
++    /* WP-247: poll the queue head WITHOUT the Big Kernel Lock (hardware-written memory and the clock only),
++     * then act on the outcome with the lock back. */
++    uint32_t depth = bkl_drop();
++    for (;;) {
++        __sync_synchronize();
++        tok = q->token;
++        if (tok & TOK_HALTED) {
++            state = 1;
++            break;
+         }
+-        bkl_retake(depth);
+-        if (state == 1) {
+-            q->next = PTR_T;
+-            return (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
++        if (!(tok & TOK_ACTIVE) && (q->next & PTR_T) && !(first->token & TOK_ACTIVE)) {
++            state = 2;                          /* idle: the chain is done, or ended on a short packet */
++            break;
+         }
+-        if (state == 2)
+-            return USB_OK;
+-    }
+-    for (;;) {
+-        if (tsc_now_us() > end) {
+-            /* A transfer that never finishes: stop the controller for good, and wait for it to
+-             * halt so that it cannot touch the buffers (page-cache pages) any more. */
+-            h->op[R_USBCMD] &= ~CMD_RUN;
++        uint64_t now = tsc_now_us();
++        if (h->stall_until && now > h->stall_until) {
++            h->stall_until = 0;
++            h->op[R_USBCMD] |= CMD_ASE;
++        }
++        if (now > end) {
++            h->op[R_USBCMD] &= ~CMD_RUN;        /* never finishes: stop the controller so it cannot DMA into the buffers */
+             wait_reg(&h->op[R_USBSTS], STS_HALTED, STS_HALTED, 20000);
+-            h->dead = true;
+-            kprintf("USB: bulk timeout: qh tok=%08x next=%08x cur=%08x ch=%08x sts=%08x\n", q->token, q->next,
+-                    q->cur, q->ep_char, h->op[R_USBSTS]);
+-            for (struct qtd *t = first; t <= last; t++)
+-                kprintf("USB:   qtd %ld tok=%08x next=%08x\n", (long)(t - first), t->token, t->next);
+-            kprintf("USB: transfer timed out, controller stopped\n");
+-            return USB_TIMEOUT;
++            state = 3;
++            break;
+         }
+         cpu_relax();
+-        irq_window();                                   /* WP-242: keep the compositor and input alive during bulk reads */
++        tlb_flush_if_pending();
++        irq_window();                           /* WP-242: keep the compositor and input alive during bulk reads */
+     }
+-    (void)last;
++    bkl_retake(depth);
++    h->stall_until = 0;
++    uint64_t waited = tsc_now_us() - t0;
++    if (state == 1) {
++        h->halts++;
++        if (h->halts <= 8)
++            xfer_diag(h, ep, first, last, "bulk transfer halted", waited, depth != 0);
++        q->next = PTR_T;
++        return (tok & (TOK_BABBLE | TOK_XACT | TOK_BUFERR)) ? USB_ERROR : USB_STALL;
++    }
++    if (state == 2)
++        return USB_OK;
++    h->timeouts++;
++    h->need_recover = true;
++    xfer_diag(h, ep, first, last, "bulk transfer timed out", waited, depth != 0);
++    return USB_TIMEOUT;
+ }
+ 
+ int ehci_bulk(struct usb_ep *ep, bool in, const uint64_t *pages, size_t offset, size_t len)
+@@ -426,6 +530,98 @@ static bool reset_root_port(struct ehci *h, int i)
+     return true;
+ }
+ 
++bool ehci_reset_port(struct ehci *h, int i)
++{
++    return i >= 0 && i < h->nports && reset_root_port(h, i);
++}
++
++/* Programs the registers and starts the schedule (used at boot and after a controller reset). */
++static bool hc_start(struct ehci *h)
++{
++    uint32_t hcs = *(volatile uint32_t *)(h->cap + 4);
++    uint32_t hcc = *(volatile uint32_t *)(h->cap + 8);
++    h->op[R_USBINTR] = 0;
++    if (hcc & 1)
++        h->op[R_CTRLDSSEG] = 0;
++    h->op[R_PERIODIC] = 0;
++    h->op[R_ASYNC] = qh_phys(h, &h->qhs[0]);
++    h->op[R_USBCMD] = (8u << 16) | CMD_ASE | CMD_RUN;
++    if (!wait_reg(&h->op[R_USBSTS], STS_HALTED, 0, 20000))
++        return false;
++    h->op[R_CONFIGFLAG] = 1;                    /* route every port to this controller */
++    hc_delay(5);
++    if (hcs & (1u << 4)) {
++        for (int i = 0; i < h->nports; i++)
++            h->op[R_PORTSC + i] = (h->op[R_PORTSC + i] & ~PORT_RWC) | PORT_POWER;
++        hc_delay(20);
++    }
++    return true;
++}
++
++int usb_ehci_replay(struct ehci *h);
++
++/* WP-252: a transfer timed out (the controller was stopped). Reset the controller, bring the bus back the way the
++ * enumeration left it (same addresses, same configuration), so the endpoint handles held by the class drivers stay
++ * valid. Called with the BKL by the storage driver, which holds its device lock. False = gave up (3 recoveries in
++ * 60 s, or the controller will not restart). */
++bool ehci_recover(struct ehci *h)
++{
++    uint64_t now = timer_ticks();
++    if (h->dead)
++        return false;
++    if (h->nrec >= 3 && now - h->rec_t[h->nrec % 3] < 60000) {
++        h->dead = true;
++        kprintf("USB: %s: third recovery within 60 s, giving up: the controller stays off (%u timeouts, %u recoveries)\n", h->name,
++                h->timeouts, h->recoveries);
++        return false;
++    }
++    h->rec_t[h->nrec % 3] = now;
++    h->nrec++;
++    h->recoveries++;
++    kprintf("USB: %s: recovery %u (controller reset, bus replay) on CPU %d\n", h->name, h->recoveries, this_cpu()->id);
++    h->op[R_USBCMD] &= ~CMD_RUN;
++    wait_reg(&h->op[R_USBSTS], STS_HALTED, STS_HALTED, 20000);
++    h->op[R_USBCMD] |= CMD_HCRESET;
++    if (!wait_reg(&h->op[R_USBCMD], CMD_HCRESET, 0, 500000)) {
++        h->dead = true;
++        kprintf("USB: %s: controller reset did not finish, giving up\n", h->name);
++        return false;
++    }
++    for (int i = 1; i < h->qh_used; i++) {      /* every endpoint starts over: no transfer, no halt, toggle 0 */
++        struct qh *q = &h->qhs[i];
++        q->next = PTR_T;
++        q->alt_next = PTR_T;
++        q->token = 0;
++        q->cur = 0;
++    }
++    h->need_recover = false;
++    if (!hc_start(h)) {
++        h->dead = true;
++        kprintf("USB: %s: controller did not restart, giving up\n", h->name);
++        return false;
++    }
++    int n = usb_ehci_replay(h);
++    kprintf("USB: %s: recovery done, %d device(s) back\n", h->name, n);
++    return !h->need_recover;
++}
++
++bool ehci_need_recover(struct ehci *h)
++{
++    return h->need_recover;
++}
++
++void ehci_stats(uint64_t *timeouts, uint64_t *halts, uint64_t *recoveries, int *dead)
++{
++    *timeouts = *halts = *recoveries = 0;
++    *dead = 0;
++    for (int i = 0; i < nhc; i++) {
++        *timeouts += hcs[i].timeouts;
++        *halts += hcs[i].halts;
++        *recoveries += hcs[i].recoveries;
++        *dead += hcs[i].dead;
++    }
++}
++
+ static bool hc_setup(struct ehci *h)
+ {
+     uint64_t bar = pci_bar(&h->pci, 0);
+@@ -468,21 +664,8 @@ static bool hc_setup(struct ehci *h)
+     head->alt_next = PTR_T;
+     head->token = TOK_HALTED;
+ 
+-    h->op[R_USBINTR] = 0;
+-    if (hcc & 1)
+-        h->op[R_CTRLDSSEG] = 0;
+-    h->op[R_PERIODIC] = 0;
+-    h->op[R_ASYNC] = qh_phys(h, head);
+-    h->op[R_USBCMD] = (8u << 16) | CMD_ASE | CMD_RUN;
+-    if (!wait_reg(&h->op[R_USBSTS], STS_HALTED, 0, 20000))
++    if (!hc_start(h))
+         return false;
+-    h->op[R_CONFIGFLAG] = 1;                    /* route every port to this controller */
+-    mdelay(5);
+-    if (hcs & (1u << 4)) {
+-        for (int i = 0; i < h->nports; i++)
+-            h->op[R_PORTSC + i] = (h->op[R_PORTSC + i] & ~PORT_RWC) | PORT_POWER;
+-        mdelay(20);
+-    }
+     h->next_addr = 1;
+     h->ep_default = ehci_ep_open(h, 0, 0, 64, true);
+     return h->ep_default != NULL;
+@@ -512,7 +695,7 @@ void ehci_init_all(void)
+         for (int p = 0; p < h->nports; p++) {
+             if (reset_root_port(h, p)) {
+                 mdelay(10);
+-                usb_enumerate(h, 0);
++                usb_enumerate(h, 0, NULL, (uint8_t)(p + 1));
+             }
+         }
+     }
+diff --git a/kernel/usb/msd.c b/kernel/usb/msd.c
+index 9a5d5a9..8d6aa09 100644
+--- a/kernel/usb/msd.c
++++ b/kernel/usb/msd.c
+@@ -12,6 +12,7 @@
+ #include "lib.h"
+ #include "arch.h"
+ #include "sched.h"
++#include "multiboot2.h"
+ #include <monis/abi.h>
+ 
+ #define MAX_SECTORS   240                       /* 120 KiB per command: 30 pages */
+@@ -42,17 +43,22 @@ static struct {
+ 
+ int usb_stat_text(char *buf, size_t cap)
+ {
++    uint64_t eto, eh, erec;
++    int edead;
++    ehci_stats(&eto, &eh, &erec, &edead);
+     uint64_t rkbs = st.rus ? st.rbytes * 1000000 / st.rus / 1024 : 0;       /* KiB per second */
+     uint64_t cpm = st.rbytes ? st.rcmds * 1048576 / st.rbytes : 0;
+     return ksnprintf(buf, cap,
+                      "read_bytes:  %lu\nread_cmds:   %lu\nread_us:     %lu\nread_MBps:   %lu.%02lu\n"
+                      "read_cmds_per_MiB: %lu\ndirect_dma_cmds: %lu\nwrite_bytes: %lu\nwrite_cmds:  %lu\n"
+-                     "write_us:    %lu\nerrors:      %lu\nretries:     %lu\nbackoffs:    %lu\n",
++                     "write_us:    %lu\nerrors:      %lu\nretries:     %lu\nbackoffs:    %lu\n"
++                     "ehci_timeouts: %lu\nehci_halts:  %lu\nehci_recoveries: %lu\nehci_dead:   %d\n",
+                      (unsigned long)st.rbytes, (unsigned long)st.rcmds, (unsigned long)st.rus,
+                      (unsigned long)(rkbs / 1024), (unsigned long)((rkbs % 1024) * 100 / 1024),
+                      (unsigned long)cpm, (unsigned long)st.direct_cmds, (unsigned long)st.wbytes,
+                      (unsigned long)st.wcmds, (unsigned long)st.wus, (unsigned long)st.errs,
+-                     (unsigned long)st.retries, (unsigned long)st.backoffs);
++                     (unsigned long)st.retries, (unsigned long)st.backoffs, (unsigned long)eto, (unsigned long)eh,
++                     (unsigned long)erec, edead);
+ }
+ 
+ void usb_stat_log(const char *when)
+@@ -80,6 +86,11 @@ static void msd_lock(void)
+     }
+ }
+ 
++int msd_busy_now(void)
++{
++    return msd_busy;
++}
++
+ static void msd_unlock(void)
+ {
+     __sync_lock_release(&msd_busy);
+@@ -122,6 +133,9 @@ static void clear_halt(struct msd *m, struct usb_ep *ep, uint8_t addr)
+ 
+ static void reset_recovery(struct msd *m)
+ {
++    /* WP-252: a transfer timed out and the controller was stopped: reset it and bring the bus back first. */
++    if (usb_hc_failed(m->dev))
++        usb_hc_recover(m->dev);
+     usb_control(m->dev, 0x21, 0xFF, 0, m->iface, NULL, 0);   /* Bulk-Only Mass Storage Reset */
+     mdelay(10);
+     clear_halt(m, m->in, m->ep_in_addr);
+@@ -332,6 +346,48 @@ void msd_detach(struct usb_dev *d)
+             kprintf("USB storage: %s removed (reads fail from now on)\n", d->path);
+ }
+ 
++/* WP-252: boot option "usbtest": write and read back 64 KiB at the end of the stick while the next bulk transfer is
++ * made to hang (EHCI only). The command must survive through the controller recovery and the retry, and the data
++ * must match. DESTROYS the last 2 MiB of the stick: only for test sticks. */
++static void msd_selftest(struct msd *m)
++{
++    if (!m->dev->hc) {
++        kprintf("USBTEST: SKIP (not an EHCI device)\n");
++        return;
++    }
++    uint8_t *w = kmalloc(65536), *r = kmalloc(65536);
++    if (!w || !r || m->blocks < 8192) {
++        kprintf("USBTEST: SKIP (no memory or stick too small)\n");
++        kfree(w);
++        kfree(r);
++        return;
++    }
++    uint64_t to0, h0, rec0, to1, h1, rec1;
++    int dead;
++    ehci_stats(&to0, &h0, &rec0, &dead);
++    int bad = 0;
++    for (int cycle = 0; cycle < 1; cycle++) {              /* two faults = two recoveries; a third within 60 s would (by design) give up */
++        uint64_t lba = m->blocks - 4096 + (uint64_t)cycle * 256;
++        for (int i = 0; i < 65536; i++)
++            w[i] = (uint8_t)(i * 7 + cycle * 13 + (i >> 8));
++        memset(r, 0, 65536);
++        ehci_inject_next();                         /* the CBW of the write never completes */
++        int rw1 = msd_write(m, lba, 128, w);
++        ehci_inject_next();                         /* and of the read */
++        int rr = msd_read(m, lba, 128, r);
++        bool same = !memcmp(w, r, 65536);
++        kprintf("USBTEST: cycle %d: write %d, read %d, data %s\n", cycle, rw1, rr, same ? "ok" : "WRONG");
++        if (rw1 || rr || !same)
++            bad++;
++    }
++    ehci_stats(&to1, &h1, &rec1, &dead);
++    bool counted = to1 - to0 >= 2 && rec1 - rec0 >= 2 && !dead;
++    kprintf("USBTEST: %s (%lu timeouts, %lu recoveries, %d controller(s) dead)\n", !bad && counted ? "PASS" : "FAIL",
++            (unsigned long)(to1 - to0), (unsigned long)(rec1 - rec0), dead);
++    kfree(w);
++    kfree(r);
++}
++
+ int msd_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_in, uint8_t ep_in_addr,
+                struct usb_ep *ep_out, uint8_t ep_out_addr)
+ {
+@@ -395,5 +451,7 @@ int msd_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_in, uint8_t e
+         blk_set_read_pages(bi, msd_read_pages);
+     boot_ok("USB storage: %s, %lu MiB (up to %u KiB per command)", name, (unsigned long)(m->blocks >> 11),
+             m->max_sectors / 2);
++    if (cmdline_has("usbtest"))
++        msd_selftest(m);
+     return 0;
+ }
+diff --git a/kernel/usb/usb.c b/kernel/usb/usb.c
+index 2f884ef..81054c2 100644
+--- a/kernel/usb/usb.c
++++ b/kernel/usb/usb.c
+@@ -8,6 +8,7 @@
+ #include "audio.h"
+ #include "fs.h"
+ #include "arch.h"
++#include "smp.h"
+ 
+ #define MAX_DEVS 48
+ 
+@@ -48,6 +49,24 @@ struct usb_dev *usb_dev_new(void)
+     return NULL;
+ }
+ 
++/* WP-252: delay without the BKL (recovery replays the whole enumeration) */
++static void usb_delay_ms(uint32_t ms)
++{
++    uint32_t d = bkl_drop();
++    mdelay(ms);
++    bkl_retake(d);
++}
++
++bool usb_hc_failed(struct usb_dev *d)
++{
++    return d->hc && ehci_need_recover(d->hc);
++}
++
++bool usb_hc_recover(struct usb_dev *d)
++{
++    return d->hc ? ehci_recover(d->hc) : false;
++}
++
+ /* ---- host controller abstraction ---- */
+ 
+ int usb_control(struct usb_dev *d, uint8_t reqtype, uint8_t req, uint16_t value, uint16_t index,
+@@ -214,7 +233,7 @@ static void hub_attach(struct usb_dev *hub, bool mtt)
+             continue;
+         }
+         mdelay(10);
+-        usb_enumerate(hub->hc, hub->depth + 1);
++        usb_enumerate(hub->hc, hub->depth + 1, hub, (uint8_t)p);
+     }
+ }
+ 
+@@ -283,6 +302,7 @@ static int probe(struct usb_dev *d, uint8_t *dd)
+     if (total < 9)
+         return -1;
+     uint8_t config_value = cfgbuf[5];
++    d->config = config_value;
+ 
+     struct ifc ifs[8];
+     int nif = parse_config(cfgbuf, total, ifs, 8);
+@@ -377,7 +397,7 @@ static int probe(struct usb_dev *d, uint8_t *dd)
+ 
+ /* ---- EHCI: a device was just reset: it answers at address 0 at high speed ---- */
+ 
+-int usb_enumerate(struct ehci *h, int depth)
++int usb_enumerate(struct ehci *h, int depth, struct usb_dev *parent, uint8_t port)
+ {
+     struct usb_dev *d = usb_dev_new();
+     if (!d)
+@@ -409,6 +429,9 @@ int usb_enumerate(struct ehci *h, int depth)
+     d->mps0 = mps;
+     d->depth = (uint8_t)depth;
+     d->speed = 3;
++    d->parent = parent;
++    d->parent_port = port;
++    d->rootport = parent ? parent->rootport : port;
+     ksnprintf(d->ctl, sizeof d->ctl, "%s", ehci_name(h));
+     ksnprintf(d->path, sizeof d->path, "a%u", addr);
+     d->ep0 = ehci_ep_open(h, addr, 0, mps, true);
+@@ -421,6 +444,73 @@ int usb_enumerate(struct ehci *h, int depth)
+     return r;
+ }
+ 
++/* WP-252: after an EHCI controller reset every device sits at address 0 again: bring each one back, parents first
++ * (devices are created parents first and never removed on EHCI): reset its port, SET_ADDRESS to the old address,
++ * SET_CONFIGURATION, re-power a hub's ports. Class-driver state (endpoint queue heads) is untouched. */
++int usb_ehci_replay(struct ehci *h)
++{
++    int ok = 0;
++    for (int i = 0; i < MAX_DEVS; i++) {
++        struct usb_dev *d = &devs[i];
++        if (!d->present || d->xhc || d->hc != h || !d->addr)
++            continue;
++        if (!d->parent) {
++            if (!ehci_reset_port(h, d->rootport - 1)) {
++                kprintf("USB: replay: root port %d did not come back for %s\n", d->rootport, d->path);
++                continue;
++            }
++            usb_delay_ms(10);
++        } else {
++            struct usb_dev *hub = d->parent;
++            uint32_t st = 0;
++            bool up = false;
++            for (int w = 0; w < 100 && !up; w++) {
++                up = port_status(hub, d->parent_port, &st) && (st & 1);
++                if (!up)
++                    usb_delay_ms(20);
++            }
++            if (!up) {
++                kprintf("USB: replay: nothing on hub port %d for %s\n", d->parent_port, d->path);
++                continue;
++            }
++            usb_control(hub, 0x23, 3, 4, d->parent_port, NULL, 0);                 /* PORT_RESET */
++            bool done = false;
++            for (int k = 0; k < 50 && !done; k++) {
++                usb_delay_ms(10);
++                done = port_status(hub, d->parent_port, &st) && (st & (1u << 20));
++            }
++            usb_control(hub, 0x23, 1, 20, d->parent_port, NULL, 0);
++            usb_control(hub, 0x23, 1, 16, d->parent_port, NULL, 0);
++            if (!done) {
++                kprintf("USB: replay: hub port %d did not reset for %s\n", d->parent_port, d->path);
++                continue;
++            }
++            usb_delay_ms(10);
++        }
++        struct usb_dev tmp;
++        memset(&tmp, 0, sizeof tmp);
++        tmp.hc = h;
++        tmp.mps0 = 64;
++        tmp.ep0 = ehci_default_ep(h);
++        if (ehci_control(&tmp, 0x00, 5, d->addr, 0, NULL, 0) < 0) {
++            kprintf("USB: replay: SET_ADDRESS failed for %s\n", d->path);
++            continue;
++        }
++        usb_delay_ms(5);
++        if (d->config && usb_control(d, 0x00, 9, d->config, 0, NULL, 0) < 0) {
++            kprintf("USB: replay: SET_CONFIGURATION failed for %s\n", d->path);
++            continue;
++        }
++        if (d->is_hub) {
++            for (int p = 1; p <= d->nports; p++)
++                usb_control(d, 0x23, 3, 8, (uint16_t)p, NULL, 0);                  /* PORT_POWER */
++            usb_delay_ms(150);
++        }
++        ok++;
++    }
++    return ok;
++}
++
+ /* ---- xHCI: a port was reset and is enabled at `speed` ---- */
+ 
+ int usb_enumerate_xhci(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed, uint8_t rootport)

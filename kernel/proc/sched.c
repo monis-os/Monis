@@ -178,6 +178,7 @@ void sched_tick(struct regs *r)
         tty_status_tick();
         smp_publish();                  /* WP-244: /proc/smp tick counters */
         sched_tasks_publish();          /* WP-283: /proc/tasks, for photographing a hang */
+        hang_watch_tick(now);           /* WP-252 */
     }
     prof_tick_part(PT_TOTAL, rdtsc() - tick0);
 }
@@ -195,6 +196,22 @@ void sched_user_return(struct regs *r)
         task_exit(current->kill_code);
     if (current->personality == PERS_LINUX)
         signal_deliver_pending(r);      /* WP-200: no-op unless something is pending */
+}
+
+/* WP-252: one line per task: state, wait channel, CPU, last Linux syscall (/proc/tasks and the hang dump) */
+int tasks_text(char *buf, size_t n)
+{
+    static const char *const st[] = { "RUN", "READY", "SLEEP", "ZOMBIE", "DEAD" };
+    int w = ksnprintf(buf, n, "pid  tgid name             state  on_cpu last_cpu wait_chan        wake_tick  blocked_ms sys a1\n");
+    for (struct task *t = task_list; t && w < (int)n - 128; t = t->next) {
+        if (is_idle(t))
+            continue;
+        w += ksnprintf(buf + w, n - w, "%-4d %-4d %-16.16s %-6s %-6d %-8d %-16lx %-10lu %-10lu %lu %lx\n", t->pid, t->tgid, t->name,
+                       t->state < 5 ? st[t->state] : "?", t->on_cpu, t->last_cpu, (unsigned long)(uintptr_t)t->wait_chan,
+                       (unsigned long)t->wake_tick, (unsigned long)(t->blocked_cyc / 1000000), (unsigned long)t->last_sys,
+                       (unsigned long)t->last_a1);
+    }
+    return w;
 }
 
 void sleep_on(void *chan)

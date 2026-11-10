@@ -22,6 +22,7 @@ void kputs(const char *s);
 
 /* Kernel log ring buffer (dmesg). */
 size_t klog_read(char *buf, size_t off, size_t n);
+size_t klog_size(void);                                   /* bytes currently in the ring (WP-252 hang dump) */
 
 uint32_t crc32(const void *data, size_t n);
 

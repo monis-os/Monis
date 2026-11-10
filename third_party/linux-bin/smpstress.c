@@ -8,6 +8,7 @@
  *          one thread touches a page, another revokes it (mprotect/munmap); the first must then fault
  *   fork   fork/exec/wait storm from several processes
  *   tls    per-thread FS (glibc TLS) and GS (arch_prctl) bases survive migration between CPUs
+ * argv[1] = soak (WP-252): loops the sub-tests forever with random order and sizes, one "SOAK ..." progress line each.
  * Exit status 0 and a final "SMPSTRESS: ALL OK" line when everything passed.  argv[1], if given, selects one test. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -23,6 +24,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 static double now(void)
@@ -66,7 +68,8 @@ static unsigned long burn(unsigned long iters)
     return x;
 }
 
-#define BURN_ITERS 100000000UL
+static int sc = 100;                        /* WP-252: size scale in percent, the soak mode randomises it */
+#define BURN_ITERS (100000000UL * (unsigned long)sc / 100)
 
 static double run_burners(int n, unsigned long expect, int *bad)
 {
@@ -109,7 +112,7 @@ static void test_cpu(void)
 
 /* ---- (b) futex / mutex contention ---- */
 #define MT 8
-#define MITER 100000
+#define MITER (100000 * sc / 100)
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long shared_counter;
 
@@ -127,7 +130,7 @@ static void *mutex_worker(void *arg)
 
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static int turn;
-#define PINGS 3000
+#define PINGS (3000 * sc / 100)
 static void *pp_worker(void *arg)
 {
     int me = (int)(long)arg;
@@ -168,7 +171,7 @@ static void test_futex(void)
 }
 
 /* ---- (c) pipe ping-pong ---- */
-#define PIPE_ROUNDS 3000
+#define PIPE_ROUNDS (3000 * sc / 100)
 static void test_pipe(void)
 {
     int ab[2], ba[2];
@@ -215,7 +218,7 @@ static void test_pipe(void)
 /* ---- (d) mmap / mprotect / munmap storm + TLB revocation ---- */
 #define PG 4096UL
 #define STORM_THREADS 8
-#define STORM_ITERS 40
+#define STORM_ITERS (40 * sc / 100)
 static atomic_int storm_errors;
 static unsigned char *shared_region;
 
@@ -385,7 +388,8 @@ static void test_mmap(void)
 static void test_fork(void)
 {
     double t0 = now();
-    enum { W = 4, N = 25 };
+    enum { W = 4 };
+    const int N = 25 * sc / 100;
     pid_t workers[W];
     for (int w = 0; w < W; w++) {
         pid_t p = fork();
@@ -422,7 +426,7 @@ static __thread unsigned long tls_val;
 static unsigned long gs_area[16][8];
 static atomic_int tls_errors;
 #define TLS_THREADS 6
-#define TLS_ITERS 120000
+#define TLS_ITERS (120000 * sc / 100)
 
 static void *tls_worker(void *arg)
 {
@@ -478,7 +482,7 @@ static void test_tls(void)
 #include <sys/time.h>
 static atomic_ullong vd_latest;
 static atomic_int vd_bad;
-#define VD_READS 250000
+#define VD_READS (250000 * sc / 100)
 static void *vd_thread(void *arg)
 {
     (void)arg;
@@ -563,6 +567,64 @@ static void test_vdso(void)
     printf("SMPSTRESS vdso: ok (1M monotonic reads on 4 threads, vdso at 0x%lx)\n", ehdr);
 }
 
+/* ---- WP-252 soak: random test, random size, forever (the host harness stops it) ---- */
+static const char *soak_cur = "?";
+static void soak_alarm(int sig)
+{
+    (void)sig;
+    char m[96];
+    int n = snprintf(m, sizeof m, "SOAK FAIL hang in %s (150 s without finishing)\n", soak_cur);
+    if (write(1, m, (size_t)n) < 0)
+        n = 0;
+    _exit(2);
+}
+
+static void soak_bkl(void)
+{
+    FILE *f = fopen("/proc/perf", "r");
+    if (!f)
+        return;
+    char l[256];
+    while (fgets(l, sizeof l, f))
+        if (!strncmp(l, "bkl:", 4) || !strncmp(l, "tlb:", 4) || !strncmp(l, "hold histogram", 14) || !strncmp(l, "tick:", 5))
+            printf("SOAK bkl| %s", l);
+    fclose(f);
+}
+
+static void soak(void)
+{
+    static const struct { const char *n; void (*f)(void); } T[] = {
+        { "cpu", test_cpu }, { "futex", test_futex }, { "pipe", test_pipe }, { "mmap", test_mmap },
+        { "fork", test_fork }, { "tls", test_tls }, { "vdso", test_vdso },
+    };
+    static const int scales[] = { 50, 75, 100, 150, 200 };
+    unsigned long x = (unsigned long)time(NULL) * 2654435761UL ^ (unsigned long)getpid();
+    int iter = 0;
+    signal(SIGALRM, soak_alarm);
+    printf("SOAK start: %d CPUs online\n", ncpu());
+    for (;;) {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        int t = (int)(x % 7);
+        sc = scales[(x >> 8) % 5];
+        soak_cur = T[t].n;
+        printf("SOAK iter %d begin %s scale %d%%\n", iter + 1, T[t].n, sc);
+        double t0 = now();
+        int before = failures;
+        alarm(150);
+        T[t].f();
+        alarm(0);
+        if (failures != before) {
+            printf("SOAK FAIL iter %d test %s\n", iter + 1, T[t].n);
+            soak_bkl();
+            exit(1);
+        }
+        iter++;
+        printf("SOAK iter %d ok %s %.1f s\n", iter, T[t].n, now() - t0);
+        if (iter % 5 == 0)
+            soak_bkl();
+    }
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -574,6 +636,10 @@ int main(int argc, char **argv)
     }
     printf("SMPSTRESS: %d CPUs online\n", ncpu());
     note_cpu();
+    if (only && !strcmp(only, "soak")) {
+        soak();
+        return 0;
+    }
     if (!only || !strcmp(only, "cpu"))   test_cpu();
     if (!only || !strcmp(only, "futex")) test_futex();
     if (!only || !strcmp(only, "pipe"))  test_pipe();

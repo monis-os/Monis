@@ -8,6 +8,7 @@ void prof_sample(struct regs *r);                 /* timer tick: record RIP and 
 void prof_event(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /* milestone with a timestamp */
 void prof_exec(const char *name, int pid);
 void prof_window(const char *title, int pid);
+void hang_watch_tick(uint64_t now);               /* WP-252: Firefox launch watchdog (kernel option ffwatch=<ms>, default 300000) */
 bool prof_proc_refresh(const char *path);         /* open hook: (re)generates /proc/perf, /proc/profile[.start|.stop] */
 
 /* exact accounting, called from the trap path (isr_dispatch) */

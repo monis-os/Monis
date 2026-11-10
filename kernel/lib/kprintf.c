@@ -28,6 +28,11 @@ size_t klog_read(char *buf, size_t off, size_t n)
     return n;
 }
 
+size_t klog_size(void)
+{
+    return klog_total > KLOG_SIZE ? KLOG_SIZE : klog_total;
+}
+
 struct out {
     char *buf;
     size_t cap;

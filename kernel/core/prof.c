@@ -9,6 +9,8 @@
 #include "lib.h"
 #include "fs.h"
 #include "mm.h"
+#include "smp.h"
+#include "multiboot2.h"
 
 struct pstat { uint64_t n, cyc, extra, max; };
 
@@ -303,9 +305,91 @@ static void prof_stop_report(void)
 
 /* The Firefox launch is captured automatically: profiling starts at the first exec of firefox and is
  * frozen when its first window appears, so `prof` afterwards prints the launch breakdown. */
+
+/* ---- WP-252: Firefox launch watchdog. The launcher exec arms it, the first "Mozilla" window disarms it; if no window
+ * shows up within ffwatch=<ms> (default 300 s) the kernel prints everything needed to find a stuck wait: per-CPU
+ * state, /proc/smp, BKL stats, the perf window, every task with its wait channel, the page-cache windows in flight,
+ * the USB device lock and the last 40 kernel log lines. Wait channels are addresses: resolve with `nm monis.elf`. */
+static long hang_atoi(const char *s)
+{
+    long v = 0;
+    while (*s >= '0' && *s <= '9')
+        v = v * 10 + (*s++ - '0');
+    return v;
+}
+extern volatile uint32_t sched_gen;
+static bool hang_armed;
+static uint64_t hang_t0, hang_limit_ms;
+#define HANG_BUF 24576
+
+static void hang_print(const char *tag, const char *text)
+{
+    for (const char *p = text; *p;) {
+        const char *e = strchr(p, '\n');
+        size_t l = e ? (size_t)(e - p) : strlen(p);
+        kprintf("HANGDUMP %s: %.*s\n", tag, (int)l, p);
+        if (!e)
+            break;
+        p = e + 1;
+    }
+}
+
+static void hang_dump(uint64_t waited_ms)
+{
+    static char *b;
+    if (!b)
+        b = kmalloc(HANG_BUF);
+    if (!b)
+        return;
+    kprintf("HANGDUMP begin: no Firefox window after %lu ms (tick %lu, sched_gen %u)\n", (unsigned long)waited_ms,
+            (unsigned long)timer_ticks(), sched_gen);
+    for (int i = 0; i < ncpus_online; i++) {
+        struct cpu *c = &cpus[i];
+        kprintf("HANGDUMP cpu%d: cur pid %d (%s) state %d idle_flag %u kicked %u need_resched %d bkl_depth %u lapic_ticks %lu\n", i,
+                c->cur ? c->cur->pid : -1, c->cur ? c->cur->name : "?", c->cur ? (int)c->cur->state : -1, c->idle_flag, c->kicked,
+                (int)c->need_resched, c->bkl_depth, (unsigned long)c->lapic_ticks);
+    }
+    smp_proc_text(b, HANG_BUF);
+    hang_print("smp", b);
+    bkl_stats_text(b, HANG_BUF);
+    hang_print("bkl", b);
+    gen_perf(b, HANG_BUF, &P);
+    hang_print("perf", b);
+    tasks_text(b, HANG_BUF);
+    hang_print("task", b);
+    size_t n = klog_size(), off = n > 6000 ? n - 6000 : 0;
+    size_t got = klog_read(b, off, n - off < HANG_BUF - 1 ? n - off : HANG_BUF - 1);
+    b[got] = 0;
+    int nl = 0;
+    char *start = b + got;
+    while (start > b && nl < 41) {
+        start--;
+        if (*start == '\n')
+            nl++;
+    }
+    hang_print("klog", start + (nl >= 41 ? 1 : 0));
+    kprintf("HANGDUMP end\n");
+}
+
+void hang_watch_tick(uint64_t now)
+{
+    if (hang_armed && now - hang_t0 > hang_limit_ms) {
+        hang_armed = false;
+        hang_dump(now - hang_t0);
+    }
+}
+
 void prof_exec(const char *name, int pid)
 {
     prof_event("exec %s pid %d", name, pid);
+    if (!hang_armed && !strcmp(name, "firefox")) {
+        char v[16];
+        hang_limit_ms = cmdline_get("ffwatch", v, sizeof v) ? (uint64_t)hang_atoi(v) : 300000;
+        hang_t0 = timer_ticks();
+        hang_armed = true;
+        if (cmdline_has("ffcold"))
+            pagecache_shrink();                 /* WP-252: every test launch starts with a cold page cache (reads the stick again) */
+    }
     if (auto_state == 0 && !strncmp(name, "firefox", 7)) {
         prof_start();
         auto_state = 1;
@@ -315,6 +399,10 @@ void prof_exec(const char *name, int pid)
 void prof_window(const char *title, int pid)
 {
     prof_event("window '%.20s' pid %d", title, pid);
+    if (hang_armed && !strncmp(title, "Mozilla", 7)) {
+        hang_armed = false;
+        kprintf("FFLAUNCH: window after %lu ms\n", (unsigned long)(timer_ticks() - hang_t0));
+    }
     if (auto_state == 1 && !strncmp(title, "Mozilla", 7)) {
         auto_state = 2;
         prof_stop_report();
@@ -333,6 +421,16 @@ bool prof_proc_refresh(const char *path)
         char t[40];
         int tn = ksnprintf(t, sizeof t, "%s = %d\n", path + 11, *flag);
         vfs_write_file(path, t, (size_t)tn);
+        return true;
+    }
+    if (!strcmp(path, "/proc/tasks")) {
+        static char *tb;
+        if (!tb)
+            tb = kmalloc(65536);
+        if (!tb)
+            return false;
+        int tn = tasks_text(tb, 65536);
+        vfs_write_file(path, tb, (size_t)tn);
         return true;
     }
     if (strncmp(path, "/proc/perf", 10) && strncmp(path, "/proc/profile", 13))

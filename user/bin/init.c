@@ -81,6 +81,14 @@ int main(void)
     }
 
     if (strstr(si.cmdline, "autotest")) {
+        if (strstr(si.cmdline, "soak")) {        /* WP-252: boot option "soak" runs the SMP soak instead of the self-test; the host harness stops it */
+            printf("[init] soak mode: running smpstress soak\n");
+            char *sargs[] = { "/linux/bin/smpstress", "soak", NULL };
+            int sst = run(sargs);
+            printf("[init] soak ended with status %d, powering off\n", sst);
+            fflush(stdout);
+            power(POWER_OFF);
+        }
         printf("\x1b[1;36m[init]\x1b[0m autotest mode: running /bin/selftest\n");
         char *args[] = { "/bin/selftest", NULL };
         int st = run(args);
