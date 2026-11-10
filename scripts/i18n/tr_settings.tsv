@@ -52,7 +52,6 @@ Sound scheme	Ses düzeni
 Standard plays every system sound. Quiet keeps only the important ones, softer.	Standart her sistem sesini çalar. Sessiz yalnızca önemlileri daha kısık çalar.
 Standard	Standart
 Quiet	Sessiz
-Off	Kapalı
 Details	Ayrıntılar
 %u Hz, %u channels, %u bit. %u of %u mixer streams in use	%u Hz, %u kanal, %u bit. %u / %u karıştırıcı akışı kullanımda
 No Wi-Fi card was found on this computer.	Bu bilgisayarda Wi-Fi kartı bulunamadı.

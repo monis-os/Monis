@@ -233,9 +233,10 @@ void audio_poll(void)
     if (!ops)
         return;
     uint64_t now = timer_ticks();
-    if (warm_hold && now - warm_t0 > WARM_MAX_MS)
+    if (warm_hold && now - warm_t0 > WARM_MAX_MS) {
         warm_hold = false;                              /* no GUI boot sequence came: idle-stop as usual */
         ui_ready = true;
+    }
     if (startup_pending && (cfg_done || now - startup_t0 > 1500))
         startup_pending = false;                        /* WP-232: the GUI boot sequence plays the chime */
     if (running) {
