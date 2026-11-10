@@ -46,6 +46,13 @@ Mute	Sessiz
 Silence all sound output	Tüm ses çıkışını kapat
 System sounds	Sistem sesleri
 Short sounds for the lock screen, notifications, errors and more	Kilit ekranı, bildirimler, hatalar ve daha fazlası için kısa sesler
+System sound volume	Sistem sesi düzeyi
+Level of the system sounds compared with the master volume	Ana ses düzeyine göre sistem seslerinin düzeyi
+Sound scheme	Ses düzeni
+Standard plays every system sound. Quiet keeps only the important ones, softer.	Standart her sistem sesini çalar. Sessiz yalnızca önemlileri daha kısık çalar.
+Standard	Standart
+Quiet	Sessiz
+Off	Kapalı
 Details	Ayrıntılar
 %u Hz, %u channels, %u bit. %u of %u mixer streams in use	%u Hz, %u kanal, %u bit. %u / %u karıştırıcı akışı kullanımda
 No Wi-Fi card was found on this computer.	Bu bilgisayarda Wi-Fi kartı bulunamadı.

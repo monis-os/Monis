@@ -323,6 +323,12 @@ struct netinfo {
 #define AUDIO_PLAY      9   /* arg = SND_*: play a Rail system sound (honours AUDIO_SYSSND) */
 #define AUDIO_CFGDONE   10  /* saved settings were applied: the startup sound may play now */
 #define AUDIO_CFGTAKE   11  /* 1 (once) if volume/mute/system-sounds changed since the last call: persist them */
+#define AUDIO_SNDSCHEME 12  /* WP-293: arg 0 Standard, 1 Quiet, 2 Off set the sound scheme, else query; returns it */
+#define AUDIO_SNDVOL    13  /* WP-293: arg 0..100 sets the system sound volume (relative to the master), else query; returns it */
+#define SNDSCHEME_STANDARD 0
+#define SNDSCHEME_QUIET    1
+#define SNDSCHEME_OFF      2
+#define SND_MAX         32  /* size of the per-sound counters in struct audio_info */
 #define AUDIO_S_NONE    0   /* no device */
 #define AUDIO_S_IDLE    1
 #define AUDIO_S_PLAYING 2
@@ -338,6 +344,10 @@ struct audio_info {
     uint32_t syssnd;         /* WP-228: system sounds switch */
     uint32_t nstreams;       /* mixer streams in use */
     uint32_t nslots;         /* mixer stream slots (AUDIO_NSTREAMS) */
+    uint32_t scheme;         /* WP-293: SNDSCHEME_* */
+    uint32_t sysvol;         /* WP-293: system sound volume 0..100 */
+    uint16_t snd_req[SND_MAX];      /* WP-293: per SND_* id, requests that reached the mixer gate since boot */
+    uint16_t snd_played[SND_MAX];   /* ... and how many of them actually started (the rest were rate limited / filtered) */
     char     detail[560];    /* WP-234: controller/codec ids, fixups, pins, pin configs, jack, EAPD, GPIO (several lines) */
 };
 
@@ -370,6 +380,10 @@ struct audio_sreq {
 enum { SND_STARTUP, SND_UNLOCK, SND_LOCK, SND_NOTIFY, SND_ERROR, SND_TICK, SND_TRASH, SND_USB_IN,
        SND_USB_OUT, SND_WIFI, SND_SHOT, SND_LOWBAT,
        SND_BOOT_CHIME, SND_BOOT_WHOOSH,       /* WP-232: the LumOS boot sequence (replaces SND_STARTUP at boot) */
+       /* WP-293: the rest of the system sound scheme.  SND_ERROR is the critical error, SND_WIFI the Wi-Fi
+        * connect, SND_TICK the volume tick, SND_TRASH "Trash emptied", SND_LOWBAT the low battery warning */
+       SND_SHUTDOWN, SND_WIN_OPEN, SND_WIN_CLOSE, SND_WIN_MIN, SND_WIN_RESTORE, SND_MENU_OPEN, SND_MENU_SELECT,
+       SND_CLICK, SND_WARNING, SND_QUESTION, SND_INFO, SND_WIFI_OFF, SND_COMPLETE,
        SND_COUNT };
 
 /* Wi-Fi (SYS_WIFI) */
@@ -501,7 +515,13 @@ struct win_event {
 struct win_notify {
     char title[48];
     char body[80];
+    uint8_t level;      /* WP-293: sound of the toast: 0 notification, 1 info, 2 warning, 3 error, 4 task complete */
 };
+#define NOTIFY_PLAIN    0
+#define NOTIFY_INFO     1
+#define NOTIFY_WARNING  2
+#define NOTIFY_ERROR    3
+#define NOTIFY_COMPLETE 4
 
 #define WNOHANG       1
 #define WEXITSTATUS(s) (((s) >> 8) & 0xff)

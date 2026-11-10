@@ -28,6 +28,24 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "-s")) {            /* play -s name: a Rail system sound */
         return sound_play(argv[2]) < 0 ? 1 : 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "-e")) {            /* play -e: WP-293 per-sound counters: requested / played */
+        struct audio_info in;
+        if (audio(AUDIO_INFO, (long)&in, 0) < 0)
+            return 1;
+        printf("scheme %u sysvol %u sounds %u\n", in.scheme, in.sysvol, in.syssnd);
+        for (int i = 0; i < SND_COUNT && i < SND_MAX; i++)
+            if (in.snd_req[i])
+                printf("%-12s req %u played %u\n", sound_name(i), in.snd_req[i], in.snd_played[i]);
+        return 0;
+    }
+    if (argc > 2 && !strcmp(argv[1], "-S")) {            /* play -S 0|1|2: Standard / Quiet / Off */
+        printf("scheme: %ld\n", audio(AUDIO_SNDSCHEME, atoi(argv[2]), 0));
+        return 0;
+    }
+    if (argc > 2 && !strcmp(argv[1], "-V")) {            /* play -V 0..100: system sound volume */
+        printf("system sound volume: %ld\n", audio(AUDIO_SNDVOL, atoi(argv[2]), 0));
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "-m")) {            /* play -m: toggle mute */
         printf("muted: %ld\n", audio(AUDIO_MUTE, 2, 0));
         return 0;

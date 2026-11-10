@@ -35,7 +35,8 @@ int sys_win_event(int id, struct win_event *ev, int timeout_ms);
 int sys_win_ctl(int id, int op, unsigned long arg);
 int netinfo(struct netinfo *ni);
 int wifi(int op, void *arg, int count);
-int sound_play(const char *name);            /* "startup" "unlock" "lock" "notify" "error" "tick" "trash" "usb_in" "usb_out" "wifi" "shot" "lowbat" */
+const char *sound_name(int id);               /* WP-293: name of system sound id SND_*, NULL past the end */
+int sound_play(const char *name);            /* "startup" "unlock" "lock" "notify" "error" "tick" "trash" "usb_in" "usb_out" "wifi" "shot" "lowbat" "shutdown" "win_open" "win_close" "win_min" "win_restore" "menu_open" "menu_select" "click" "warning" "question" "info" "wifi_off" "complete" */
 long audio(int op, long arg, long count);   /* AUDIO_* in <monis/abi.h>; arg is a pointer cast to long */
 
 #endif

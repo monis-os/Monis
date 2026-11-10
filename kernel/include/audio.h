@@ -43,6 +43,11 @@ bool audio_muted(void);
 void audio_set_mute(int m);           /* 0, 1, or 2 = toggle */
 bool audio_syssnd(void);
 void audio_set_syssnd(bool on);
+int audio_sndscheme(void);            /* WP-293: SNDSCHEME_* */
+void audio_set_sndscheme(int s);
+int audio_sndvol(void);               /* 0..100, relative to the master volume */
+void audio_set_sndvol(int v);
+bool audio_sound_busy(void);          /* a system sound is still playing (the shutdown sound waits for it) */
 bool audio_cfg_take_dirty(uint64_t *since_tick);   /* master/mute/switch changed: persist them */
 int audio_level(void);                /* 0..100 right now (what the speaker glyph shows) */
 int64_t audio_stream_op(const struct audio_sreq *rq, const void *buf);   /* AUDIO_STREAM */

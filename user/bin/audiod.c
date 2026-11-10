@@ -18,7 +18,7 @@ static void save(const struct audio_info *ai)
     if (f) {
         char line[128];
         while (fgets(line, sizeof line, f)) {
-            if (!strncmp(line, "volume=", 7) || !strncmp(line, "muted=", 6) || !strncmp(line, "sounds=", 7))
+            if (!strncmp(line, "volume=", 7) || !strncmp(line, "muted=", 6) || !strncmp(line, "sounds=", 7) || !strncmp(line, "sndscheme=", 10) || !strncmp(line, "sndvol=", 7))
                 continue;
             size_t l = strlen(line);
             if (n + l < sizeof keep) {
@@ -32,7 +32,7 @@ static void save(const struct audio_info *ai)
     if (!f)
         return;
     fwrite(keep, 1, n, f);
-    fprintf(f, "volume=%u\nmuted=%u\nsounds=%u\n", ai->volume, ai->muted, ai->syssnd);
+    fprintf(f, "volume=%u\nmuted=%u\nsounds=%u\nsndscheme=%u\nsndvol=%u\n", ai->volume, ai->muted, ai->syssnd, ai->scheme, ai->sysvol);
     fclose(f);
 }
 

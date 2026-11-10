@@ -39,6 +39,7 @@ int win_wait(struct window *w, struct win_event *ev, int timeout_ms);
 void win_set_title(struct window *w, const char *title);
 void win_close(struct window *w);
 void win_notify(struct window *w, const char *title, const char *body);
+void win_notify_level(struct window *w, const char *title, const char *body, int level);   /* NOTIFY_* (abi.h): picks the sound */
 
 /* immediate-mode UI: feed every event, draw the whole window, call ui_end() */
 struct ui {

@@ -131,6 +131,8 @@ bool ui_button(struct ui *ui, int id, struct rect r, const char *label, bool pri
 {
     struct surface *s = &ui->win->s;
     bool fire = clicked(ui, id, r);
+    if (fire)
+        sound_play("click");                   /* WP-293: soft click; the kernel rate limits */
     if (ui_hover(ui, r))
         ui_cursor(ui, CURSOR_HAND);
     /* docs/design/rail.md #7: buttons are surface.raised; primary = accent
@@ -292,6 +294,8 @@ bool ui_toggle(struct ui *ui, int id, struct rect r, bool *value)
 {
     struct surface *s = &ui->win->s;
     bool fire = clicked(ui, id, r);
+    if (fire)
+        sound_play("click");
     if (ui_hover(ui, r))
         ui_cursor(ui, CURSOR_HAND);
     if (fire)
@@ -392,6 +396,7 @@ static int popup_ease(int64_t t0)
 
 void ui_menu_show(struct ui *ui, struct ui_menu *m, int x, int y, const struct ui_menu_item *items, int n)
 {
+    sound_play("menu_open");                    /* WP-293 */
     if (n > UI_MENU_MAX)
         n = UI_MENU_MAX;
     memcpy(m->it, items, (size_t)n * sizeof items[0]);
@@ -475,6 +480,8 @@ int ui_menu_run(struct ui *ui, struct ui_menu *m)
         menu_close(ui, m);
     }
     m->fresh = false;
+    if (chosen)
+        sound_play("menu_select");              /* WP-293 */
     if (!m->open)
         return chosen;
     int e = popup_ease(m->t0);
@@ -527,18 +534,23 @@ void ui_dialog_show(struct ui *ui, struct ui_dialog *d, const char *title, const
     d->fresh = true;
     d->open = true;
     ui->modal = true;
-    if (title) {                                       /* WP-228: error / warning dialogs have a sound */
-        static const char *const bad[] = { "error", "warning", "couldn", "cannot", "can't", "failed", "unable", "wrong" };
+    if (title) {                       /* WP-228/293: dialogs have a sound: error, warning, question or information */
+        static const char *const bad[] = { "error", "couldn", "cannot", "can't", "failed", "unable", "wrong" };
+        static const char *const warn[] = { "warning", "permanently", "discard", "overwrite", "unsaved", "delete" };
         char low[64];
         size_t n = 0;
         for (; title[n] && n < sizeof low - 1; n++)
             low[n] = (char)(title[n] >= 'A' && title[n] <= 'Z' ? title[n] + 32 : title[n]);
         low[n] = 0;
+        const char *snd = secondary ? (n && low[n - 1] == '?' ? "question" : NULL) : "info";
+        for (size_t i = 0; i < sizeof warn / sizeof warn[0]; i++)
+            if (strstr(low, warn[i]))
+                snd = "warning";
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
-            if (strstr(low, bad[i])) {
-                sound_play("error");
-                break;
-            }
+            if (strstr(low, bad[i]))
+                snd = "error";
+        if (snd)
+            sound_play(snd);
     }
     ui->focus = 0;
 }

@@ -1451,7 +1451,7 @@ int wifi_ctl(int op, void *arg, size_t count)
         pending_user = false;
         fail("disconnected");
         if (was_up)
-            gui_notify("Wi-Fi", T("Disconnected"), THEME_INFO);   /* only when the user asked for it */
+            gui_notify_sound("Wi-Fi", T("Disconnected"), THEME_INFO, SND_WIFI_OFF);   /* only when the user asked for it */
         return 0;
     }
     }
