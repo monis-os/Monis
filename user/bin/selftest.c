@@ -1851,7 +1851,11 @@ static void test_wcl(void) {
         test_fail("WCL PE32+ x64 execution", detail);
         return;
     }
-    test_pass("WCL PE32+ x64 execution (winhello.exe IAT thunking + %gs:0x30 TEB + KERNEL32 I/O)");
+    if (run_prog_arg("/bin/wclctl", "--selftest", 5000) != 0) {
+        test_fail("WCL PE32+ x64 execution", "/bin/wclctl --selftest Stage 2 PE32+ failed");
+        return;
+    }
+    test_pass("WCL PE32+ x64 execution (winhello.exe + wcl_stage2.exe: KERNEL32/USER32 IAT, TEB/TLS, CreateFileA)");
 }
 
 int main(int argc, char **argv) {

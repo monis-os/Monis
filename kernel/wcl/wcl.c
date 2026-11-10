@@ -185,6 +185,31 @@ static const struct {
     { "RtlAllocateHeap",        WCL_API_HEAP_ALLOC },
     { "HeapFree",               WCL_API_HEAP_FREE },
     { "RtlFreeHeap",            WCL_API_HEAP_FREE },
+    /* Stage 2: File I/O, Directory, Timer, System, TLS, Sync, Environment, USER32 */
+    { "CreateFileA",            WCL_API_CREATE_FILE_A },
+    { "DeleteFileA",            WCL_API_DELETE_FILE_A },
+    { "SetFilePointer",         WCL_API_SET_FILE_POINTER },
+    { "SetFilePointerEx",       WCL_API_SET_FILE_POINTER },
+    { "GetFileSize",            WCL_API_GET_FILE_SIZE },
+    { "GetFileSizeEx",          WCL_API_GET_FILE_SIZE },
+    { "CreateDirectoryA",       WCL_API_CREATE_DIRECTORY_A },
+    { "RemoveDirectoryA",       WCL_API_REMOVE_DIRECTORY_A },
+    { "QueryPerformanceCounter",   WCL_API_QUERY_PERF_COUNTER },
+    { "QueryPerformanceFrequency", WCL_API_QUERY_PERF_FREQ },
+    { "GetSystemInfo",          WCL_API_GET_SYSTEM_INFO },
+    { "GetNativeSystemInfo",    WCL_API_GET_SYSTEM_INFO },
+    { "IsDebuggerPresent",      WCL_API_IS_DEBUGGER_PRESENT },
+    { "TlsAlloc",               WCL_API_TLS_ALLOC },
+    { "TlsGetValue",            WCL_API_TLS_GET_VALUE },
+    { "TlsSetValue",            WCL_API_TLS_SET_VALUE },
+    { "TlsFree",                WCL_API_TLS_FREE },
+    { "InitializeCriticalSection",             WCL_API_INIT_CRIT_SECT },
+    { "InitializeCriticalSectionAndSpinCount", WCL_API_INIT_CRIT_SECT },
+    { "EnterCriticalSection",   WCL_API_ENTER_CRIT_SECT },
+    { "LeaveCriticalSection",   WCL_API_LEAVE_CRIT_SECT },
+    { "DeleteCriticalSection",  WCL_API_DELETE_CRIT_SECT },
+    { "GetEnvironmentVariableA", WCL_API_GET_ENV_VAR_A },
+    { "MessageBoxA",            WCL_API_MESSAGE_BOX_A },
     /* msvcrt.dll / ucrtbase.dll */
     { "puts",                   WCL_API_PUTS },
 };
@@ -588,6 +613,37 @@ static struct file *wcl_handle_to_file(uint64_t h)
     return current->files->fds[fd];
 }
 
+/* Copy a user-mode Windows path string and normalize drive letters (C:\...)
+ * and backslashes (\) into a LumOS VFS path. */
+static int wcl_copy_win_path(char *dst, uint64_t src)
+{
+    if (!src)
+        return -EFAULT;
+    char raw[PATH_MAX];
+    size_t i = 0;
+    for (; i < PATH_MAX - 1; i++) {
+        if ((i == 0 || ((src + i) & (PAGE_SIZE - 1)) == 0) && !wcl_uok(src + i, 1, false))
+            return -EFAULT;
+        char c = ((const char *)src)[i];
+        if (!c)
+            break;
+        raw[i] = (c == '\\') ? '/' : c;
+    }
+    raw[i] = '\0';
+    const char *p = raw;
+    if (p[0] == '/' && p[1] == '/' && p[2] == '?' && p[3] == '/')
+        p += 4;
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') {
+        p += 2;
+        if (*p == '\0') {
+            strlcpy(dst, "/", PATH_MAX);
+            return 0;
+        }
+    }
+    strlcpy(dst, p, PATH_MAX);
+    return 0;
+}
+
 static uint64_t wcl_alloc_mem(uint64_t size)
 {
     if (size == 0)
@@ -633,6 +689,7 @@ void wcl_syscall(struct regs *r)
 
     switch (api) {
     case WCL_API_EXIT_PROCESS:
+        wcl_refresh_proc();
         task_exit((int)(a1 & 0xFF));
         return;
 
@@ -693,9 +750,18 @@ void wcl_syscall(struct regs *r)
         return;
     }
 
-    case WCL_API_CLOSE_HANDLE:
+    case WCL_API_CLOSE_HANDLE: {
+        if (a1 >= 0x103 && a1 < 0x100 + MAX_FDS && current->files) {
+            int fd = (int)(a1 - 0x100);
+            if (current->files->fds[fd]) {
+                file_close(current->files->fds[fd]);
+                current->files->fds[fd] = NULL;
+                fd_set_cloexec(current->files, (uint64_t)fd, false);
+            }
+        }
         r->rax = 1;                     /* TRUE */
         return;
+    }
 
     case WCL_API_GET_CURRENT_PROCESS_ID:
         r->rax = (uint64_t)current->tgid;
@@ -792,6 +858,249 @@ void wcl_syscall(struct regs *r)
             vfs_write(f, (const void *)a1, len);
         vfs_write(f, "\n", 1);
         r->rax = 0;
+        return;
+    }
+
+    case WCL_API_CREATE_FILE_A: {
+        /* HANDLE CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+         *                    LPSECURITY_ATTRIBUTES lpSec, DWORD dwCreationDisposition,
+         *                    DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
+         * arg5 (dwCreationDisposition) is at *(uint32_t *)(r->rsp + 40). */
+        char path[PATH_MAX];
+        if (wcl_copy_win_path(path, a1) < 0) {
+            wcl_set_last_error(3);      /* ERROR_PATH_NOT_FOUND */
+            r->rax = (uint64_t)-1LL;
+            return;
+        }
+        uint32_t access = (uint32_t)a2;
+        uint32_t disp = 3;              /* OPEN_EXISTING default */
+        if (wcl_uok(r->rsp + 40, 4, false))
+            disp = *(uint32_t *)(r->rsp + 40);
+
+        bool rd = (access & 0x80000000U) != 0;  /* GENERIC_READ */
+        bool wr = (access & 0x40000000U) != 0;  /* GENERIC_WRITE */
+        int flags = (rd && wr) ? O_RDWR : (wr ? O_WRONLY : O_RDONLY);
+        /* CREATE_NEW=1, CREATE_ALWAYS=2, OPEN_EXISTING=3, OPEN_ALWAYS=4, TRUNCATE_EXISTING=5 */
+        if (disp == 1 || disp == 2 || disp == 4)
+            flags |= O_CREAT;
+        if (disp == 2 || disp == 5)
+            flags |= O_TRUNC;
+
+        int err = 0;
+        struct file *f = vfs_open(path, flags, &err);
+        if (!f) {
+            wcl_set_last_error(2);      /* ERROR_FILE_NOT_FOUND */
+            r->rax = (uint64_t)-1LL;
+            return;
+        }
+        int fd = fd_alloc(current, f);
+        if (fd < 0) {
+            file_close(f);
+            wcl_set_last_error(4);      /* ERROR_TOO_MANY_OPEN_FILES */
+            r->rax = (uint64_t)-1LL;
+            return;
+        }
+        r->rax = (uint64_t)(0x100 + fd);
+        return;
+    }
+
+    case WCL_API_DELETE_FILE_A: {
+        char path[PATH_MAX];
+        if (wcl_copy_win_path(path, a1) < 0 || vfs_unlink(path) < 0) {
+            wcl_set_last_error(2);
+            r->rax = 0;
+            return;
+        }
+        r->rax = 1;
+        return;
+    }
+
+    case WCL_API_SET_FILE_POINTER: {
+        /* DWORD SetFilePointer(HANDLE hFile, LONG lDistanceToMove, PLONG lpDistHigh, DWORD dwMoveMethod) */
+        struct file *f = wcl_handle_to_file(a1);
+        if (!f) {
+            wcl_set_last_error(6);
+            r->rax = (uint64_t)0xFFFFFFFFULL;
+            return;
+        }
+        int64_t off = (int64_t)(int32_t)a2;
+        int whence = (int)(a4 & 3);     /* FILE_BEGIN=0, FILE_CURRENT=1, FILE_END=2 */
+        int64_t res = vfs_seek(f, off, whence);
+        if (res < 0) {
+            wcl_set_last_error(6);
+            r->rax = (uint64_t)0xFFFFFFFFULL;
+            return;
+        }
+        r->rax = (uint64_t)(uint32_t)res;
+        return;
+    }
+
+    case WCL_API_GET_FILE_SIZE: {
+        struct file *f = wcl_handle_to_file(a1);
+        if (!f || !f->ino) {
+            wcl_set_last_error(6);
+            r->rax = (uint64_t)0xFFFFFFFFULL;
+            return;
+        }
+        struct stat st;
+        vfs_stat(f->ino, &st);
+        if (a2 && wcl_uok(a2, 8, true))
+            *(uint64_t *)a2 = st.st_size;
+        r->rax = (uint64_t)(uint32_t)st.st_size;
+        return;
+    }
+
+    case WCL_API_CREATE_DIRECTORY_A: {
+        char path[PATH_MAX];
+        if (wcl_copy_win_path(path, a1) < 0 || vfs_mkdir(path) < 0) {
+            wcl_set_last_error(3);
+            r->rax = 0;
+            return;
+        }
+        r->rax = 1;
+        return;
+    }
+
+    case WCL_API_REMOVE_DIRECTORY_A: {
+        char path[PATH_MAX];
+        if (wcl_copy_win_path(path, a1) < 0 || vfs_unlink(path) < 0) {
+            wcl_set_last_error(3);
+            r->rax = 0;
+            return;
+        }
+        r->rax = 1;
+        return;
+    }
+
+    case WCL_API_QUERY_PERF_COUNTER:
+        if (!a1 || !wcl_uok(a1, 8, true)) {
+            r->rax = 0;
+            return;
+        }
+        *(uint64_t *)a1 = timer_ticks() * 1000ULL;
+        r->rax = 1;
+        return;
+
+    case WCL_API_QUERY_PERF_FREQ:
+        if (!a1 || !wcl_uok(a1, 8, true)) {
+            r->rax = 0;
+            return;
+        }
+        *(uint64_t *)a1 = 1000000ULL;   /* 1 MHz microsecond ticks */
+        r->rax = 1;
+        return;
+
+    case WCL_API_GET_SYSTEM_INFO:
+        if (a1 && wcl_uok(a1, 48, true)) {
+            uint8_t *si = (uint8_t *)a1;
+            memset(si, 0, 48);
+            *(uint16_t *)(si + 0)  = 9;                     /* PROCESSOR_ARCHITECTURE_AMD64 */
+            *(uint32_t *)(si + 4)  = PAGE_SIZE;             /* dwPageSize */
+            *(uint64_t *)(si + 8)  = 0x10000ULL;            /* lpMinimumApplicationAddress */
+            *(uint64_t *)(si + 16) = USER_STACK_TOP - 1;    /* lpMaximumApplicationAddress */
+            uint32_t nc = (ncpus_online > 0) ? (uint32_t)ncpus_online : 1;
+            *(uint64_t *)(si + 24) = (nc >= 64) ? ~0ULL : ((1ULL << nc) - 1);
+            *(uint32_t *)(si + 32) = nc;                    /* dwNumberOfProcessors */
+            *(uint32_t *)(si + 36) = 8664;                  /* PROCESSOR_AMD_X8664 */
+            *(uint32_t *)(si + 40) = 65536;                 /* dwAllocationGranularity */
+        }
+        r->rax = 0;
+        return;
+
+    case WCL_API_IS_DEBUGGER_PRESENT:
+        r->rax = 0;
+        return;
+
+    case WCL_API_TLS_ALLOC: {
+        if (!wcl_uok(WCL_TEB_BASE + 0x1F8, 8, true)) {
+            r->rax = 0xFFFFFFFFULL;
+            return;
+        }
+        uint64_t *bmap = (uint64_t *)(WCL_TEB_BASE + 0x1F8);
+        for (uint32_t bit = 0; bit < 64; bit++) {
+            if (!(*bmap & (1ULL << bit))) {
+                *bmap |= (1ULL << bit);
+                *(uint64_t *)(WCL_TEB_BASE + 0x200 + bit * 8) = 0;
+                r->rax = bit;
+                return;
+            }
+        }
+        r->rax = 0xFFFFFFFFULL;         /* TLS_OUT_OF_INDEXES */
+        return;
+    }
+
+    case WCL_API_TLS_GET_VALUE: {
+        uint32_t idx = (uint32_t)a1;
+        if (idx >= 64 || !wcl_uok(WCL_TEB_BASE + 0x200 + idx * 8, 8, false)) {
+            wcl_set_last_error(87);     /* ERROR_INVALID_PARAMETER */
+            r->rax = 0;
+            return;
+        }
+        wcl_set_last_error(0);
+        r->rax = *(uint64_t *)(WCL_TEB_BASE + 0x200 + idx * 8);
+        return;
+    }
+
+    case WCL_API_TLS_SET_VALUE: {
+        uint32_t idx = (uint32_t)a1;
+        if (idx >= 64 || !wcl_uok(WCL_TEB_BASE + 0x200 + idx * 8, 8, true)) {
+            wcl_set_last_error(87);
+            r->rax = 0;
+            return;
+        }
+        *(uint64_t *)(WCL_TEB_BASE + 0x200 + idx * 8) = a2;
+        r->rax = 1;
+        return;
+    }
+
+    case WCL_API_TLS_FREE: {
+        uint32_t idx = (uint32_t)a1;
+        if (idx >= 64 || !wcl_uok(WCL_TEB_BASE + 0x1F8, 8, true)) {
+            r->rax = 0;
+            return;
+        }
+        *(uint64_t *)(WCL_TEB_BASE + 0x1F8) &= ~(1ULL << idx);
+        r->rax = 1;
+        return;
+    }
+
+    case WCL_API_INIT_CRIT_SECT:
+    case WCL_API_ENTER_CRIT_SECT:
+    case WCL_API_LEAVE_CRIT_SECT:
+    case WCL_API_DELETE_CRIT_SECT:
+        r->rax = 1;
+        return;
+
+    case WCL_API_GET_ENV_VAR_A: {
+        /* DWORD GetEnvironmentVariableA(LPCSTR lpName, LPSTR lpBuffer, DWORD nSize) */
+        const char *val = "LumOS_WCL";
+        size_t vlen = strlen(val);
+        if (a2 && a3 > vlen && wcl_uok(a2, vlen + 1, true)) {
+            memcpy((void *)a2, val, vlen + 1);
+            r->rax = vlen;
+        } else {
+            r->rax = 0;
+        }
+        return;
+    }
+
+    case WCL_API_MESSAGE_BOX_A: {
+        /* int MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType) */
+        char text[128] = "(null)", cap[64] = "Windows Application";
+        if (a2 && wcl_uok(a2, 1, false)) {
+            size_t i = 0;
+            for (; i < sizeof(text) - 1 && wcl_uok(a2 + i, 1, false) && ((const char *)a2)[i]; i++)
+                text[i] = ((const char *)a2)[i];
+            text[i] = '\0';
+        }
+        if (a3 && wcl_uok(a3, 1, false)) {
+            size_t i = 0;
+            for (; i < sizeof(cap) - 1 && wcl_uok(a3 + i, 1, false) && ((const char *)a3)[i]; i++)
+                cap[i] = ((const char *)a3)[i];
+            cap[i] = '\0';
+        }
+        kprintf("[WCL USER32 MessageBox] %s: %s\n", cap, text);
+        r->rax = 1;                     /* IDOK */
         return;
     }
 

@@ -36,7 +36,27 @@ struct vma;
 #define WCL_API_HEAP_ALLOC            18
 #define WCL_API_HEAP_FREE             19
 #define WCL_API_PUTS                  20
-#define WCL_API_MAX                   32
+#define WCL_API_CREATE_FILE_A         21
+#define WCL_API_DELETE_FILE_A         22
+#define WCL_API_SET_FILE_POINTER      23
+#define WCL_API_GET_FILE_SIZE         24
+#define WCL_API_CREATE_DIRECTORY_A    25
+#define WCL_API_REMOVE_DIRECTORY_A    26
+#define WCL_API_QUERY_PERF_COUNTER    27
+#define WCL_API_QUERY_PERF_FREQ       28
+#define WCL_API_GET_SYSTEM_INFO       29
+#define WCL_API_IS_DEBUGGER_PRESENT   30
+#define WCL_API_TLS_ALLOC             31
+#define WCL_API_TLS_GET_VALUE         32
+#define WCL_API_TLS_SET_VALUE         33
+#define WCL_API_TLS_FREE              34
+#define WCL_API_INIT_CRIT_SECT        35
+#define WCL_API_ENTER_CRIT_SECT       36
+#define WCL_API_LEAVE_CRIT_SECT       37
+#define WCL_API_DELETE_CRIT_SECT      38
+#define WCL_API_GET_ENV_VAR_A         39
+#define WCL_API_MESSAGE_BOX_A         40
+#define WCL_API_MAX                   64
 
 struct wcl_image {
     uint64_t pml4;
