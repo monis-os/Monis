@@ -9,7 +9,7 @@ gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -W
     -DIWL_MOCK -Iscripts/iwlmock -Iinclude -Ikernel/net/iwlwifi \
     scripts/iwlmock.c kernel/net/iwlwifi/iwl.c kernel/net/iwlwifi/iwl_fw.c -o build/iwlmock
 rc=0
-for m in ok noalive deadhw nofw noinit badalive hwerr; do
+for m in ok noalive deadhw nofw noinit badalive hwerr badid; do
     echo "=================== mode $m"
     if [ "$m" = ok ] || [ -z "${QUIET:-}" ]; then
         ./build/iwlmock "$m" third_party/iwlwifi-fw > "build/iwlmock-$m.log" 2>&1 || rc=1

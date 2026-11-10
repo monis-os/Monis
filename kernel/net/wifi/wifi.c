@@ -1535,16 +1535,31 @@ void wifi_init(void)
 {
     /* any 0x0280 function ("other network controller") is a wireless card */
     const struct pci_info *wl = NULL;
-    for (int i = 0; i < pci_count() && !wl; i++) {
-        const struct pci_info *e = pci_info_at(i);
-        if (e->dev.class_code == 0x02 && e->dev.subclass == 0x80)
-            wl = e;
+    /* WP-295: pick by id first (an Intel Wi-Fi id of any class), then by class 0280; if the port scan found
+     * neither, look through the ECAM window as well before giving up */
+    for (int pass = 0; pass < 2 && !wl; pass++) {
+        for (int i = 0; i < pci_count() && !wl; i++) {
+            const struct pci_info *e = pci_info_at(i);
+            if (iwl_match(e->dev.vendor, e->dev.device))
+                wl = e;
+        }
+        for (int i = 0; i < pci_count() && !wl; i++) {
+            const struct pci_info *e = pci_info_at(i);
+            if (e->dev.class_code == 0x02 && e->dev.subclass == 0x80)
+                wl = e;
+        }
+        if (!wl && pass == 0) {
+            int added = pci_scan_ecam();
+            kprintf("wifi: no wireless function in the port scan; ECAM pass added %d function(s)\n", added);
+            if (!added)
+                break;
+        }
     }
     if (!wl) {
-        diag_fail("wifi: no wireless PCI device found (check Fn+F2 / BIOS WLAN switch)");
+        diag_fail("wifi: no wireless PCI device in %d PCI functions (check Fn+F2 / BIOS WLAN switch)", pci_count());
         return;
     }
-    if (iwl_match(wl->dev.vendor, wl->dev.device)) {      /* Intel AX200/AX201/AX211: kernel/net/iwlwifi */
+    if (iwl_candidate(wl)) {                              /* Intel AX200/AX201/AX211 ...: kernel/net/iwlwifi */
         iwl_probe(wl);
         return;
     }

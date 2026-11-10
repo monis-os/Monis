@@ -7,6 +7,10 @@
 /* true if this PCI function is an Intel Wi-Fi chip this driver knows (stage A only drives the
  * "Qu/QuZ" CNVi family, 8086:06F0 among them; the others are recognised and left alone) */
 bool iwl_match(uint16_t vendor, uint16_t device);
+/* WP-295: Intel function in the id table (any class), or an unlisted Intel class-0280 function (diagnostic only) */
+bool iwl_candidate(const struct pci_info *e);
+/* WP-295: the step-by-step report (PCI id, table match, every driver step with its result), line by line */
+void iwl_diag_lines(void (*out)(const char *line));
 /* bring the chip up as far as possible; never panics, never blocks longer than the bounded waits */
 void iwl_probe(const struct pci_info *e);
 /* a card of this family was found (even if it failed to start) */

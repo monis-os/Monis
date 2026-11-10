@@ -29,18 +29,21 @@ int main(void)
         fprintf(stderr, "%s", T("lspci: cannot read /proc/pci\n"));
         return 1;
     }
-    char line[160];
+    char line[256];
     int n = 0, wifi = 0;
     printf("%-8s %-9s %-16s %-6s %-18s %s\n", "SLOT", "ID", "VENDOR", "CLASS", "TYPE", "DRIVER");
     while (fgets(line, sizeof line, f)) {
         char slot[16], cls[16], type[40], drv[48];
         unsigned vid, did, svid, sdid;
-        if (sscanf(line, "%15s %x:%x %x:%x %15s %39s %47s", slot, &vid, &did, &svid, &sdid, cls, type, drv) != 8)
+        int used = 0;
+        if (sscanf(line, "%15s %x:%x %x:%x %15s %39s %47s%n", slot, &vid, &did, &svid, &sdid, cls, type, drv, &used) < 8)
             continue;
         int is_wifi = !strncmp(cls, "0280", 4);
         printf("%-8s %04x:%04x %-16s %-6s %-18s %s%s%s\n", slot, vid, did, vendor_name(vid), cls, type,
                strcmp(drv, "-") ? drv : T("no driver"), is_wifi ? "   <- Wi-Fi" : "",
                "");
+        if (used > 0 && line[used] && line[used] != 10)
+            printf("         detail:%s", line + used);   /* rREV and the raw BARs, WP-295 */
         if (svid || sdid)
             printf("         subsystem %04x:%04x\n", svid, sdid);
         n++;

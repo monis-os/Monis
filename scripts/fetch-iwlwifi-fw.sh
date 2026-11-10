@@ -16,11 +16,23 @@ COMPONENT=non-free-firmware
 MIRROR=https://deb.debian.org/debian
 API=${IWL_API:-77}
 # Linux 6.12 (cfg/22000.c): 06F0:0074 is "QuZ" silicon -> QuZ-a0-hr-b0; Qu C0/B0 steppings use Qu-c0/Qu-b0.
+# WP-295: this list must equal qu_fw_names[] in kernel/net/iwlwifi/iwl.c, i.e. every file name stage A can request:
+# the three Qu silicon steppings (QuZ-a0, Qu-c0, Qu-b0) with the Hr radio (AX201) and the Jf radio (9560 on a
+# Qu CNVi). The jf files are optional (a Debian release may not carry them: the script only warns).
+# Names the driver does NOT request yet because stage A leaves those families alone (iwl_ids.h FAM_CC/FAM_9000/
+# FAM_AX210/FAM_BZ): AX200 iwlwifi-cc-a0-77; 9260/9560 iwlwifi-9260-th-b0-jf-b0-46 and iwlwifi-9000-pu-b0-jf-b0-46;
+# AX210/AX211 iwlwifi-{ty-a0-gf-a0,so-a0-gf-a0,so-a0-hr-b0,ma-a0-gf-a0,ma-b0-gf-a0,ma-a0-hr-b0,ma-b0-hr-b0}-89
+# plus the .pnvm files (Linux pcie/drv.c, cfg/*.c, mainline October 2026). Add them with the family support.
 WANT=(
     "iwlwifi-QuZ-a0-hr-b0-$API.ucode"
     "iwlwifi-Qu-c0-hr-b0-$API.ucode"
     "iwlwifi-Qu-b0-hr-b0-$API.ucode"
+    "iwlwifi-QuZ-a0-jf-b0-$API.ucode"
+    "iwlwifi-Qu-c0-jf-b0-$API.ucode"
+    "iwlwifi-Qu-b0-jf-b0-$API.ucode"
 )
+# the first three are required for the "already present" shortcut; the jf files are best effort
+REQUIRED=3
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
@@ -31,7 +43,7 @@ mkdir -p "$OUT"
 
 if [ -z "${FORCE:-}" ]; then
     missing=0
-    for f in "${WANT[@]}"; do [ -s "$OUT/$f" ] || missing=1; done
+    for f in "${WANT[@]:0:$REQUIRED}"; do [ -s "$OUT/$f" ] || missing=1; done
     [ -s "$OUT/LICENCE.iwlwifi_firmware" ] || missing=1
     if [ $missing = 0 ]; then echo "iwlwifi firmware already present in $OUT (FORCE=1 to refetch)"; exit 0; fi
 fi

@@ -3526,7 +3526,8 @@ void gui_bootscreen(int permille)
 {
     (void)permille;
     struct surface *b = fb_backbuffer();
-    if (!b || active || boot.painted)
+    extern bool cmdline_has(const char *word);
+    if (!b || active || boot.painted || cmdline_has("pcidiag"))   /* WP-295: the diagnostic needs the text console */
         return;
     boot.painted = true;
     gfx_fill(b, 0, 0, b->w, b->h, 0x000000);
