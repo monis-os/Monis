@@ -70,6 +70,7 @@ static const struct { const char *raw, *nice; } NICE[] = {
     { "settings", N_("Settings") }, { "files", N_("Files") }, { "notes", N_("Notes") }, { "calculator", N_("Calculator") },
     { "monitor", N_("System Monitor") }, { "mines", N_("Mines") }, { "solitaire", N_("Solitaire") },
     { "2048", N_("2048") }, { "snake", N_("Snake") }, { "sh", N_("Terminal") }, { "fetch", N_("System Info") },
+    { "wclctl", N_("Windows Layer") }, { "btctl", N_("Bluetooth") },
 };
 static const char *FF_HELPERS[] = { "Web Content", "GPU", "Socket", "Privileged", "Isolated", "RDD", "Utility",
                                     "WebExtensions", "forkserver", "Data Decoder", "Isolated Servic" };

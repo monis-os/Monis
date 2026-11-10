@@ -119,8 +119,9 @@ int main(int argc, char **argv) {
     }
     trim(cpu);
 
-    char mhz_str[32];
-    int mhz_len = snprintf(mhz_str, sizeof(mhz_str), " (%u MHz)", (unsigned int)si.cpu_mhz);
+    char mhz_str[48];
+    int mhz_len = snprintf(mhz_str, sizeof(mhz_str), " (%ux, %u MHz)",
+                           si.ncpus > 0 ? (unsigned int)si.ncpus : 1u, (unsigned int)si.cpu_mhz);
     int max_brand = 62 - 5 - mhz_len;
     if (max_brand > 0 && (int)strlen(cpu) > max_brand) {
         cpu[max_brand] = '\0';

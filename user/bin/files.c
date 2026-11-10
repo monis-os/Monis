@@ -113,7 +113,7 @@ static int classify(const char *name, bool dir, const char *dirpath)
         return K_ARCHIVE;
     if (ext_in(e, "c h cpp py sh js html css json asm"))
         return K_CODE;
-    if (strncmp(dirpath, "/bin", 4) == 0 || strncmp(dirpath, "/linux/bin", 10) == 0)
+    if (ext_in(e, "exe") || strncmp(dirpath, "/bin", 4) == 0 || strncmp(dirpath, "/linux/bin", 10) == 0)
         return K_EXEC;
     return K_FILE;
 }
@@ -257,7 +257,7 @@ static bool reload(void)
             xbit = st.st_mode;
         }
         e->kind = classify(e->name, e->dir, cwd);
-        e->icon = fi_category(ext_of(e->name), e->dir, !e->dir && (xbit & 0111) != 0);
+        e->icon = fi_category(ext_of(e->name), e->dir, !e->dir && ((xbit & 0111) != 0 || e->kind == K_EXEC));
         nentries++;
     }
     closedir(d);
