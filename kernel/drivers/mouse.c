@@ -4,10 +4,25 @@
 #include "gui.h"
 #include "arch.h"
 #include "lib.h"
+#include <monis/i18n.h>
 
 static uint8_t packet[4];
-static int idx, packet_len = 3;
-static bool enabled;
+static int idx, packet_len = 3, mouse_id;
+static bool enabled, is_touchpad, touchpad_on = true;
+static uint64_t last_byte_tick;
+
+bool mouse_touchpad_enabled(void)
+{
+    return touchpad_on;
+}
+
+void mouse_touchpad_toggle(void)
+{
+    touchpad_on = !touchpad_on;
+    if (gui_active())
+        gui_notify(T("Touchpad"), touchpad_on ? T("Enabled") : T("Disabled"),
+                   touchpad_on ? 0x60A5FA : 0xF59E0B);
+}
 
 static bool wait_write(void)
 {
@@ -83,19 +98,49 @@ static int aux_read(void)
     return -1;
 }
 
-/* The IntelliMouse knock: sample rates 200, 100, 80 turn on the wheel (ID 3). */
+/* The IntelliMouse knock: sample rates 200, 100, 80 turn on the wheel (ID 3);
+ * 200, 200, 80 turns on 5-button + wheel (ID 4). */
 static bool enable_wheel(void)
 {
-    static const uint8_t rates[] = { 200, 100, 80 };
+    static const uint8_t rates3[] = { 200, 100, 80 };
+    static const uint8_t rates4[] = { 200, 200, 80 };
     for (int i = 0; i < 3; i++)
-        if (!aux_cmd(0xF3) || !aux_cmd(rates[i]))
+        if (!aux_cmd(0xF3) || !aux_cmd(rates3[i]))
             return false;
     if (!aux_cmd(0xF2))
         return false;
     int id = aux_read();
+    if (id == 3) {
+        for (int i = 0; i < 3; i++)
+            if (!aux_cmd(0xF3) || !aux_cmd(rates4[i]))
+                break;
+        if (aux_cmd(0xF2)) {
+            int id4 = aux_read();
+            if (id4 == 4)
+                id = 4;
+        }
+    }
+    mouse_id = id > 0 ? id : 0;
+    /* Set 8 counts/mm resolution (0xE8 0x03), 1:1 scaling (0xE6), and 100 samples/s (0xF3 100) */
+    if (aux_cmd(0xE8))
+        aux_cmd(0x03);
+    aux_cmd(0xE6);
     if (aux_cmd(0xF3))
-        aux_cmd(100);                              /* back to 100 samples/s */
+        aux_cmd(100);
     return id == 3 || id == 4;
+}
+
+/* Detect Synaptics/Elan/ALPS PS/2 touchpad via the E8 00 x4 + E9 status knock. */
+static bool detect_ps2_touchpad(void)
+{
+    for (int i = 0; i < 4; i++)
+        if (!aux_cmd(0xE8) || !aux_cmd(0x00))
+            return false;
+    if (!aux_cmd(0xE9))
+        return false;
+    int b0 = aux_read(), b1 = aux_read(), b2 = aux_read();
+    (void)b0; (void)b2;
+    return b1 == 0x47 || b1 == 0x3C;
 }
 
 static int accel(int d)
@@ -112,6 +157,10 @@ void mouse_byte(uint8_t b)
 {
     if (!enabled)
         return;
+    uint64_t now = timer_ticks();
+    if (idx > 0 && now - last_byte_tick > 150)
+        idx = 0;                                   /* drop stale partial packet after 150 ms gap */
+    last_byte_tick = now;
     if (idx == 0 && !(b & 0x08))
         return;                                    /* resynchronise on the first byte */
     packet[idx++] = b;
@@ -120,11 +169,13 @@ void mouse_byte(uint8_t b)
     idx = 0;
     if (packet[0] & 0xC0)
         return;                                    /* overflow: drop the packet */
+    if (is_touchpad && !touchpad_on)
+        return;
     int dx = (int)packet[1] - (int)((packet[0] << 4) & 0x100);
     int dy = (int)packet[2] - (int)((packet[0] << 3) & 0x100);
     gui_mouse(accel(dx), -accel(dy), packet[0] & 7);
     if (packet_len == 4) {
-        int dz = (int8_t)(uint8_t)(packet[3] << 4) >> 4;     /* low nibble, signed */
+        int dz = (mouse_id == 4) ? ((int8_t)(uint8_t)(packet[3] << 4) >> 4) : (int)(int8_t)packet[3];
         if (dz)
             gui_wheel(dz);
     }
@@ -160,6 +211,7 @@ void mouse_init(void)
     bool ok = aux_cmd(0xF6);                       /* defaults */
     for (int i = 0; i < 16 && (inb(0x64) & 1); i++)
         (void)inb(0x60);
+    is_touchpad = ok && detect_ps2_touchpad();
     bool wheel = ok && enable_wheel();
     packet_len = wheel ? 4 : 3;
     for (int i = 0; i < 16 && (inb(0x64) & 1); i++)
@@ -170,7 +222,8 @@ void mouse_init(void)
     irq_register(12, mouse_irq);
     pic_unmask(12);
     if (ok)
-        boot_ok("Mouse: PS/2 pointing device on IRQ 12%s", wheel ? ", scroll wheel" : "");
+        boot_ok("Mouse: PS/2 %s on IRQ 12%s", is_touchpad ? "touchpad" : "pointing device",
+                wheel ? ", scroll wheel" : "");
     else
         boot_warn("Mouse: no PS/2 pointing device answered (keyboard shortcuts still work)");
 }

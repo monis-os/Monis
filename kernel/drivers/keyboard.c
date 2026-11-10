@@ -12,6 +12,7 @@
 #include <monis/i18n.h>
 
 static bool shift_l, shift_r, ctrl, alt, altgr, caps, num = true, e0;
+static int e1_skip;                             /* Pause/Break E1 sequence byte counter */
 static bool super_down, super_used;     /* Windows key held / used in a combo */
 static int keymap = KEYMAP_TR;                  /* default: Turkish Q */
 static bool keymap_forced;                       /* the keymap= boot option was given */
@@ -150,11 +151,20 @@ static bool nav_key(uint8_t code)
 
 static void handle_scancode(uint8_t sc)
 {
+    if (e1_skip > 0) {
+        e1_skip--;
+        return;
+    }
+    if (sc == 0xE1) {
+        e0 = false;
+        e1_skip = 2;                               /* swallow 1D 45 / 9D C5 of Pause/Break */
+        return;
+    }
     if (sc == 0xE0) {
         e0 = true;
         return;
     }
-    if (sc == 0xFA || sc == 0xFE || sc == 0x00 || sc == 0xFF || sc == 0xE1) {
+    if (sc == 0xFA || sc == 0xFE || sc == 0x00 || sc == 0xFF) {
         e0 = false;
         return;
     }
@@ -199,8 +209,28 @@ static void handle_scancode(uint8_t sc)
                 emit('\n');
         } else if (code == 0x35) {
             emit('/');
+        } else if (code == 0x5D) {                 /* Context Menu / Application key */
+            if (gui_active())
+                gui_toggle_menu();
+        } else if (code == 0x21) {                 /* Fn+Calc / Calculator key */
+            if (gui_active())
+                gui_launch(APP_CALC);
+        } else if (code == 0x32 || code == 0x65) { /* Fn+Browser / Search */
+            if (gui_active())
+                gui_launch(APP_FIREFOX);
+        } else if (code == 0x6B) {                 /* Fn+My Computer / Files */
+            if (gui_active())
+                gui_launch(APP_FILES);
+        } else if (code == 0x76 || code == 0x77 || code == 0x78) { /* Laptop Fn+Touchpad toggle */
+            mouse_touchpad_toggle();
+        } else if (code == 0x37 || code == 0x46 || /* PrintScreen / SysRq, Ctrl+Break */
+                   code == 0x10 || code == 0x19 || code == 0x22 || code == 0x24 || code == 0x6D || /* Media keys */
+                   code == 0x05 || code == 0x06 || code == 0x4C || code == 0x54 || /* Laptop Fn Brightness Up/Down */
+                   code == 0x5E || code == 0x5F || code == 0x63 || /* ACPI Power/Sleep/Wake */
+                   (code >= 0x66 && code <= 0x6C)) { /* Browser/Mail hotkeys */
+            /* Recognized laptop extended hotkeys: handled silently without dmesg spam */
         } else {
-            /* K52JC Fn+F-keys etc. may arrive as unknown E0 codes: log each once so they can be mapped */
+            /* K52JC / Tulpar Fn+F-keys etc. may arrive as unknown E0 codes: log each once so they can be mapped */
             static uint32_t seen[4];
             if (!(seen[code >> 5] & (1u << (code & 31)))) {
                 seen[code >> 5] |= 1u << (code & 31);
@@ -251,9 +281,10 @@ static void handle_scancode(uint8_t sc)
         return;
     }
     if (gui_active()) {
-        if (super_down) {                                           /* Super+D / Super+E */
+        if (super_down) {                                           /* Super+D / Super+E / Super+F9 */
             if (code == 0x20) { gui_show_desktop(); super_used = true; return; }
             if (code == 0x12) { gui_launch(APP_FILES); super_used = true; return; }
+            if (code == 0x43) { mouse_touchpad_toggle(); super_used = true; return; }
             super_used = true;
         }
         if (alt && code == 0x0F) { gui_alttab((shift_l || shift_r) ? -1 : 1); return; }   /* Alt+Tab */

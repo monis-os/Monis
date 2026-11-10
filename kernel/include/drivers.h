@@ -35,6 +35,12 @@ int keyboard_mods(void);
 /* mouse.c: PS/2 mouse / touchpad on the auxiliary port */
 void mouse_init(void);
 void mouse_byte(uint8_t b);
+bool mouse_touchpad_enabled(void);
+void mouse_touchpad_toggle(void);
+
+/* i2c_hid.c: Intel LPSS DesignWare I2C + HID-over-I2C touchpad (WP-301) */
+void i2c_hid_init(void);
+void i2c_hid_poll(void);
 
 /* tty.c: see tty.h for the per-terminal API */
 void tty_init(void);

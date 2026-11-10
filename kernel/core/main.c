@@ -294,6 +294,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
 
     if (fb_backbuffer() && !cmdline_has("text")) {
         mouse_init();
+        i2c_hid_init();
         boot_ok("Starting the desktop...");
         gui_init();
         boot_stamp("lock screen up");

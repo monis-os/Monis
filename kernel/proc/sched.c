@@ -162,6 +162,7 @@ void sched_tick(struct regs *r)
     gui_tick();
     uint64_t p1 = rdtsc();
     usb_poll();
+    i2c_hid_poll();
     uint64_t p2 = rdtsc();
     net_poll();
     uint64_t p3 = rdtsc();
