@@ -15,8 +15,9 @@ enum task_state { TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_ZOMBIE, TASK_DEA
  * to wait4 (proc_waitpid only considers pid==tgid); it self-reaps via
  * schedule()'s reap_pending once it is safely off its own kernel stack. */
 
-#define PERS_MONIS  0   /* native Monis ABI: int 0x80, kernel/include/monis/abi.h */
-#define PERS_LINUX  1   /* Linux-compatible ABI, dispatched to linux_syscall()    */
+#define PERS_MONIS   0   /* native Monis ABI: int 0x80, kernel/include/monis/abi.h */
+#define PERS_LINUX   1   /* Linux-compatible ABI, dispatched to linux_syscall()    */
+#define PERS_WINDOWS 2   /* Windows PE32+ x64 ABI, dispatched to wcl_syscall()     */
 
 struct file;
 struct inode;

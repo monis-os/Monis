@@ -1,0 +1,55 @@
+/* Windows Compatibility Layer (WCL) — PE32+ x64 loader & Win32/NT ABI (WP-306). */
+#pragma once
+#include "types.h"
+#include "arch.h"
+
+struct vma;
+
+#define WCL_TEB_BASE    0x00007FFFD0000000ULL
+#define WCL_THUNK_BASE  0x00007FFFE0000000ULL
+#define WCL_HEAP_BASE   0x00007FFF00000000ULL
+
+/* Win32 standard handles */
+#define WCL_STD_INPUT_HANDLE   ((uint32_t)-10)
+#define WCL_STD_OUTPUT_HANDLE  ((uint32_t)-11)
+#define WCL_STD_ERROR_HANDLE   ((uint32_t)-12)
+
+/* WCL syscall / IAT thunk IDs */
+#define WCL_API_UNKNOWN               0
+#define WCL_API_EXIT_PROCESS          1
+#define WCL_API_GET_STD_HANDLE        2
+#define WCL_API_WRITE_FILE            3
+#define WCL_API_READ_FILE             4
+#define WCL_API_CLOSE_HANDLE          5
+#define WCL_API_GET_CURRENT_PROCESS_ID 6
+#define WCL_API_GET_CURRENT_THREAD_ID 7
+#define WCL_API_GET_TICK_COUNT64      8
+#define WCL_API_SLEEP                 9
+#define WCL_API_GET_LAST_ERROR        10
+#define WCL_API_SET_LAST_ERROR        11
+#define WCL_API_VIRTUAL_ALLOC         12
+#define WCL_API_VIRTUAL_FREE          13
+#define WCL_API_GET_COMMAND_LINE_A    14
+#define WCL_API_GET_MODULE_HANDLE_A   15
+#define WCL_API_GET_PROC_ADDRESS      16
+#define WCL_API_GET_PROCESS_HEAP      17
+#define WCL_API_HEAP_ALLOC            18
+#define WCL_API_HEAP_FREE             19
+#define WCL_API_PUTS                  20
+#define WCL_API_MAX                   32
+
+struct wcl_image {
+    uint64_t pml4;
+    uint64_t entry;
+    uint64_t sp;
+    uint64_t brk;
+    uint64_t gs_base;
+    int personality;
+    struct vma *vmas;
+};
+
+void wcl_init(void);
+bool wcl_is_pe32plus(const uint8_t *data, uint64_t size);
+int  wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
+                 char *const argv[], int argc, struct wcl_image *out);
+void wcl_syscall(struct regs *r);

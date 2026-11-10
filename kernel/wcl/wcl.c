@@ -1,0 +1,803 @@
+/* Windows Compatibility Layer (WCL) — PE32+ x64 loader & Win32/NT ABI (WP-306).
+ *
+ * Loads 64-bit Windows PE32+ (.exe) executables into a PERS_WINDOWS task:
+ *   - Parses MZ/PE\0\0 headers, OptionalHeader64 (Magic 0x020B), and sections.
+ *   - Maps sections into user space at ImageBase (or 0x140000000 with base
+ *     relocations if ImageBase < 0x10000) and records VMAs on the task mm.
+ *   - Synthesizes the WCL IAT Thunk Page at WCL_THUNK_BASE (0x7FFFE0000000)
+ *     where each 16-byte slot contains:
+ *       B8 <imm32>   mov eax, <wcl_api_id>
+ *       CD 80        int 0x80
+ *       C3           ret
+ *     and resolves IMAGE_DIRECTORY_ENTRY_IMPORT (KERNEL32.dll, ntdll.dll,
+ *     msvcrt.dll, ucrtbase.dll, USER32.dll, GDI32.dll) IAT entries to those
+ *     user-mode thunks.
+ *   - Allocates and populates the Windows x64 TEB + PEB page at WCL_TEB_BASE
+ *     (0x7FFFD0000000) and sets the task's user GS base to WCL_TEB_BASE so
+ *     %gs:0x30 (TEB->Self), %gs:0x60 (PEB), and %gs:0x68 (LastErrorValue)
+ *     work directly in hardware without trapping.
+ *   - Dispatches int 0x80 from PERS_WINDOWS tasks to wcl_syscall(), reading
+ *     Microsoft x64 calling convention arguments (rcx, rdx, r8, r9, and
+ *     stack arg5 at [rsp + 40]).
+ */
+#include "wcl.h"
+#include "sched.h"
+#include "mm.h"
+#include "fs.h"
+#include "lib.h"
+#include "drivers.h"
+
+/* ---- PE32+ (64-bit) format structures ---- */
+
+#define IMAGE_DOS_SIGNATURE             0x5A4D      /* "MZ" */
+#define IMAGE_NT_SIGNATURE              0x00004550  /* "PE\0\0" */
+#define IMAGE_FILE_MACHINE_AMD64        0x8664
+#define IMAGE_NT_OPTIONAL_HDR64_MAGIC   0x020B
+
+#define IMAGE_DIRECTORY_ENTRY_EXPORT    0
+#define IMAGE_DIRECTORY_ENTRY_IMPORT    1
+#define IMAGE_DIRECTORY_ENTRY_BASERELOC 5
+#define IMAGE_NUMBEROF_DIRECTORY_ENTRIES 16
+
+#define IMAGE_SCN_MEM_EXECUTE           0x20000000U
+#define IMAGE_SCN_MEM_READ              0x40000000U
+#define IMAGE_SCN_MEM_WRITE             0x80000000U
+
+#define IMAGE_REL_BASED_ABSOLUTE        0
+#define IMAGE_REL_BASED_DIR64           10
+
+struct pe_dos_header {
+    uint16_t e_magic;
+    uint16_t e_pad[29];
+    uint32_t e_lfanew;
+} __attribute__((packed));
+
+struct pe_file_header {
+    uint16_t Machine;
+    uint16_t NumberOfSections;
+    uint32_t TimeDateStamp;
+    uint32_t PointerToSymbolTable;
+    uint32_t NumberOfSymbols;
+    uint16_t SizeOfOptionalHeader;
+    uint16_t Characteristics;
+} __attribute__((packed));
+
+struct pe_data_directory {
+    uint32_t VirtualAddress;
+    uint32_t Size;
+} __attribute__((packed));
+
+struct pe_optional_header64 {
+    uint16_t Magic;
+    uint8_t  MajorLinkerVersion;
+    uint8_t  MinorLinkerVersion;
+    uint32_t SizeOfCode;
+    uint32_t SizeOfInitializedData;
+    uint32_t SizeOfUninitializedData;
+    uint32_t AddressOfEntryPoint;
+    uint32_t BaseOfCode;
+    uint64_t ImageBase;
+    uint32_t SectionAlignment;
+    uint32_t FileAlignment;
+    uint16_t MajorOperatingSystemVersion;
+    uint16_t MinorOperatingSystemVersion;
+    uint16_t MajorImageVersion;
+    uint16_t MinorImageVersion;
+    uint16_t MajorSubsystemVersion;
+    uint16_t MinorSubsystemVersion;
+    uint32_t Win32VersionValue;
+    uint32_t SizeOfImage;
+    uint32_t SizeOfHeaders;
+    uint32_t CheckSum;
+    uint16_t Subsystem;
+    uint16_t DllCharacteristics;
+    uint64_t SizeOfStackReserve;
+    uint64_t SizeOfStackCommit;
+    uint64_t SizeOfHeapReserve;
+    uint64_t SizeOfHeapCommit;
+    uint32_t LoaderFlags;
+    uint32_t NumberOfRvaAndSizes;
+    struct pe_data_directory DataDirectory[IMAGE_NUMBEROF_DIRECTORY_ENTRIES];
+} __attribute__((packed));
+
+struct pe_nt_headers64 {
+    uint32_t Signature;
+    struct pe_file_header FileHeader;
+    struct pe_optional_header64 OptionalHeader;
+} __attribute__((packed));
+
+struct pe_section_header {
+    char     Name[8];
+    uint32_t VirtualSize;
+    uint32_t VirtualAddress;
+    uint32_t SizeOfRawData;
+    uint32_t PointerToRawData;
+    uint32_t PointerToRelocations;
+    uint32_t PointerToLinenumbers;
+    uint16_t NumberOfRelocations;
+    uint16_t NumberOfLinenumbers;
+    uint32_t Characteristics;
+} __attribute__((packed));
+
+struct pe_import_descriptor {
+    uint32_t OriginalFirstThunk;    /* RVA to INT ( or 0 ) */
+    uint32_t TimeDateStamp;
+    uint32_t ForwarderChain;
+    uint32_t Name;                  /* RVA to ASCII DLL name */
+    uint32_t FirstThunk;            /* RVA to IAT */
+} __attribute__((packed));
+
+struct pe_base_reloc_block {
+    uint32_t PageRVA;
+    uint32_t BlockSize;
+} __attribute__((packed));
+
+/* Telemetry counters for /proc/wcl */
+static uint64_t wcl_exec_count;
+static uint64_t wcl_syscall_count;
+static char     wcl_last_image[64] = "(none)";
+
+/* Case-insensitive ASCII comparison for DLL / symbol matching */
+static int wcl_strcasecmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb)
+            return (unsigned char)ca - (unsigned char)cb;
+        a++;
+        b++;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+static const struct {
+    const char *name;
+    uint32_t api_id;
+} wcl_export_table[] = {
+    /* KERNEL32.dll / ntdll.dll process & console I/O */
+    { "ExitProcess",            WCL_API_EXIT_PROCESS },
+    { "RtlExitUserProcess",     WCL_API_EXIT_PROCESS },
+    { "_exit",                  WCL_API_EXIT_PROCESS },
+    { "exit",                   WCL_API_EXIT_PROCESS },
+    { "GetStdHandle",           WCL_API_GET_STD_HANDLE },
+    { "WriteFile",              WCL_API_WRITE_FILE },
+    { "WriteConsoleA",          WCL_API_WRITE_FILE },
+    { "ReadFile",               WCL_API_READ_FILE },
+    { "CloseHandle",            WCL_API_CLOSE_HANDLE },
+    { "GetCurrentProcessId",    WCL_API_GET_CURRENT_PROCESS_ID },
+    { "GetCurrentThreadId",     WCL_API_GET_CURRENT_THREAD_ID },
+    { "GetTickCount64",         WCL_API_GET_TICK_COUNT64 },
+    { "GetTickCount",           WCL_API_GET_TICK_COUNT64 },
+    { "Sleep",                  WCL_API_SLEEP },
+    { "GetLastError",           WCL_API_GET_LAST_ERROR },
+    { "RtlGetLastWin32Error",   WCL_API_GET_LAST_ERROR },
+    { "SetLastError",           WCL_API_SET_LAST_ERROR },
+    { "RtlSetLastWin32Error",   WCL_API_SET_LAST_ERROR },
+    { "VirtualAlloc",           WCL_API_VIRTUAL_ALLOC },
+    { "VirtualFree",            WCL_API_VIRTUAL_FREE },
+    { "GetCommandLineA",        WCL_API_GET_COMMAND_LINE_A },
+    { "GetModuleHandleA",       WCL_API_GET_MODULE_HANDLE_A },
+    { "GetModuleHandleW",       WCL_API_GET_MODULE_HANDLE_A },
+    { "GetProcAddress",         WCL_API_GET_PROC_ADDRESS },
+    { "GetProcessHeap",         WCL_API_GET_PROCESS_HEAP },
+    { "HeapAlloc",              WCL_API_HEAP_ALLOC },
+    { "RtlAllocateHeap",        WCL_API_HEAP_ALLOC },
+    { "HeapFree",               WCL_API_HEAP_FREE },
+    { "RtlFreeHeap",            WCL_API_HEAP_FREE },
+    /* msvcrt.dll / ucrtbase.dll */
+    { "puts",                   WCL_API_PUTS },
+};
+
+static uint32_t wcl_resolve_symbol(const char *sym)
+{
+    if (!sym || !*sym)
+        return WCL_API_UNKNOWN;
+    for (size_t i = 0; i < sizeof(wcl_export_table) / sizeof(wcl_export_table[0]); i++) {
+        if (strcmp(sym, wcl_export_table[i].name) == 0 ||
+            wcl_strcasecmp(sym, wcl_export_table[i].name) == 0)
+            return wcl_export_table[i].api_id;
+    }
+    return WCL_API_UNKNOWN;
+}
+
+static void wcl_refresh_proc(void)
+{
+    char buf[1024];
+    int len = ksnprintf(buf, sizeof buf,
+        "subsystem        : LumOS Windows Compatibility Layer (WCL)\n"
+        "abi              : PE32+ x86_64 (PERS_WINDOWS = %d)\n"
+        "teb_base         : 0x%llx (%%gs:0x30 -> TEB, %%gs:0x60 -> PEB)\n"
+        "thunk_base       : 0x%llx\n"
+        "dll_providers    : KERNEL32.dll ntdll.dll msvcrt.dll ucrtbase.dll USER32.dll GDI32.dll\n"
+        "exported_apis    : %u\n"
+        "pe_exec_count    : %llu\n"
+        "wcl_syscalls     : %llu\n"
+        "last_image       : %s\n",
+        PERS_WINDOWS,
+        (unsigned long long)WCL_TEB_BASE,
+        (unsigned long long)WCL_THUNK_BASE,
+        (unsigned)(sizeof(wcl_export_table) / sizeof(wcl_export_table[0])),
+        (unsigned long long)__atomic_load_n(&wcl_exec_count, __ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&wcl_syscall_count, __ATOMIC_RELAXED),
+        wcl_last_image);
+    if (len > 0)
+        vfs_write_file("/proc/wcl", buf, (size_t)len);
+}
+
+void wcl_init(void)
+{
+    wcl_refresh_proc();
+    boot_ok("WCL: Windows PE32+ x64 compatibility layer ready (/proc/wcl)");
+}
+
+bool wcl_is_pe32plus(const uint8_t *data, uint64_t size)
+{
+    if (!data || size < sizeof(struct pe_dos_header))
+        return false;
+    const struct pe_dos_header *dos = (const struct pe_dos_header *)data;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return false;
+    uint32_t lfanew = dos->e_lfanew;
+    if (lfanew < sizeof(struct pe_dos_header) ||
+        lfanew > size - sizeof(struct pe_nt_headers64))
+        return false;
+    const struct pe_nt_headers64 *nt = (const struct pe_nt_headers64 *)(data + lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE)
+        return false;
+    if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
+        return false;
+    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return false;
+    return true;
+}
+
+/* Populate the 4 KiB WCL thunk page at WCL_THUNK_BASE:
+ *   Slot k (0 <= k < WCL_API_MAX) at WCL_THUNK_BASE + k * 16:
+ *     B8 <imm32>   mov eax, k
+ *     CD 80        int 0x80
+ *     C3           ret
+ *   Slot WCL_API_MAX (entry return trampoline at WCL_THUNK_BASE + WCL_API_MAX * 16):
+ *     89 C1        mov ecx, eax
+ *     B8 01 00 00 00 mov eax, WCL_API_EXIT_PROCESS
+ *     CD 80        int 0x80
+ *     C3           ret
+ */
+static void wcl_build_thunk_page(uint8_t *page)
+{
+    memset(page, 0xCC, PAGE_SIZE);
+    for (uint32_t id = 0; id < WCL_API_MAX; id++) {
+        uint8_t *slot = page + id * 16;
+        slot[0] = 0xB8;                 /* mov eax, imm32 */
+        slot[1] = (uint8_t)(id & 0xFF);
+        slot[2] = (uint8_t)((id >> 8) & 0xFF);
+        slot[3] = (uint8_t)((id >> 16) & 0xFF);
+        slot[4] = (uint8_t)((id >> 24) & 0xFF);
+        slot[5] = 0xCD;                 /* int 0x80 */
+        slot[6] = 0x80;
+        slot[7] = 0xC3;                 /* ret */
+    }
+    uint8_t *ret_tramp = page + WCL_API_MAX * 16;
+    ret_tramp[0] = 0x89;                /* mov ecx, eax */
+    ret_tramp[1] = 0xC1;
+    ret_tramp[2] = 0xB8;                /* mov eax, WCL_API_EXIT_PROCESS */
+    ret_tramp[3] = WCL_API_EXIT_PROCESS;
+    ret_tramp[4] = 0;
+    ret_tramp[5] = 0;
+    ret_tramp[6] = 0;
+    ret_tramp[7] = 0xCD;                /* int 0x80 */
+    ret_tramp[8] = 0x80;
+    ret_tramp[9] = 0xC3;                /* ret */
+}
+
+int wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
+                char *const argv[], int argc, struct wcl_image *out)
+{
+    if (!wcl_is_pe32plus(data, size))
+        return -ENOEXEC;
+
+    const struct pe_dos_header *dos = (const struct pe_dos_header *)data;
+    uint32_t lfanew = dos->e_lfanew;
+    const struct pe_nt_headers64 *nt = (const struct pe_nt_headers64 *)(data + lfanew);
+    const struct pe_file_header *fh = &nt->FileHeader;
+    const struct pe_optional_header64 *opt = &nt->OptionalHeader;
+
+    uint16_t nsect = fh->NumberOfSections;
+    if (nsect == 0 || nsect > 64)
+        return -ENOEXEC;
+    uint64_t sect_off = (uint64_t)lfanew + 4 + sizeof(struct pe_file_header) + fh->SizeOfOptionalHeader;
+    if (sect_off + (uint64_t)nsect * sizeof(struct pe_section_header) > size)
+        return -ENOEXEC;
+    const struct pe_section_header *sects = (const struct pe_section_header *)(data + sect_off);
+
+    uint64_t pref_base = opt->ImageBase;
+    uint64_t load_base = (pref_base >= 0x10000ULL && pref_base < 0x00007FFF00000000ULL)
+                         ? ALIGN_DOWN(pref_base, PAGE_SIZE)
+                         : 0x0000000140000000ULL;
+    uint64_t img_size = ALIGN_UP(opt->SizeOfImage, PAGE_SIZE);
+    if (img_size == 0 || img_size > (256ULL << 20) ||
+        load_base + img_size >= WCL_HEAP_BASE)
+        return -ENOEXEC;
+    if (opt->AddressOfEntryPoint >= img_size)
+        return -ENOEXEC;
+
+    uint64_t pml4 = vmm_new_space();
+    if (!pml4)
+        return -ENOMEM;
+    uint64_t saved_cr3 = vmm_current();
+    write_cr3(pml4);
+
+    struct mm scratch_mm = {0};
+    scratch_mm.pml4 = pml4;
+    struct task scratch = {0};
+    scratch.mm = &scratch_mm;
+
+    int err = -ENOMEM;
+    uint64_t nx = vmm_nx();
+
+    /* 1. Map the full PE image span [load_base, load_base + img_size) */
+    for (uint64_t off = 0; off < img_size; off += PAGE_SIZE) {
+        uint64_t pa = pmm_alloc_zero();
+        if (!pa || vmm_map(pml4, load_base + off, pa, PTE_U | PTE_W) < 0) {
+            if (pa)
+                pmm_free(pa);
+            goto fail;
+        }
+    }
+    if (!vma_insert(&scratch, load_base, load_base + img_size,
+                    VMA_PROT_READ | VMA_PROT_WRITE | VMA_PROT_EXEC, VMA_ANON, NULL, 0))
+        goto fail;
+
+    /* Copy PE headers */
+    uint64_t hdr_copy = MIN((uint64_t)opt->SizeOfHeaders, size);
+    hdr_copy = MIN(hdr_copy, img_size);
+    memcpy((void *)load_base, data, hdr_copy);
+
+    /* 2. Copy each section into its target RVA */
+    for (uint16_t i = 0; i < nsect; i++) {
+        const struct pe_section_header *s = &sects[i];
+        if (s->VirtualAddress >= img_size) {
+            err = -ENOEXEC;
+            goto fail;
+        }
+        uint64_t raw_sz = s->SizeOfRawData;
+        if (raw_sz > 0) {
+            if ((uint64_t)s->PointerToRawData > size ||
+                raw_sz > size - (uint64_t)s->PointerToRawData) {
+                err = -ENOEXEC;
+                goto fail;
+            }
+            uint64_t max_copy = img_size - s->VirtualAddress;
+            if (raw_sz > max_copy)
+                raw_sz = max_copy;
+            memcpy((void *)(load_base + s->VirtualAddress),
+                   data + s->PointerToRawData, raw_sz);
+        }
+    }
+
+    /* 3. Apply base relocations if loaded at a different base than ImageBase */
+    int64_t delta = (int64_t)(load_base - pref_base);
+    if (delta != 0 && opt->NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_BASERELOC) {
+        uint32_t rel_rva = opt->DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress;
+        uint32_t rel_sz  = opt->DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size;
+        if (rel_rva && rel_sz && (uint64_t)rel_rva + rel_sz <= img_size) {
+            uint32_t off = 0;
+            while (off + sizeof(struct pe_base_reloc_block) <= rel_sz) {
+                const struct pe_base_reloc_block *blk =
+                    (const struct pe_base_reloc_block *)(load_base + rel_rva + off);
+                if (blk->BlockSize < sizeof(struct pe_base_reloc_block) ||
+                    off + blk->BlockSize > rel_sz)
+                    break;
+                uint32_t count = (blk->BlockSize - sizeof(struct pe_base_reloc_block)) / 2;
+                const uint16_t *entries = (const uint16_t *)(blk + 1);
+                for (uint32_t j = 0; j < count; j++) {
+                    uint16_t type = entries[j] >> 12;
+                    uint16_t r_off = entries[j] & 0x0FFF;
+                    if (type == IMAGE_REL_BASED_DIR64) {
+                        uint64_t target_rva = (uint64_t)blk->PageRVA + r_off;
+                        if (target_rva + 8 <= img_size)
+                            *(uint64_t *)(load_base + target_rva) += (uint64_t)delta;
+                    }
+                }
+                off += blk->BlockSize;
+            }
+        }
+    }
+
+    /* 4. Map the WCL IAT Thunk Page at WCL_THUNK_BASE (executable user page) */
+    {
+        uint64_t thunk_pa = pmm_alloc_zero();
+        if (!thunk_pa)
+            goto fail;
+        wcl_build_thunk_page((uint8_t *)P2V(thunk_pa));
+        if (vmm_map(pml4, WCL_THUNK_BASE, thunk_pa, PTE_U) < 0) {
+            pmm_free(thunk_pa);
+            goto fail;
+        }
+        if (!vma_insert(&scratch, WCL_THUNK_BASE, WCL_THUNK_BASE + PAGE_SIZE,
+                        VMA_PROT_READ | VMA_PROT_EXEC, VMA_ANON, NULL, 0))
+            goto fail;
+    }
+
+    /* 5. Walk IMAGE_DIRECTORY_ENTRY_IMPORT and bind IAT slots to WCL thunks */
+    if (opt->NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_IMPORT) {
+        uint32_t imp_rva = opt->DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+        uint32_t imp_sz  = opt->DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].Size;
+        if (imp_rva && imp_sz && (uint64_t)imp_rva + sizeof(struct pe_import_descriptor) <= img_size) {
+            const struct pe_import_descriptor *desc =
+                (const struct pe_import_descriptor *)(load_base + imp_rva);
+            for (; (uint64_t)((const uint8_t *)(desc + 1) - (const uint8_t *)load_base) <= img_size; desc++) {
+                if (desc->FirstThunk == 0 && desc->Name == 0)
+                    break;
+                uint32_t ilt_rva = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
+                uint32_t iat_rva = desc->FirstThunk;
+                if (ilt_rva >= img_size || iat_rva >= img_size)
+                    continue;
+                for (uint32_t idx = 0; ; idx++) {
+                    uint64_t ilt_off = (uint64_t)ilt_rva + (uint64_t)idx * 8;
+                    uint64_t iat_off = (uint64_t)iat_rva + (uint64_t)idx * 8;
+                    if (ilt_off + 8 > img_size || iat_off + 8 > img_size)
+                        break;
+                    uint64_t entry = *(uint64_t *)(load_base + ilt_off);
+                    if (entry == 0)
+                        break;
+                    uint32_t api_id = WCL_API_UNKNOWN;
+                    if (!(entry & (1ULL << 63))) {
+                        /* Import by Name: RVA points to uint16_t Hint + ASCII Name */
+                        uint64_t hint_rva = entry & 0x7FFFFFFFULL;
+                        if (hint_rva + 3 < img_size) {
+                            const char *sym_name = (const char *)(load_base + hint_rva + 2);
+                            api_id = wcl_resolve_symbol(sym_name);
+                        }
+                    }
+                    *(uint64_t *)(load_base + iat_off) = WCL_THUNK_BASE + (uint64_t)api_id * 16;
+                }
+            }
+        }
+    }
+
+    /* 6. Map the Windows x64 TEB + PEB page at WCL_TEB_BASE (0x7FFFD0000000) */
+    {
+        uint64_t teb_pa = pmm_alloc_zero();
+        if (!teb_pa)
+            goto fail;
+        if (vmm_map(pml4, WCL_TEB_BASE, teb_pa, PTE_U | PTE_W | nx) < 0) {
+            pmm_free(teb_pa);
+            goto fail;
+        }
+        if (!vma_insert(&scratch, WCL_TEB_BASE, WCL_TEB_BASE + PAGE_SIZE,
+                        VMA_PROT_READ | VMA_PROT_WRITE, VMA_ANON, NULL, 0))
+            goto fail;
+
+        uint8_t *teb = (uint8_t *)WCL_TEB_BASE;
+        uint64_t peb_va = WCL_TEB_BASE + 0x1000 - 0x400;   /* PEB at WCL_TEB_BASE + 0xC00 */
+        uint64_t cmd_va = WCL_TEB_BASE + 0x800;            /* CommandLineA at +0x800 */
+
+        /* TEB fields (Windows x64 NT_TIB / TEB layout) */
+        *(uint64_t *)(teb + 0x08) = USER_STACK_TOP;                        /* StackBase */
+        *(uint64_t *)(teb + 0x10) = USER_STACK_TOP - USER_STACK_VMA_SIZE;  /* StackLimit */
+        *(uint64_t *)(teb + 0x30) = WCL_TEB_BASE;                          /* Self (%gs:0x30) */
+        *(uint64_t *)(teb + 0x60) = peb_va;                                /* ProcessEnvironmentBlock (%gs:0x60) */
+        *(uint32_t *)(teb + 0x68) = 0;                                     /* LastErrorValue (%gs:0x68) */
+
+        /* PEB fields */
+        uint8_t *peb = (uint8_t *)peb_va;
+        *(uint64_t *)(peb + 0x10) = load_base;                             /* ImageBaseAddress */
+        *(uint64_t *)(peb + 0x30) = WCL_HEAP_BASE;                         /* ProcessHeap */
+
+        /* Format ASCII command line from argv[] (or path) */
+        char *cmd = (char *)cmd_va;
+        size_t pos = 0;
+        if (argc > 0 && argv) {
+            for (int i = 0; i < argc && pos + 2 < 512; i++) {
+                if (i > 0)
+                    cmd[pos++] = ' ';
+                size_t l = strlen(argv[i]);
+                if (pos + l >= 511)
+                    l = 511 - pos;
+                memcpy(cmd + pos, argv[i], l);
+                pos += l;
+            }
+            cmd[pos] = '\0';
+        } else {
+            strlcpy(cmd, path ? path : "app.exe", 512);
+        }
+    }
+
+    /* 7. Map the user stack VMA and pre-fault the top USER_STACK_SIZE bytes */
+    const uint64_t stack_base = USER_STACK_TOP - USER_STACK_VMA_SIZE;
+    if (!vma_insert(&scratch, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
+                    VMA_STACK, NULL, 0))
+        goto fail;
+    for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE; va < USER_STACK_TOP; va += PAGE_SIZE) {
+        uint64_t pa = pmm_alloc_zero();
+        if (!pa || vmm_map(pml4, va, pa, PTE_U | PTE_W | nx) < 0) {
+            if (pa)
+                pmm_free(pa);
+            goto fail;
+        }
+    }
+
+    /* Microsoft x64 ABI entry stack layout:
+     *   - 32-byte home/shadow space above the return address
+     *   - 8-byte return address at [rsp] pointing to the ExitProcess trampoline
+     *     so `(rsp & 15) == 8` upon entry and `ret` cleanly exits with `eax`. */
+    uint64_t sp = (USER_STACK_TOP - 64) & ~15ULL;
+    sp -= 8;
+    *(uint64_t *)sp = WCL_THUNK_BASE + WCL_API_MAX * 16;
+
+    write_cr3(saved_cr3);
+
+    out->pml4 = pml4;
+    out->entry = load_base + opt->AddressOfEntryPoint;
+    out->sp = sp;
+    out->brk = WCL_HEAP_BASE;
+    out->gs_base = WCL_TEB_BASE;
+    out->personality = PERS_WINDOWS;
+    out->vmas = scratch_mm.vmas;
+
+    __atomic_fetch_add(&wcl_exec_count, 1, __ATOMIC_RELAXED);
+    const char *bn = strrchr(path, '/');
+    strlcpy(wcl_last_image, bn ? bn + 1 : path, sizeof wcl_last_image);
+    wcl_refresh_proc();
+    return 0;
+
+fail:
+    write_cr3(saved_cr3);
+    vma_free_all(&scratch);
+    vmm_free_space(pml4);
+    return err;
+}
+
+/* ---- Win32 / NT syscall dispatcher (Microsoft x64 ABI) ---- */
+
+static inline bool wcl_uok(uint64_t p, uint64_t n, bool write)
+{
+    return vmm_user_ok(current->mm->pml4, p, n, write);
+}
+
+static void wcl_set_last_error(uint32_t err)
+{
+    if (wcl_uok(WCL_TEB_BASE + 0x68, 4, true))
+        *(uint32_t *)(WCL_TEB_BASE + 0x68) = err;
+}
+
+static uint32_t wcl_get_last_error(void)
+{
+    if (wcl_uok(WCL_TEB_BASE + 0x68, 4, false))
+        return *(uint32_t *)(WCL_TEB_BASE + 0x68);
+    return 0;
+}
+
+static struct file *wcl_handle_to_file(uint64_t h)
+{
+    uint32_t h32 = (uint32_t)h;
+    int fd = -1;
+    if (h32 == WCL_STD_INPUT_HANDLE || h == 0x100)
+        fd = 0;
+    else if (h32 == WCL_STD_OUTPUT_HANDLE || h == 0x101)
+        fd = 1;
+    else if (h32 == WCL_STD_ERROR_HANDLE || h == 0x102)
+        fd = 2;
+    else if (h >= 0x100 && h < 0x100 + MAX_FDS)
+        fd = (int)(h - 0x100);
+    else if (h < MAX_FDS)
+        fd = (int)h;
+    if (fd < 0 || fd >= MAX_FDS || !current->files)
+        return NULL;
+    return current->files->fds[fd];
+}
+
+static uint64_t wcl_alloc_mem(uint64_t size)
+{
+    if (size == 0)
+        size = PAGE_SIZE;
+    uint64_t len = ALIGN_UP(size, PAGE_SIZE);
+    struct mm *mm = current->mm;
+    uint64_t fl = mm_lock(mm);
+    uint64_t va = ALIGN_UP(mm->brk, PAGE_SIZE);
+    if (va < WCL_HEAP_BASE)
+        va = WCL_HEAP_BASE;
+    if (va + len > WCL_TEB_BASE) {
+        mm_unlock(mm, fl);
+        return 0;
+    }
+    uint64_t nx = vmm_nx();
+    for (uint64_t p = va; p < va + len; p += PAGE_SIZE) {
+        uint64_t pa = pmm_alloc_zero();
+        if (!pa || vmm_map(mm->pml4, p, pa, PTE_U | PTE_W | nx) < 0) {
+            if (pa)
+                pmm_free(pa);
+            mm_unlock(mm, fl);
+            return 0;
+        }
+    }
+    vma_insert(current, va, va + len, VMA_PROT_READ | VMA_PROT_WRITE, VMA_ANON, NULL, 0);
+    mm->brk = va + len;
+    mm_unlock(mm, fl);
+    return va;
+}
+
+void wcl_syscall(struct regs *r)
+{
+    __atomic_fetch_add(&wcl_syscall_count, 1, __ATOMIC_RELAXED);
+    uint32_t api = (uint32_t)r->rax;
+
+    /* Microsoft x64 calling convention:
+     *   arg1 = rcx, arg2 = rdx, arg3 = r8, arg4 = r9
+     *   arg5 = *(uint64_t *)(rsp + 40) (after 8-byte return addr + 32-byte shadow space) */
+    uint64_t a1 = r->rcx;
+    uint64_t a2 = r->rdx;
+    uint64_t a3 = r->r8;
+    uint64_t a4 = r->r9;
+
+    switch (api) {
+    case WCL_API_EXIT_PROCESS:
+        task_exit((int)(a1 & 0xFF));
+        return;
+
+    case WCL_API_GET_STD_HANDLE: {
+        uint32_t std_id = (uint32_t)a1;
+        if (std_id == WCL_STD_INPUT_HANDLE)
+            r->rax = 0x100;
+        else if (std_id == WCL_STD_OUTPUT_HANDLE)
+            r->rax = 0x101;
+        else if (std_id == WCL_STD_ERROR_HANDLE)
+            r->rax = 0x102;
+        else
+            r->rax = (uint64_t)-1LL;    /* INVALID_HANDLE_VALUE */
+        return;
+    }
+
+    case WCL_API_WRITE_FILE: {
+        /* BOOL WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite,
+         *                LPDWORD lpNumberOfBytesWritten, LPOVERLAPPED lpOverlapped) */
+        struct file *f = wcl_handle_to_file(a1);
+        uint32_t len = (uint32_t)a3;
+        if (!f || (len > 0 && !wcl_uok(a2, len, false))) {
+            wcl_set_last_error(6);      /* ERROR_INVALID_HANDLE / EFAULT */
+            r->rax = 0;
+            return;
+        }
+        ssize_t n = (len > 0) ? vfs_write(f, (const void *)a2, len) : 0;
+        if (n < 0) {
+            wcl_set_last_error(5);
+            r->rax = 0;
+            return;
+        }
+        if (a4 && wcl_uok(a4, 4, true))
+            *(uint32_t *)a4 = (uint32_t)n;
+        r->rax = 1;                     /* TRUE */
+        return;
+    }
+
+    case WCL_API_READ_FILE: {
+        /* BOOL ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
+         *               LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped) */
+        struct file *f = wcl_handle_to_file(a1);
+        uint32_t len = (uint32_t)a3;
+        if (!f || (len > 0 && !wcl_uok(a2, len, true))) {
+            wcl_set_last_error(6);
+            r->rax = 0;
+            return;
+        }
+        ssize_t n = (len > 0) ? vfs_read(f, (void *)a2, len) : 0;
+        if (n < 0) {
+            wcl_set_last_error(5);
+            r->rax = 0;
+            return;
+        }
+        if (a4 && wcl_uok(a4, 4, true))
+            *(uint32_t *)a4 = (uint32_t)n;
+        r->rax = 1;                     /* TRUE */
+        return;
+    }
+
+    case WCL_API_CLOSE_HANDLE:
+        r->rax = 1;                     /* TRUE */
+        return;
+
+    case WCL_API_GET_CURRENT_PROCESS_ID:
+        r->rax = (uint64_t)current->tgid;
+        return;
+
+    case WCL_API_GET_CURRENT_THREAD_ID:
+        r->rax = (uint64_t)current->pid;
+        return;
+
+    case WCL_API_GET_TICK_COUNT64:
+        r->rax = timer_ticks();
+        return;
+
+    case WCL_API_SLEEP:
+        sleep_ms((uint64_t)(uint32_t)a1);
+        r->rax = 0;
+        return;
+
+    case WCL_API_GET_LAST_ERROR:
+        r->rax = wcl_get_last_error();
+        return;
+
+    case WCL_API_SET_LAST_ERROR:
+        wcl_set_last_error((uint32_t)a1);
+        r->rax = 0;
+        return;
+
+    case WCL_API_VIRTUAL_ALLOC:
+        /* LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect) */
+        r->rax = wcl_alloc_mem(a2);
+        return;
+
+    case WCL_API_VIRTUAL_FREE:
+        r->rax = 1;                     /* TRUE */
+        return;
+
+    case WCL_API_GET_COMMAND_LINE_A:
+        r->rax = WCL_TEB_BASE + 0x800;
+        return;
+
+    case WCL_API_GET_MODULE_HANDLE_A:
+        if (a1 == 0 && wcl_uok(WCL_TEB_BASE + 0xC10, 8, false))
+            r->rax = *(uint64_t *)(WCL_TEB_BASE + 0xC10);
+        else
+            r->rax = 0x0000000140000000ULL;
+        return;
+
+    case WCL_API_GET_PROC_ADDRESS: {
+        /* FARPROC GetProcAddress(HMODULE hModule, LPCSTR lpProcName) */
+        char sym[64];
+        if (!a2 || !wcl_uok(a2, 1, false)) {
+            r->rax = 0;
+            return;
+        }
+        size_t i = 0;
+        for (; i < sizeof(sym) - 1; i++) {
+            if (!wcl_uok(a2 + i, 1, false)) {
+                r->rax = 0;
+                return;
+            }
+            sym[i] = ((const char *)a2)[i];
+            if (!sym[i])
+                break;
+        }
+        sym[i] = '\0';
+        uint32_t id = wcl_resolve_symbol(sym);
+        r->rax = id ? (WCL_THUNK_BASE + (uint64_t)id * 16) : 0;
+        return;
+    }
+
+    case WCL_API_GET_PROCESS_HEAP:
+        r->rax = WCL_HEAP_BASE;
+        return;
+
+    case WCL_API_HEAP_ALLOC:
+        /* LPVOID HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes) */
+        r->rax = wcl_alloc_mem(a3);
+        return;
+
+    case WCL_API_HEAP_FREE:
+        r->rax = 1;
+        return;
+
+    case WCL_API_PUTS: {
+        struct file *f = wcl_handle_to_file(WCL_STD_OUTPUT_HANDLE);
+        if (!f || !a1 || !wcl_uok(a1, 1, false)) {
+            r->rax = (uint64_t)-1LL;
+            return;
+        }
+        size_t len = 0;
+        while (len < 4096 && wcl_uok(a1 + len, 1, false) && ((const char *)a1)[len])
+            len++;
+        if (len > 0)
+            vfs_write(f, (const void *)a1, len);
+        vfs_write(f, "\n", 1);
+        r->rax = 0;
+        return;
+    }
+
+    default:
+        wcl_set_last_error(50);         /* ERROR_NOT_SUPPORTED */
+        r->rax = 0;
+        return;
+    }
+}

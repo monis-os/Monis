@@ -1702,6 +1702,158 @@ static void test_hwcompat(void) {
     test_pass("universal hardware compatibility db (/proc/hwcompat, /proc/gpu, /proc/touchpad, /proc/bluetooth)");
 }
 
+/*
+ * 25. Windows Compatibility Layer (WCL) PE32+ x64 loader, IAT thunking, TEB (%gs:0x30), and Win32 APIs (WP-306)
+ */
+static void test_wcl(void) {
+    char buf[1024];
+    int wfd = open("/proc/wcl", O_RDONLY);
+    if (wfd < 0) {
+        test_fail("WCL PE32+ x64 execution", "/proc/wcl missing");
+        return;
+    }
+    ssize_t wn = read(wfd, buf, sizeof(buf) - 1);
+    close(wfd);
+    if (wn <= 0) {
+        test_fail("WCL PE32+ x64 execution", "/proc/wcl empty");
+        return;
+    }
+    buf[wn] = '\0';
+    if (!strstr(buf, "PERS_WINDOWS") || !strstr(buf, "KERNEL32.dll")) {
+        test_fail("WCL PE32+ x64 execution", "/proc/wcl malformed");
+        return;
+    }
+
+    /* Build a minimal 1024-byte 64-bit Windows PE32+ executable (/tmp/winhello.exe)
+     * that verifies %gs:0x30 (TEB->Self) and calls KERNEL32.dll!GetStdHandle,
+     * KERNEL32.dll!WriteFile, and KERNEL32.dll!ExitProcess(42). */
+    uint8_t pe[1024];
+    memset(pe, 0, sizeof(pe));
+
+    /* DOS Header at 0x00 */
+    pe[0] = 'M';
+    pe[1] = 'Z';
+    *(uint32_t *)(pe + 0x3C) = 0x40;                        /* e_lfanew = 0x40 */
+
+    /* NT Headers64 at 0x40 */
+    *(uint32_t *)(pe + 0x40) = 0x00004550U;                 /* "PE\0\0" */
+    *(uint16_t *)(pe + 0x44) = 0x8664U;                     /* Machine = IMAGE_FILE_MACHINE_AMD64 */
+    *(uint16_t *)(pe + 0x46) = 1;                           /* NumberOfSections = 1 */
+    *(uint16_t *)(pe + 0x54) = 240;                         /* SizeOfOptionalHeader = 240 */
+    *(uint16_t *)(pe + 0x56) = 0x0022U;                     /* EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE */
+
+    /* OptionalHeader64 at 0x58 (240 bytes -> ends at 0x148) */
+    uint8_t *opt = pe + 0x58;
+    *(uint16_t *)(opt + 0x00) = 0x020BU;                    /* PE32+ Magic */
+    *(uint32_t *)(opt + 0x10) = 0x1000U;                    /* AddressOfEntryPoint = 0x1000 */
+    *(uint32_t *)(opt + 0x14) = 0x1000U;                    /* BaseOfCode = 0x1000 */
+    *(uint64_t *)(opt + 0x18) = 0x0000000140000000ULL;      /* ImageBase */
+    *(uint32_t *)(opt + 0x20) = 0x1000U;                    /* SectionAlignment */
+    *(uint32_t *)(opt + 0x24) = 0x0200U;                    /* FileAlignment */
+    *(uint32_t *)(opt + 0x38) = 0x2000U;                    /* SizeOfImage = 8 KiB */
+    *(uint32_t *)(opt + 0x3C) = 0x0200U;                    /* SizeOfHeaders = 512 B */
+    *(uint16_t *)(opt + 0x44) = 3;                          /* IMAGE_SUBSYSTEM_WINDOWS_CUI */
+    *(uint32_t *)(opt + 0x6C) = 16;                         /* NumberOfRvaAndSizes = 16 */
+    /* DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT (1)] at opt + 0x70 + 8 = opt + 0x78 */
+    *(uint32_t *)(opt + 0x78) = 0x1100U;                    /* Import Directory RVA */
+    *(uint32_t *)(opt + 0x7C) = 40U;                        /* Import Directory Size (2 descriptors) */
+
+    /* Section Header [0] at 0x148 (40 bytes) */
+    uint8_t *sh = pe + 0x148;
+    memcpy(sh, ".text\0\0\0", 8);
+    *(uint32_t *)(sh + 0x08) = 0x0200U;                     /* VirtualSize */
+    *(uint32_t *)(sh + 0x0C) = 0x1000U;                     /* VirtualAddress = 0x1000 */
+    *(uint32_t *)(sh + 0x10) = 0x0200U;                     /* SizeOfRawData = 512 B */
+    *(uint32_t *)(sh + 0x14) = 0x0200U;                     /* PointerToRawData = 0x200 */
+    *(uint32_t *)(sh + 0x24) = 0xE0000020U;                 /* CODE | EXECUTE | READ | WRITE */
+
+    /* Section .text raw data at file offset 0x200 -> maps to RVA 0x1000 */
+    static const uint8_t code[] = {
+        0x48, 0x83, 0xEC, 0x28,                                                 /* sub rsp, 0x28 */
+        0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00,                   /* mov rax, gs:[0x30] */
+        0x48, 0xB9, 0x00, 0x00, 0x00, 0xD0, 0xFF, 0x7F, 0x00, 0x00,             /* mov rcx, 0x7FFFD0000000 */
+        0x48, 0x39, 0xC8,                                                       /* cmp rax, rcx */
+        0x74, 0x0B,                                                             /* je +11 (0x1027) */
+        0xB9, 0x63, 0x00, 0x00, 0x00,                                           /* mov ecx, 99 */
+        0xFF, 0x15, 0x39, 0x01, 0x00, 0x00,                                     /* call [IAT_ExitProcess] */
+        0xB9, 0xF5, 0xFF, 0xFF, 0xFF,                                           /* mov ecx, -11 */
+        0xFF, 0x15, 0x1E, 0x01, 0x00, 0x00,                                     /* call [IAT_GetStdHandle] */
+        0x48, 0x89, 0xC1,                                                       /* mov rcx, rax */
+        0x48, 0x8D, 0x15, 0x84, 0x01, 0x00, 0x00,                               /* lea rdx, [msg] */
+        0x41, 0xB8, 0x0C, 0x00, 0x00, 0x00,                                     /* mov r8d, 12 */
+        0x45, 0x31, 0xC9,                                                       /* xor r9d, r9d */
+        0xFF, 0x15, 0x0D, 0x01, 0x00, 0x00,                                     /* call [IAT_WriteFile] */
+        0xB9, 0x2A, 0x00, 0x00, 0x00,                                           /* mov ecx, 42 */
+        0xFF, 0x15, 0x0A, 0x01, 0x00, 0x00,                                     /* call [IAT_ExitProcess] */
+        0xCC
+    };
+    memcpy(pe + 0x200, code, sizeof(code));
+
+    /* Import Descriptor [0] at RVA 0x1100 (file offset 0x300) */
+    uint8_t *imp = pe + 0x300;
+    *(uint32_t *)(imp + 0x00) = 0x1128U;                    /* OriginalFirstThunk (ILT RVA) */
+    *(uint32_t *)(imp + 0x0C) = 0x1180U;                    /* Name RVA ("KERNEL32.dll") */
+    *(uint32_t *)(imp + 0x10) = 0x1150U;                    /* FirstThunk (IAT RVA) */
+
+    /* ILT at RVA 0x1128 (file offset 0x328) & IAT at RVA 0x1150 (file offset 0x350) */
+    *(uint64_t *)(pe + 0x328) = 0x1190ULL;                  /* GetStdHandle Hint/Name RVA */
+    *(uint64_t *)(pe + 0x330) = 0x11A0ULL;                  /* WriteFile Hint/Name RVA */
+    *(uint64_t *)(pe + 0x338) = 0x11B0ULL;                  /* ExitProcess Hint/Name RVA */
+    *(uint64_t *)(pe + 0x350) = 0x1190ULL;
+    *(uint64_t *)(pe + 0x358) = 0x11A0ULL;
+    *(uint64_t *)(pe + 0x360) = 0x11B0ULL;
+
+    /* DLL Name & IMAGE_IMPORT_BY_NAME entries */
+    memcpy(pe + 0x380, "KERNEL32.dll", 13);
+    memcpy(pe + 0x392, "GetStdHandle", 13);
+    memcpy(pe + 0x3A2, "WriteFile", 10);
+    memcpy(pe + 0x3B2, "ExitProcess", 12);
+    memcpy(pe + 0x3C0, "WCL_PE64_OK\n", 12);
+
+    const char *exe_path = "/tmp/winhello.exe";
+    int fd = open(exe_path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (fd < 0 || write(fd, pe, sizeof(pe)) != (ssize_t)sizeof(pe)) {
+        if (fd >= 0) close(fd);
+        test_fail("WCL PE32+ x64 execution", "failed to write /tmp/winhello.exe");
+        return;
+    }
+    close(fd);
+
+    int pfd[2];
+    if (pipe(pfd) < 0) {
+        unlink(exe_path);
+        test_fail("WCL PE32+ x64 execution", "pipe failed");
+        return;
+    }
+
+    int pid = fork();
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], 1);
+        close(pfd[1]);
+        char *argv[] = { (char *)exe_path, NULL };
+        execv(exe_path, argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    char out[64];
+    memset(out, 0, sizeof(out));
+    ssize_t rn = read(pfd[0], out, sizeof(out) - 1);
+    close(pfd[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    unlink(exe_path);
+
+    int exit_code = (status > 255) ? WEXITSTATUS(status) : status;
+    if (exit_code != 42 || rn != 12 || memcmp(out, "WCL_PE64_OK\n", 12) != 0) {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "exit_code=%d (raw=%d) rn=%zd", exit_code, status, rn);
+        test_fail("WCL PE32+ x64 execution", detail);
+        return;
+    }
+    test_pass("WCL PE32+ x64 execution (winhello.exe IAT thunking + %gs:0x30 TEB + KERNEL32 I/O)");
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -1735,6 +1887,7 @@ int main(int argc, char **argv) {
     test_linux_gs_tls();
     test_smp_stress();
     test_hwcompat();
+    test_wcl();
 
     if (g_fail == 0) {
         printf("SELFTEST: ALL PASSED\n");

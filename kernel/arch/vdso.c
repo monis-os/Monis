@@ -175,7 +175,7 @@ bool vdso_fast_syscall(struct regs *r)
         return false;                   /* let the normal path run the scheduler and signal delivery */
 
     uint64_t nr = r->rax;
-    if (t->personality != PERS_LINUX) {
+    if (t->personality == PERS_MONIS) {
         if (nr == SYS_GETPID) {
             r->rax = (uint64_t)t->pid;
         } else if (nr == SYS_GETPPID) {

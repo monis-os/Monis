@@ -277,10 +277,10 @@ static int proc_readlink(const char *path, char *out, size_t n)
 }
 
 /* ---- readlink ---- */
-static int64_t do_readlink(uint64_t pathp, uint64_t bufp, uint64_t size)
+static int64_t do_readlink_at(int64_t dirfd, uint64_t pathp, uint64_t bufp, uint64_t size)
 {
     char path[PATH_MAX];
-    int err = lx_copy_path(path, pathp);
+    int err = lx_copy_path_at(dirfd, path, pathp);
     if (err)
         return err;
     if (!size || !lok(bufp, size, true))
@@ -301,6 +301,11 @@ static int64_t do_readlink(uint64_t pathp, uint64_t bufp, uint64_t size)
     if (!S_ISLNK(ino->mode))
         return -EINVAL;
     return vfs_readlink(ino, (char *)bufp, size);
+}
+
+static int64_t do_readlink(uint64_t pathp, uint64_t bufp, uint64_t size)
+{
+    return do_readlink_at(LINUX_AT_FDCWD, pathp, bufp, size);
 }
 
 /* ---- statx ---- */
@@ -329,15 +334,16 @@ bool lx_fs_syscall(struct regs *r, int64_t *ret)
         *ret = do_readlink(a1, a2, a3);
         return true;
     case 267:       /* readlinkat(dirfd, path, buf, size) */
-        *ret = do_readlink(a2, a3, a4);
+        *ret = do_readlink_at((int64_t)a1, a2, a3, a4);
         return true;
     case 88:        /* symlink(target, linkpath) */
     case 266: {     /* symlinkat(target, newdirfd, linkpath) */
         char target[PATH_MAX], link[PATH_MAX];
+        int64_t dfd = n == 88 ? LINUX_AT_FDCWD : (int64_t)a2;
         uint64_t lp = n == 88 ? a2 : a3;
         int e = lx_copy_path(target, a1);
         if (!e)
-            e = lx_copy_path(link, lp);
+            e = lx_copy_path_at(dfd, link, lp);
         *ret = e ? e : vfs_symlink(target, link);
         return true;
     }
@@ -359,7 +365,7 @@ bool lx_fs_syscall(struct regs *r, int64_t *ret)
             stat_to_linux(&st, &ls);
         } else {
             char path[PATH_MAX];
-            int e = lx_copy_path(path, a2);
+            int e = lx_copy_path_at((int64_t)a1, path, a2);
             if (e) { *ret = e; return true; }
             struct inode *ino = (a3 & 0x100) ? lx_lookup_nf(path, &e) : lx_lookup(path, &e);
             if (!ino) { *ret = e; return true; }

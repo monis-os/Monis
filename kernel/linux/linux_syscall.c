@@ -49,6 +49,37 @@ struct file *lx_getf(uint64_t fd)
     return fd < MAX_FDS ? current->files->fds[fd] : NULL;
 }
 
+int lx_copy_path_at(int64_t dirfd, char *dst, uint64_t src)
+{
+    char rel[PATH_MAX];
+    int err = lx_copy_path(rel, src);
+    if (err)
+        return err;
+    if (rel[0] == '/' || (int32_t)dirfd == LINUX_AT_FDCWD) {
+        strlcpy(dst, rel, PATH_MAX);
+        return 0;
+    }
+    if ((int32_t)dirfd < 0)
+        return -EBADF;
+    struct file *df = lx_getf((uint64_t)(uint32_t)dirfd);
+    if (!df || !df->ino)
+        return -EBADF;
+    if (!S_ISDIR(df->ino->mode))
+        return -ENOTDIR;
+    char base[PATH_MAX];
+    vfs_getpath(df->ino, base, sizeof base);
+    if (!rel[0] || !strcmp(rel, ".")) {
+        strlcpy(dst, base, PATH_MAX);
+        return 0;
+    }
+    size_t bl = strlen(base);
+    if (bl == 1 && base[0] == '/')
+        ksnprintf(dst, PATH_MAX, "/%s", rel);
+    else
+        ksnprintf(dst, PATH_MAX, "%s/%s", base, rel);
+    return 0;
+}
+
 /* Linux sysroot overlay (like FreeBSD's /compat/linux, WP-201 step 1): for
  * absolute paths, every Linux path-taking syscall tries "/linux"+path first
  * and falls back to the plain path. This is the ONE place that decides the
@@ -194,10 +225,10 @@ void stat_to_linux(const struct stat *m, struct linux_stat *l)
     l->st_ctime = m->st_mtime;
 }
 
-static int do_stat_path(uint64_t pathp, uint64_t statp, bool follow)
+static int do_stat_path_at(int64_t dirfd, uint64_t pathp, uint64_t statp, bool follow)
 {
     char path[PATH_MAX];
-    int err = lx_copy_path(path, pathp);
+    int err = lx_copy_path_at(dirfd, path, pathp);
     if (err)
         return err;
     struct inode *ino = follow ? lx_lookup(path, &err) : lx_lookup_nf(path, &err);
@@ -213,16 +244,26 @@ static int do_stat_path(uint64_t pathp, uint64_t statp, bool follow)
     return 0;
 }
 
-static int64_t do_open(uint64_t pathp, int flags)
+static int do_stat_path(uint64_t pathp, uint64_t statp, bool follow)
+{
+    return do_stat_path_at(LINUX_AT_FDCWD, pathp, statp, follow);
+}
+
+static int64_t do_open_at(int64_t dirfd, uint64_t pathp, int flags)
 {
     char path[PATH_MAX];
-    int err = lx_copy_path(path, pathp);
+    int err = lx_copy_path_at(dirfd, path, pathp);
     if (err)
         return err;
     struct file *f = lx_open(path, flags, &err);
     if (!f)
         return err;
     return lx_install_fd(f, flags & 02000000);
+}
+
+static int64_t do_open(uint64_t pathp, int flags)
+{
+    return do_open_at(LINUX_AT_FDCWD, pathp, flags);
 }
 
 /* mmap()/munmap()/mprotect(): real VMAs + demand paging (WP-193, Stage 2 of
@@ -551,7 +592,7 @@ void linux_syscall(struct regs *r)
         ret = do_open(a1, (int)a2);
         break;
     case LINUX_SYS_openat:
-        ret = ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) ? -EBADF : do_open(a2, (int)a3);
+        ret = do_open_at((int64_t)a1, a2, (int)a3);
         break;
     case LINUX_SYS_close: {
         struct file *f = lx_getf(a1);
@@ -578,7 +619,7 @@ void linux_syscall(struct regs *r)
             memcpy((void *)a3, &ls, sizeof ls);
             ret = 0;
         } else {
-            ret = do_stat_path(a2, a3, !(a4 & 0x100));
+            ret = do_stat_path_at((int64_t)a1, a2, a3, !(a4 & 0x100));
         }
         break;
     case LINUX_SYS_fstat: {
@@ -1119,9 +1160,8 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_faccessat: {
-        if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
         char path[PATH_MAX];
-        int err = lx_copy_path(path, a2);
+        int err = lx_copy_path_at((int64_t)a1, path, a2);
         if (err) { ret = err; break; }
         struct inode *ino = lx_lookup(path, &err);
         ret = ino ? 0 : err;
@@ -1153,9 +1193,8 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_mkdirat: {
-        if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
         char path[PATH_MAX];
-        int err = lx_copy_path(path, a2);
+        int err = lx_copy_path_at((int64_t)a1, path, a2);
         ret = err ? err : lx_mkdir(path);
         break;
     }
@@ -1167,29 +1206,21 @@ void linux_syscall(struct regs *r)
         break;
     }
     case LINUX_SYS_unlinkat: {
-        if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
         char path[PATH_MAX];
-        int err = lx_copy_path(path, a2);
+        int err = lx_copy_path_at((int64_t)a1, path, a2);
         ret = err ? err : lx_unlink(path);
         break;
     }
     case LINUX_SYS_rename:
     case LINUX_SYS_renameat:
     case LINUX_SYS_renameat2: {
+        int64_t odfd = n == LINUX_SYS_rename ? LINUX_AT_FDCWD : (int64_t)a1;
         uint64_t op = n == LINUX_SYS_rename ? a1 : a2;
+        int64_t ndfd = n == LINUX_SYS_rename ? LINUX_AT_FDCWD : (int64_t)a3;
         uint64_t np = n == LINUX_SYS_rename ? a2 : a4;
-        if (n != LINUX_SYS_rename) {
-            if ((int64_t)a1 != LINUX_AT_FDCWD && (int64_t)a1 < 0) { ret = -EBADF; break; }
-            if (n == LINUX_SYS_renameat2 && (int64_t)a3 != LINUX_AT_FDCWD && (int64_t)a3 < 0) { ret = -EBADF; break; }
-        }
-        if (n == LINUX_SYS_renameat2) {
-            /* r->r10 already used as a4 for the dirfd above on this 5-arg call; the real
-             * flags arg (5th) isn't available via the 4-register decode this dispatcher
-             * uses, so only the common flags==0 case is supported. */
-        }
         char oldp[PATH_MAX], newp[PATH_MAX];
-        int err = lx_copy_path(oldp, op);
-        if (!err) err = lx_copy_path(newp, np);
+        int err = lx_copy_path_at(odfd, oldp, op);
+        if (!err) err = lx_copy_path_at(ndfd, newp, np);
         ret = err ? err : lx_rename(oldp, newp);
         break;
     }

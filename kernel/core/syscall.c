@@ -14,6 +14,7 @@
 #include "../net/iwlwifi/iwl.h"
 #include "audio.h"
 #include "linux.h"
+#include "wcl.h"
 #include <monis/tz.h>
 #include <monis/i18n.h>
 #include <monis/keymap.h>
@@ -844,6 +845,10 @@ void syscall_dispatch(struct regs *r)
 {
     if (current->personality == PERS_LINUX) {
         linux_syscall(r);
+        return;
+    }
+    if (current->personality == PERS_WINDOWS) {
+        wcl_syscall(r);
         return;
     }
     uint64_t n = r->rax;

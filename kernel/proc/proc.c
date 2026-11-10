@@ -10,6 +10,7 @@
 #include "futex.h"
 #include "../linux/linux_abi.h"
 #include "linux.h"
+#include "wcl.h"
 #include <monis/tz.h>
 
 void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image) */
@@ -19,7 +20,7 @@ void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image
 static int next_pid = 1;
 
 struct image {
-    uint64_t pml4, entry, sp, brk;
+    uint64_t pml4, entry, sp, brk, gs_base;
     int personality;
     struct vma *vmas;
 };
@@ -453,6 +454,20 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
         img_depth--;
         return r;
     }
+    if (wcl_is_pe32plus(data, size)) {
+        struct wcl_image wimg = {0};
+        int r = wcl_load_pe(path, data, size, argv, argc, &wimg);
+        if (r == 0) {
+            img->pml4 = wimg.pml4;
+            img->entry = wimg.entry;
+            img->sp = wimg.sp;
+            img->brk = wimg.brk;
+            img->gs_base = wimg.gs_base;
+            img->personality = wimg.personality;
+            img->vmas = wimg.vmas;
+        }
+        return r;
+    }
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)data;
     if (size < sizeof *eh || memcmp(eh->e_ident, "\x7f" "ELF", 4) != 0 ||
         eh->e_ident[4] != ELFCLASS64 || eh->e_ident[5] != ELFDATA2LSB ||
@@ -592,6 +607,7 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
     img->entry = ientry;
     img->sp = sp;
     img->brk = ALIGN_UP(top, PAGE_SIZE);
+    img->gs_base = 0;
     img->personality = personality;
     img->vmas = scratch_mm.vmas;
     return 0;
@@ -608,6 +624,7 @@ static void set_user_entry(struct regs *tf, const struct image *img)
     memset(tf, 0, sizeof *tf);
     tf->rip = img->entry;
     tf->rsp = img->sp;
+    tf->rcx = (img->personality == PERS_WINDOWS) ? (WCL_TEB_BASE + 0xC00) : 0;
     tf->cs = USER_CS;
     tf->ss = USER_DS;
     tf->rflags = 0x202;                  /* IF set */
@@ -632,6 +649,7 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
         return -ENOMEM;
     }
     t->personality = img.personality;
+    t->gs_base = img.gs_base;
     t->ppid = ppid;
     t->tty = tty;
     t->fs = fs_new(vfs_root());
@@ -869,8 +887,8 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
     current->fs_base = 0;                /* exec resets fs_base; MSR takes effect now, not at
                                            * the next context switch, since we're still `current` */
     wrmsr(0xC0000100, 0);
-    current->gs_base = 0;
-    wrmsr(0xC0000102, 0);                /* user GS base lives in KERNEL_GS_BASE (WP-244) */
+    current->gs_base = img.gs_base;
+    wrmsr(0xC0000102, img.gs_base);      /* user GS base lives in KERNEL_GS_BASE (WP-244 / WP-306 WCL TEB) */
     strlcpy(current->name, base_name(path), sizeof current->name);
     strlcpy(current->exe, path, sizeof current->exe);
     prof_exec(base_name(path), current->pid);

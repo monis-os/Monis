@@ -18,6 +18,7 @@
 #include "net.h"
 #include "hda.h"
 #include "hw.h"
+#include "wcl.h"
 #include <monis/keymap.h>
 
 struct bootinfo bootinfo;
@@ -286,6 +287,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     pci_report();
     hwdiag_run();                       /* WP-295: PCI / Wi-Fi diagnostic report, /proc/pcidiag, `pcidiag` boot option */
     hwcompat_init();                    /* WP-302: Universal hardware compatibility database (/proc/hwcompat, /proc/gpu) */
+    wcl_init();                         /* WP-306: Windows PE32+ x64 compatibility layer (/proc/wcl) */
     boot_stamp("drivers up (USB, net, audio)");
     gui_bootscreen(850);
 
