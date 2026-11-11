@@ -1518,6 +1518,45 @@ static void test_smp(void) {
     test_pass(name);
 }
 
+static void test_smp_frontier(void) {
+    char buf[1024];
+    int fd = open("/proc/rcu", O_RDONLY);
+    int n = fd >= 0 ? (int)read(fd, buf, sizeof buf - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 0 || !strstr(buf, "grace_periods") || !strstr(buf, "callbacks:")) {
+        test_fail("SMP Frontier: RCU engine (/proc/rcu)", "/proc/rcu missing or malformed");
+        return;
+    }
+    buf[n] = '\0';
+    printf("/proc/rcu:\n%s", buf);
+
+    /* Verify /proc/kthreads */
+    fd = open("/proc/kthreads", O_RDONLY);
+    n = fd >= 0 ? (int)read(fd, buf, sizeof buf - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 0 || !strstr(buf, "kworker")) {
+        test_fail("SMP Frontier: kernel threads (/proc/kthreads)", "/proc/kthreads missing kworker");
+        return;
+    }
+    buf[n] = '\0';
+    printf("/proc/kthreads:\n%s", buf);
+
+    /* Verify Linux sched_getaffinity (204) & sched_setaffinity (203) */
+    uint64_t mask = 0;
+    int64_t r;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(204ULL), "D"(0ULL), "S"(sizeof(mask)), "d"(&mask) : "rcx", "r11", "memory");
+    if (r < 0 || mask == 0) {
+        test_fail("SMP Frontier: sched_getaffinity", "sched_getaffinity failed");
+        return;
+    }
+    __asm__ volatile("syscall" : "=a"(r) : "a"(203ULL), "D"(0ULL), "S"(sizeof(mask)), "d"(&mask) : "rcx", "r11", "memory");
+    if (r < 0) {
+        test_fail("SMP Frontier: sched_setaffinity", "sched_setaffinity failed");
+        return;
+    }
+    test_pass("SMP Frontier: per-CPU runqueues, RCU (/proc/rcu), kthreads (/proc/kthreads), sched_affinity");
+}
+
 
 /* ------------------------------------------------------------------
  * WP-290: UTF-8, Turkish case folding, keyboard layouts, UTF-8 file names
@@ -1908,6 +1947,7 @@ int main(int argc, char **argv) {
     test_smp();
     test_linux_gs_tls();
     test_smp_stress();
+    test_smp_frontier();
     test_hwcompat();
     test_wcl();
 

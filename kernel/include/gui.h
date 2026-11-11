@@ -12,6 +12,9 @@ enum { APP_TERMINAL, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, 
 enum { MENU_KEY_UP = 1, MENU_KEY_DOWN, MENU_KEY_ENTER, MENU_KEY_ESC, MENU_KEY_LEFT, MENU_KEY_RIGHT };
 
 /* gui.c: the desktop (compositor, window manager, taskbar, start menu) */
+struct task;
+extern struct task *kcompositor_task;
+void gui_start_compositor(void);
 void gui_init(void);
 void gui_bootscreen(int permille);     /* WP-216: Rail boot screen + progress line */
 bool gui_active(void);

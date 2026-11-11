@@ -70,6 +70,9 @@ static struct task *task_alloc(const char *name)
     strlcpy(t->name, name, sizeof t->name);
     memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
     t->start_tick = timer_ticks();
+    t->cpu_affinity = ~0ULL;
+    t->rq_cpu = -1;
+    t->on_rq = 0;
 
     /* A fresh kernel stack: trap frame on top, below it a context_switch frame
      * whose return address is isr_return, so the first switch "returns" to user mode. */
@@ -94,20 +97,26 @@ static void task_free(struct task *t)
     kfree(t);
 }
 
+static void task_rcu_cb(struct rcu_head *head)
+{
+    struct task *t = container_of(head, struct task, rcu);
+    task_free(t);
+}
+
 static void task_link(struct task *t)
 {
     struct task **pp = &task_list;
     while (*pp)
         pp = &(*pp)->next;
     t->next = NULL;
-    *pp = t;
+    rcu_assign_pointer(*pp, t);
 }
 
 static void task_unlink(struct task *t)
 {
     for (struct task **pp = &task_list; *pp; pp = &(*pp)->next) {
         if (*pp == t) {
-            *pp = t->next;
+            rcu_assign_pointer(*pp, t->next);
             return;
         }
     }
@@ -117,8 +126,56 @@ static void task_unlink(struct task *t)
  * schedule() once it is safely off that thread's own kernel stack. */
 void task_reap(struct task *t)
 {
+    rq_remove(t);
     task_unlink(t);
-    task_free(t);
+    call_rcu(&t->rcu, task_rcu_cb);
+}
+
+/* WP-313: Preemptible kernel thread creation */
+struct task *kthread_create(int (*threadfn)(void *data), void *data, const char *name)
+{
+    struct task *t = kzalloc(sizeof *t);
+    if (!t)
+        return NULL;
+    t->kstack = kmalloc(KSTACK_SIZE);
+    if (!t->kstack) {
+        kfree(t);
+        return NULL;
+    }
+    t->pid = next_pid++;
+    t->pgid = t->pid;
+    t->tgid = t->pid;
+    t->personality = PERS_MONIS;
+    t->cpu_affinity = ~0ULL;
+    t->sigaltstack_flags = LINUX_SS_DISABLE;
+    strlcpy(t->name, name, sizeof t->name);
+    memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
+    t->start_tick = timer_ticks();
+    t->mm = NULL;
+    t->tf = NULL;
+
+    uint64_t *sp = (uint64_t *)(t->kstack + KSTACK_SIZE);
+    *--sp = (uint64_t)kthread_first_run; /* return address */
+    *--sp = 0;                           /* rbp */
+    *--sp = 0;                           /* rbx */
+    *--sp = (uint64_t)threadfn;          /* r12 */
+    *--sp = (uint64_t)data;              /* r13 */
+    *--sp = 0;                           /* r14 */
+    *--sp = 0;                           /* r15 */
+
+    t->ksp = (uint64_t)sp;
+    t->on_cpu = -1;
+    t->last_cpu = 0;
+    t->bkl_depth = 1;
+    t->state = TASK_READY;
+    t->rq_cpu = -1;
+    t->on_rq = 0;
+
+    task_link(t);
+    rq_enqueue(0, t);
+    sched_kick(t);
+    kthreads_publish();
+    return t;
 }
 
 /* Native Monis stack: argc, argv[0..argc-1], NULL, envp NULL; rsp 16-byte aligned. */
@@ -670,9 +727,8 @@ int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, 
     if (t->personality == PERS_LINUX)
         t->sighand = sighand_new();
     set_user_entry(t->tf, &img);
-    t->state = TASK_READY;
     task_link(t);
-    sched_kick(t);
+    sched_wake_task(t);
     return t->pid;
 }
 
@@ -690,6 +746,7 @@ int proc_fork(void)
     c->pgid = p->pgid;
     c->tty = p->tty;
     c->personality = p->personality;     /* fork keeps the personality and fs_base */
+    c->cpu_affinity = p->cpu_affinity;
     c->fs_base = p->fs_base;
     c->gs_base = p->gs_base;
     c->fs = fs_fork(p->fs);
@@ -715,9 +772,8 @@ int proc_fork(void)
         c->sigaltstack_size = p->sigaltstack_size;
         c->sigaltstack_flags = p->sigaltstack_flags;
     }
-    c->state = TASK_READY;
     task_link(c);
-    sched_kick(c);
+    sched_wake_task(c);
     return c->pid;
 }
 
@@ -854,9 +910,9 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
     if (flags & LINUX_CLONE_CHILD_CLEARTID)
         c->clear_child_tid = child_tidptr;
 
-    c->state = TASK_READY;
+    c->cpu_affinity = p->cpu_affinity;
     task_link(c);
-    sched_kick(c);
+    sched_wake_task(c);
 
     /* CLONE_VFORK: block until the child wakes us (proc_exec on a successful
      * execve, or task_exit) - see the wakeup(current) calls there. */
@@ -995,10 +1051,8 @@ NORETURN void proc_exit_group(int code)
         if (o != t && o->tgid == t->tgid && o->state != TASK_ZOMBIE && o->state != TASK_DEAD) {
             o->killed = true;
             o->kill_code = code;
-            if (o->state == TASK_SLEEPING) {
-                o->state = TASK_READY;
-                sched_kick(o);
-            }
+            if (o->state == TASK_SLEEPING)
+                sched_wake_task(o);
         }
     }
     sched_request();
@@ -1020,8 +1074,9 @@ int proc_waitpid(int pid, int *ustatus, int options)
             if (t->state == TASK_ZOMBIE) {
                 int cpid = t->pid, code = t->exit_code;
                 bool signaled = t->exit_signaled;
+                rq_remove(t);
                 task_unlink(t);
-                task_free(t);
+                call_rcu(&t->rcu, task_rcu_cb);
                 if (ustatus)
                     *ustatus = signaled ? code : (code << 8);
                 return cpid;
@@ -1066,10 +1121,8 @@ int proc_kill(int pid, int sig)
                 continue;
             t->killed = true;
             t->kill_code = 128 + sig;
-            if (t->state == TASK_SLEEPING) {
-                t->state = TASK_READY;
-                sched_kick(t);
-            }
+            if (t->state == TASK_SLEEPING)
+                sched_wake_task(t);
             n++;
         }
         sched_request();
@@ -1090,10 +1143,8 @@ int proc_tgkill(int tgid, int tid, int sig)
     if (t->personality == PERS_MONIS) {
         t->killed = true;
         t->kill_code = 128 + sig;
-        if (t->state == TASK_SLEEPING) {
-            t->state = TASK_READY;
-            sched_kick(t);
-        }
+        if (t->state == TASK_SLEEPING)
+            sched_wake_task(t);
         sched_request();
         return 0;
     }

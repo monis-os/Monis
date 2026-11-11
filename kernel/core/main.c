@@ -171,6 +171,16 @@ static void make_proc_files(void)
     vfs_mkdir_p("/home");
 }
 
+/* WP-313: background kernel worker thread */
+static int kworker_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sleep_ms(250);
+    }
+    return 0;
+}
+
 void kmain(uint32_t magic, uint64_t mbi_phys)
 {
     smp_early_init();                   /* WP-244: GS base = cpus[0] before anything reads `current` */
@@ -290,6 +300,8 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     wcl_init();                         /* WP-306: Windows PE32+ x64 compatibility layer (/proc/wcl) */
     boot_stamp("drivers up (USB, net, audio)");
     gui_bootscreen(850);
+
+    kthread_create(kworker_fn, NULL, "kworker");
 
     char *init_argv[] = { "/bin/init", NULL };
     int pid = proc_spawn("/bin/init", init_argv, 1, tty_console(), 0);

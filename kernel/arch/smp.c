@@ -10,6 +10,7 @@
 #include "fs.h"
 #include "multiboot2.h"
 #include "sched.h"
+#include "rcu.h"
 
 /* ---- trampoline (ap_tramp.asm) and boot page tables (boot.asm) ---- */
 extern char ap_tramp_start[], ap_tramp_end[];
@@ -772,6 +773,8 @@ void smp_publish(void)
     vfs_write_file("/proc/smp", buf, (size_t)w);
     w = bkl_stats_text(buf, sizeof buf);
     vfs_write_file("/proc/bkl", buf, (size_t)w);
+    rcu_publish();
+    kthreads_publish();
     static bool cpuinfo_done;
     if (!cpuinfo_done) {
         cpuinfo_done = true;

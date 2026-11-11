@@ -2,6 +2,7 @@
 #include "types.h"
 #include "arch.h"
 #include "smp.h"
+#include "rcu.h"
 
 #define KSTACK_SIZE      (16 * 1024)
 #define MAX_FDS          256
@@ -121,6 +122,16 @@ struct task {
     int last_cpu;                /* CPU it ran on last (scheduler affinity hint), -1 = none yet */
     uint32_t bkl_depth;          /* BKL nesting while switched out; the running value lives in struct cpu */
 
+    /* WP-311: Per-CPU runqueues & O(1) scheduling */
+    struct task *rq_next;
+    struct task *rq_prev;
+    int rq_cpu;                  /* CPU runqueue it is enqueued on, -1 when none */
+    uint32_t on_rq;              /* 1 when enqueued in a runqueue */
+    uint64_t cpu_affinity;       /* bitmask of allowed CPUs (~0ULL = any) */
+
+    /* WP-312: Read-Copy-Update (RCU) */
+    struct rcu_head rcu;
+
     struct task *next;
 };
 
@@ -157,6 +168,21 @@ void sleep_ms(uint64_t ms);
 struct task *task_find(int pid);
 int task_count(void);
 NORETURN void idle_loop(void);
+
+/* WP-311: Per-CPU runqueues & O(1) scheduling */
+void rq_init(int cpu_id);
+void rq_enqueue(int cpu_id, struct task *t);
+void rq_remove(struct task *t);
+struct task *rq_steal(int dst_cpu);
+void sched_wake_task(struct task *t);
+int  sched_setaffinity(int pid, size_t cpusetsize, const uint64_t *mask);
+int  sched_getaffinity(int pid, size_t cpusetsize, uint64_t *mask);
+
+/* WP-313: Preemptible kernel threads */
+struct task *kthread_create(int (*threadfn)(void *data), void *data, const char *name);
+void kthread_first_run(void);
+int  kthreads_proc_text(char *buf, size_t n);
+void kthreads_publish(void);
 
 /* proc.c */
 int proc_spawn(const char *path, char *const argv[], int argc, struct tty *tty, int ppid);

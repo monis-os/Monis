@@ -20,3 +20,16 @@ context_switch:
     pop rbx
     pop rbp
     ret
+
+; WP-313: Preemptible kernel thread entry point
+global kthread_first_run
+extern task_exit
+kthread_first_run:
+    sti                     ; kernel threads run with interrupts enabled
+    mov rdi, r13            ; arg: data
+    call r12                ; invoke threadfn(data)
+    mov edi, eax            ; return status
+    call task_exit
+.hang:
+    hlt
+    jmp .hang

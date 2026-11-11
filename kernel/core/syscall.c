@@ -863,8 +863,10 @@ void syscall_dispatch(struct regs *r)
         return;
     }
     uint64_t n = r->rax;
-    int64_t ret = -ENOSYS;
-    if (n < NR_SYSCALLS && syscall_table[n])
-        ret = syscall_table[n](r->rdi, r->rsi, r->rdx, r->r10, r->r8);
-    r->rax = (uint64_t)ret;
+    if (n < NR_SYSCALLS && syscall_table[n]) {
+        int64_t ret = syscall_table[n](r->rdi, r->rsi, r->rdx, r->r10, r->r8);
+        r->rax = (uint64_t)ret;
+        return;
+    }
+    linux_syscall(r);
 }

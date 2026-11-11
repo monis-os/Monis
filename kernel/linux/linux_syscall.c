@@ -1103,14 +1103,11 @@ void linux_syscall(struct regs *r)
         break;
     case LINUX_SYS_sched_getaffinity:
         if (!lok(a3, 8, true)) { ret = -EFAULT; break; }
-        {
-            int ncpu = smp_cpus_for_tasks();   /* WP-244: one function; S2 makes it the online count */
-            *(uint64_t *)a3 = ncpu >= 64 ? ~0ULL : ((1ULL << ncpu) - 1);
-        }
-        ret = 8;
+        ret = sched_getaffinity((int)a1, (size_t)a2, (uint64_t *)a3);
         break;
     case LINUX_SYS_sched_setaffinity:
-        ret = 0;
+        if (!lok(a3, 8, false)) { ret = -EFAULT; break; }
+        ret = sched_setaffinity((int)a1, (size_t)a2, (const uint64_t *)a3);
         break;
     case LINUX_SYS_getcpu:
         if (a1 && lok(a1, 4, true)) *(uint32_t *)a1 = (uint32_t)this_cpu()->id;

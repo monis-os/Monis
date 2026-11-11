@@ -3598,6 +3598,29 @@ void gui_init(void)
         boot.state = 1;
         boot.wait_t0 = timer_ticks();
     }
+    gui_start_compositor();
+}
+
+/* WP-313: Preemptible kernel compositor thread */
+struct task *kcompositor_task = NULL;
+
+static int gui_thread_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        bkl_enter(BKL_CTX_SYS);
+        gui_tick();
+        bkl_exit();
+        sleep_ms(16);                               /* ~60 FPS rate limiting */
+    }
+    return 0;
+}
+
+void gui_start_compositor(void)
+{
+    if (!kcompositor_task && active) {
+        kcompositor_task = kthread_create(gui_thread_worker, NULL, "kcompositor");
+    }
 }
 
 /* ---- windows of GUI programs ---- */

@@ -19,6 +19,21 @@ struct tss64 {
 
 struct task;
 
+typedef struct { volatile uint32_t v; } spinlock_t;
+#define SPINLOCK_INIT { 0 }
+
+/* WP-311: Per-CPU runqueue for O(1) scheduling and cacheline-isolated work stealing */
+struct runqueue {
+    spinlock_t lock;
+    struct task *head;
+    struct task *tail;
+    uint32_t count;
+    uint64_t enqueues;
+    uint64_t dequeues;
+    uint64_t steals_out;
+    uint64_t steals_in;
+};
+
 /* One per CPU. The kernel's GS base points at it while in kernel mode (swapgs on every
  * user <-> kernel transition). The first fields are used by isr.asm through fixed gs: offsets. */
 struct cpu {
@@ -56,6 +71,10 @@ struct cpu {
     volatile uint32_t callfunc_ipis;
     uint64_t sched_switches;          /* context switches executed on this CPU                          */
     uint64_t tasks_stolen;            /* runnable tasks stolen/migrated from another CPU                */
+    /* WP-311: Per-CPU runqueue */
+    struct runqueue rq;
+    /* WP-312: Per-CPU RCU quiescent state tracking */
+    uint64_t rcu_qs_seq;
 };
 
 #define CPU_OFF_SELF        0
@@ -114,6 +133,8 @@ int  ioapic_set_gsi(uint32_t gsi, uint8_t vector, uint32_t dest_apic_id, uint16_
 #define BKL_CTX_IDLE            (3ULL << 56)
 #define BKL_CTX_BOOT            (4ULL << 56)
 #define BKL_CTX_RESUME          (5ULL << 56)    /* WP-247: re-entry after a hardware wait without the lock */
+#define BKL_CTX_KTHREAD         (6ULL << 56)    /* WP-313: kernel threads */
+#define BKL_CTX_SYS             BKL_CTX_KTHREAD
 
 void bkl_enter(uint64_t ctx);         /* take the lock, or deepen the nesting if this CPU already holds it */
 void bkl_exit(void);                  /* leave one level; the last one syncs TLB shootdowns and unlocks */
@@ -158,16 +179,27 @@ void callfunc_service_if_pending(void);
 void smp_call_on_cpu(int cpu, void (*fn)(void *), void *arg, bool wait);
 void smp_call_all_others(void (*fn)(void *), void *arg, bool wait);
 extern uint64_t st_fast_pipes, st_work_steals;
+extern int ncpu_slots;
 struct mm;
 void mm_cpu_enter(struct mm *mm);
 void mm_cpu_leave(struct mm *mm);
 
-/* ---- WP-250: leaf spinlocks for the allocators (pmm, kmalloc) ----
+/* ---- WP-250: leaf spinlocks for the allocators (pmm, kmalloc, runqueues, rcu) ----
  * IRQ safe (saves RFLAGS, cli) and test-and-set. A holder never takes the BKL, never sleeps and takes no other
  * lock except a lock further down the order: BKL -> heap -> pmm. The spin loop services a pending TLB
  * shootdown, so a CPU waiting here can never keep the BKL holder's tlb_sync() from finishing. */
-typedef struct { volatile uint32_t v; } spinlock_t;
-#define SPINLOCK_INIT { 0 }
+
+static inline bool spin_trylock_irqsave(spinlock_t *l, uint64_t *fl)
+{
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    if (!__atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE)) {
+        *fl = flags;
+        return true;
+    }
+    __asm__ volatile("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+    return false;
+}
 
 static inline uint64_t spin_lock_irqsave(spinlock_t *l)
 {

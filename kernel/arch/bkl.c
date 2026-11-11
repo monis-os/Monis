@@ -96,6 +96,7 @@ static void ctx_text(uint64_t ctx, char *out, size_t n)
     case 3: ksnprintf(out, n, "idle wake"); break;
     case 4: ksnprintf(out, n, "boot"); break;
     case 5: ksnprintf(out, n, "resume after usb wait"); break;
+    case 6: ksnprintf(out, n, "kthread"); break;
     default: ksnprintf(out, n, "?"); break;
     }
 }

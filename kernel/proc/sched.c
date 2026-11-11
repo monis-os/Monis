@@ -29,6 +29,216 @@ static struct task *reap_pending;     /* a TASK_DEAD thread freed once we're off
 
 #define is_idle(t) ((t)->pid == 0)
 
+/* WP-311: Per-CPU runqueues & O(1) scheduling */
+void rq_init(int cpu_id)
+{
+    if (cpu_id < 0 || cpu_id >= MAX_CPUS)
+        return;
+    struct runqueue *rq = &cpus[cpu_id].rq;
+    rq->lock.v = 0;
+    rq->head = NULL;
+    rq->tail = NULL;
+    rq->count = 0;
+    rq->enqueues = 0;
+    rq->dequeues = 0;
+    rq->steals_out = 0;
+    rq->steals_in = 0;
+}
+
+static void rq_enqueue_locked(struct runqueue *rq, struct task *t, int cpu_id)
+{
+    if (!t || t->on_rq)
+        return;
+    t->rq_cpu = cpu_id;
+    t->on_rq = 1;
+    t->rq_next = NULL;
+    t->rq_prev = rq->tail;
+    if (rq->tail)
+        rq->tail->rq_next = t;
+    else
+        rq->head = t;
+    rq->tail = t;
+    rq->count++;
+    rq->enqueues++;
+}
+
+static struct task *rq_dequeue_locked(struct runqueue *rq)
+{
+    struct task *t = rq->head;
+    if (!t)
+        return NULL;
+    rq->head = t->rq_next;
+    if (rq->head)
+        rq->head->rq_prev = NULL;
+    else
+        rq->tail = NULL;
+    t->rq_next = NULL;
+    t->rq_prev = NULL;
+    t->on_rq = 0;
+    t->rq_cpu = -1;
+    if (rq->count > 0)
+        rq->count--;
+    rq->dequeues++;
+    return t;
+}
+
+static void rq_remove_locked(struct runqueue *rq, struct task *t)
+{
+    if (!t || !t->on_rq)
+        return;
+    if (t->rq_prev)
+        t->rq_prev->rq_next = t->rq_next;
+    else
+        rq->head = t->rq_next;
+    if (t->rq_next)
+        t->rq_next->rq_prev = t->rq_prev;
+    else
+        rq->tail = t->rq_prev;
+    t->rq_next = NULL;
+    t->rq_prev = NULL;
+    t->on_rq = 0;
+    t->rq_cpu = -1;
+    if (rq->count > 0)
+        rq->count--;
+}
+
+void rq_enqueue(int cpu_id, struct task *t)
+{
+    if (!t || is_idle(t) || t->on_rq)
+        return;
+    if (cpu_id < 0 || cpu_id >= ncpu_slots || !cpus[cpu_id].online)
+        cpu_id = 0;
+    struct runqueue *rq = &cpus[cpu_id].rq;
+    uint64_t fl = spin_lock_irqsave(&rq->lock);
+    rq_enqueue_locked(rq, t, cpu_id);
+    spin_unlock_irqrestore(&rq->lock, fl);
+}
+
+void rq_remove(struct task *t)
+{
+    if (!t || !t->on_rq)
+        return;
+    int cpu_id = t->rq_cpu;
+    if (cpu_id < 0 || cpu_id >= MAX_CPUS) {
+        t->on_rq = 0;
+        return;
+    }
+    struct runqueue *rq = &cpus[cpu_id].rq;
+    uint64_t fl = spin_lock_irqsave(&rq->lock);
+    rq_remove_locked(rq, t);
+    spin_unlock_irqrestore(&rq->lock, fl);
+}
+
+struct task *rq_steal(int dst_cpu)
+{
+    if (ncpus_online < 2)
+        return NULL;
+
+    int best_cpu = -1;
+    uint32_t max_count = 1; /* steal only if victim has >= 2 tasks */
+    for (int i = 0; i < ncpu_slots; i++) {
+        if (i == dst_cpu || !cpus[i].online)
+            continue;
+        uint32_t cnt = cpus[i].rq.count;
+        if (cnt > max_count) {
+            max_count = cnt;
+            best_cpu = i;
+        }
+    }
+    if (best_cpu < 0)
+        return NULL;
+
+    struct runqueue *src_rq = &cpus[best_cpu].rq;
+    uint64_t fl;
+    if (!spin_trylock_irqsave(&src_rq->lock, &fl))
+        return NULL;
+
+    struct task *stolen = NULL;
+    for (struct task *curr = src_rq->tail; curr; curr = curr->rq_prev) {
+        if ((curr->cpu_affinity & (1ULL << dst_cpu)) && (curr->on_cpu < 0)) {
+            stolen = curr;
+            break;
+        }
+    }
+    if (stolen) {
+        rq_remove_locked(src_rq, stolen);
+        src_rq->steals_out++;
+        cpus[dst_cpu].rq.steals_in++;
+        cpus[dst_cpu].tasks_stolen++;
+        __atomic_fetch_add(&st_work_steals, 1, __ATOMIC_RELAXED);
+        stolen->last_cpu = dst_cpu;
+    }
+    spin_unlock_irqrestore(&src_rq->lock, fl);
+    return stolen;
+}
+
+void sched_wake_task(struct task *t)
+{
+    if (!t || is_idle(t) || t->state == TASK_RUNNING || t->state == TASK_ZOMBIE || t->state == TASK_DEAD)
+        return;
+    t->state = TASK_READY;
+    int target = (t->last_cpu >= 0 && t->last_cpu < ncpu_slots && cpus[t->last_cpu].online) ?
+                 t->last_cpu : this_cpu()->id;
+    if (!(t->cpu_affinity & (1ULL << target))) {
+        for (int i = 0; i < ncpu_slots; i++) {
+            if ((t->cpu_affinity & (1ULL << i)) && cpus[i].online) {
+                target = i;
+                break;
+            }
+        }
+    }
+    rq_enqueue(target, t);
+    if (!sched_kick(t))
+        sched_request();
+}
+
+int sched_setaffinity(int pid, size_t cpusetsize, const uint64_t *mask)
+{
+    if (!mask || cpusetsize == 0)
+        return -EINVAL;
+    struct task *t = (pid == 0) ? current : task_find(pid);
+    if (!t)
+        return -ESRCH;
+    uint64_t new_mask = *mask;
+    uint64_t online_mask = 0;
+    for (int i = 0; i < ncpu_slots; i++)
+        if (cpus[i].online)
+            online_mask |= (1ULL << i);
+    if (!(new_mask & online_mask))
+        return -EINVAL;
+    t->cpu_affinity = new_mask;
+
+    if (t->state == TASK_READY && t->rq_cpu >= 0 && !(new_mask & (1ULL << t->rq_cpu))) {
+        rq_remove(t);
+        int target = -1;
+        for (int i = 0; i < ncpu_slots; i++)
+            if ((new_mask & (1ULL << i)) && cpus[i].online) {
+                target = i;
+                break;
+            }
+        if (target >= 0) {
+            rq_enqueue(target, t);
+            sched_kick(t);
+        }
+    }
+    return 0;
+}
+
+int sched_getaffinity(int pid, size_t cpusetsize, uint64_t *mask)
+{
+    if (!mask || cpusetsize < sizeof(uint64_t))
+        return -EINVAL;
+    struct task *t = (pid == 0) ? current : task_find(pid);
+    if (!t)
+        return -ESRCH;
+    uint64_t online_mask = 0;
+    for (int i = 0; i < ncpu_slots; i++)
+        if (cpus[i].online)
+            online_mask |= (1ULL << i);
+    *mask = t->cpu_affinity & online_mask;
+    return sizeof(uint64_t);
+}
+
 void sched_init(void)
 {
     memset(&idle_task, 0, sizeof idle_task);
@@ -37,10 +247,16 @@ void sched_init(void)
     idle_task.state = TASK_RUNNING;
     idle_task.on_cpu = 0;
     idle_task.last_cpu = 0;
+    idle_task.cpu_affinity = ~0ULL;
     memcpy(idle_task.fpu, fpu_default_state, sizeof idle_task.fpu);
     this_cpu()->idle = &idle_task;
     current = &idle_task;
     task_list = &idle_task;
+
+    for (int i = 0; i < MAX_CPUS; i++)
+        rq_init(i);
+
+    rcu_init();
 }
 
 void sched_request(void)
@@ -51,30 +267,29 @@ void sched_request(void)
 static struct task *pick_next(void)
 {
     struct cpu *c = this_cpu();
-    struct task *start = current->next ? current->next : task_list;
-    struct task *t = start, *best = NULL;
-    do {
-        if (!is_idle(t) && t->state == TASK_READY && (t->on_cpu < 0 || t->on_cpu == c->id)) {
-            if (t->last_cpu == c->id || t->last_cpu < 0 || ncpus_online < 2)
-                return t;                       /* cache warm here (or no history) */
-            if (!best)
-                best = t;                       /* fall back to the first runnable task of another CPU */
-        }
-        t = t->next ? t->next : task_list;
-    } while (t != start);
-    if (best) {
-        c->tasks_stolen++;
-        __atomic_fetch_add(&st_work_steals, 1, __ATOMIC_RELAXED);
-        return best;
-    }
-    if (!is_idle(current) && current->state == TASK_RUNNING)
-        return current;
+    struct runqueue *rq = &c->rq;
+
+    /* 1. O(1) dequeue from local CPU runqueue */
+    uint64_t fl = spin_lock_irqsave(&rq->lock);
+    struct task *t = rq_dequeue_locked(rq);
+    spin_unlock_irqrestore(&rq->lock, fl);
+    if (t)
+        return t;
+
+    /* 2. Scalable work stealing from remote CPU */
+    t = rq_steal(c->id);
+    if (t)
+        return t;
+
+    /* 3. Idle */
     return c->idle;
 }
 
 void schedule(void)
 {
     struct cpu *c = this_cpu();
+    rcu_quiescent_state(c->id);
+
     /* Free a TASK_DEAD thread from a previous call: we're guaranteed to no
      * longer be running on its kernel stack by the time schedule() is
      * called again (WP-195). */
@@ -86,19 +301,26 @@ void schedule(void)
 
     need_resched = false;
     struct task *prev = current;
+
+    if (prev->state == TASK_RUNNING) {
+        prev->state = TASK_READY;
+        if (!is_idle(prev)) {
+            __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);   /* preempted: an idle CPU may take it */
+            rq_enqueue(c->id, prev);
+        }
+    }
+
     struct task *next = pick_next();
     slice_start = timer_ticks();
-    if (next == prev)
+    if (next == prev) {
+        next->state = TASK_RUNNING;
         return;
+    }
     c->sched_switches++;
 
     if (prev->state == TASK_DEAD)
         reap_pending = prev;
-    else if (prev->state == TASK_RUNNING) {
-        prev->state = TASK_READY;
-        if (!is_idle(prev))
-            __atomic_fetch_add(&sched_gen, 1, __ATOMIC_RELEASE);   /* preempted: an idle CPU may take it */
-    }
+
     next->state = TASK_RUNNING;
     prev->on_cpu = -1;
     next->on_cpu = c->id;
@@ -150,24 +372,28 @@ void sched_tick(struct regs *r)
     uint64_t now = timer_ticks();
     uint64_t tick0 = rdtsc();
     current->cpu_ticks++;
-    for (struct task *t = task_list; t; t = t->next) {
+    rcu_read_lock();
+    for (struct task *t = task_list; t; t = rcu_dereference(t->next)) {
         if (t->state == TASK_SLEEPING && t->wake_tick && t->wake_tick <= now) {
             t->wake_tick = 0;
-            t->state = TASK_READY;
-            if (!sched_kick(t))
-                need_resched = true;
+            sched_wake_task(t);
         } else if (ncpus_online > 1 && !is_idle(t) && t->state == TASK_READY && t->on_cpu < 0) {
-            /* WP-310: proactive load spread - if a runnable task is waiting while an AP is idle, kick it */
+            /* proactive load spread - if a runnable task is waiting while an AP is idle, kick it */
             sched_kick(t);
         }
     }
+    rcu_read_unlock();
     if (!is_idle(current) && now - slice_start >= TIME_SLICE_MS)
         need_resched = true;
     signal_itimer_tick(now);
     timerfd_tick(now);
-    uint64_t p0 = rdtsc();
-    gui_tick();
-    uint64_t p1 = rdtsc();
+    if (!kcompositor_task) {
+        uint64_t p0 = rdtsc();
+        gui_tick();
+        uint64_t p1 = rdtsc();
+        prof_tick_part(PT_GUI, p1 - p0);
+    }
+    uint64_t p1_sub = rdtsc();
     usb_poll();
     i2c_hid_poll();
     uint64_t p2 = rdtsc();
@@ -175,8 +401,7 @@ void sched_tick(struct regs *r)
     uint64_t p3 = rdtsc();
     audio_poll();
     uint64_t p4 = rdtsc();
-    prof_tick_part(PT_GUI, p1 - p0);
-    prof_tick_part(PT_USB, p2 - p1);
+    prof_tick_part(PT_USB, p2 - p1_sub);
     prof_tick_part(PT_NET, p3 - p2);
     prof_tick_part(PT_AUDIO, p4 - p3);
     if (r)
@@ -187,6 +412,7 @@ void sched_tick(struct regs *r)
         smp_publish();                  /* WP-244: /proc/smp tick counters */
         sched_tasks_publish();          /* WP-283: /proc/tasks, for photographing a hang */
         hang_watch_tick(now);           /* WP-252 */
+        kthreads_publish();
     }
     prof_tick_part(PT_TOTAL, rdtsc() - tick0);
 }
@@ -194,6 +420,7 @@ void sched_tick(struct regs *r)
 /* Called on every return to user mode. */
 void sched_user_return(struct regs *r)
 {
+    rcu_quiescent_state(this_cpu()->id);
     if (current->killed)
         task_exit(current->kill_code);
     if (this_cpu()->id == 0)
@@ -211,7 +438,8 @@ int tasks_text(char *buf, size_t n)
 {
     static const char *const st[] = { "RUN", "READY", "SLEEP", "ZOMBIE", "DEAD" };
     int w = ksnprintf(buf, n, "pid  tgid name             state  on_cpu last_cpu wait_chan        wake_tick  blocked_ms sys a1\n");
-    for (struct task *t = task_list; t && w < (int)n - 128; t = t->next) {
+    rcu_read_lock();
+    for (struct task *t = task_list; t && w < (int)n - 128; t = rcu_dereference(t->next)) {
         if (is_idle(t))
             continue;
         w += ksnprintf(buf + w, n - w, "%-4d %-4d %-16.16s %-6s %-6d %-8d %-16lx %-10lu %-10lu %lu %lx\n", t->pid, t->tgid, t->name,
@@ -219,11 +447,13 @@ int tasks_text(char *buf, size_t n)
                        (unsigned long)t->wake_tick, (unsigned long)(t->blocked_cyc / 1000000), (unsigned long)t->last_sys,
                        (unsigned long)t->last_a1);
     }
+    rcu_read_unlock();
     return w;
 }
 
 void sleep_on(void *chan)
 {
+    rq_remove(current);
     current->wait_chan = chan;
     current->state = TASK_SLEEPING;
     uint64_t b0 = rdtsc();
@@ -234,13 +464,13 @@ void sleep_on(void *chan)
 
 void wakeup(void *chan)
 {
-    for (struct task *t = task_list; t; t = t->next) {
+    rcu_read_lock();
+    for (struct task *t = task_list; t; t = rcu_dereference(t->next)) {
         if (t->state == TASK_SLEEPING && (t->wait_chan == chan || t->wait_chan == &poll_chan)) {
-            t->state = TASK_READY;
-            if (!sched_kick(t))
-                need_resched = true;
+            sched_wake_task(t);
         }
     }
+    rcu_read_unlock();
 }
 
 /* WP-283: /proc/tasks, one line per task: who is blocked where. Meant for photographing a hang.
@@ -280,7 +510,8 @@ int sched_tasks_text(char *buf, size_t n)
 {
     int w = ksnprintf(buf, n, "pid  tgid state cpu name             wait         syscall(a1 kind)\n");
     static const char *const st[] = { "run", "ready", "sleep", "zombie", "dead" };
-    for (struct task *t = task_list; t && w < (int)n - 120; t = t->next) {
+    rcu_read_lock();
+    for (struct task *t = task_list; t && w < (int)n - 120; t = rcu_dereference(t->next)) {
         if (is_idle(t))
             continue;
         char wc[24];
@@ -302,6 +533,7 @@ int sched_tasks_text(char *buf, size_t n)
             break;
         w += k;
     }
+    rcu_read_unlock();
     return w < (int)n ? w : (int)n - 1;
 }
 
@@ -324,19 +556,51 @@ void sleep_ms(uint64_t ms)
 
 struct task *task_find(int pid)
 {
-    for (struct task *t = task_list; t; t = t->next)
-        if (t->pid == pid)
+    rcu_read_lock();
+    for (struct task *t = task_list; t; t = rcu_dereference(t->next)) {
+        if (t->pid == pid) {
+            rcu_read_unlock();
             return t;
+        }
+    }
+    rcu_read_unlock();
     return NULL;
 }
 
 int task_count(void)
 {
     int n = 0;
-    for (struct task *t = task_list; t; t = t->next)
-        if (!is_idle(t) && t->state != TASK_ZOMBIE)
+    rcu_read_lock();
+    for (struct task *t = task_list; t; t = rcu_dereference(t->next))
+        if (!is_idle(t) && t->state != TASK_ZOMBIE && t->state != TASK_DEAD)
             n++;
+    rcu_read_unlock();
     return n;
+}
+
+/* WP-313: list running kernel threads */
+int kthreads_proc_text(char *buf, size_t n)
+{
+    int w = ksnprintf(buf, n, "pid  cpu state  name\n");
+    static const char *const st[] = { "run", "ready", "sleep", "zomb", "dead" };
+    rcu_read_lock();
+    for (struct task *t = task_list; t && w < (int)n - 64; t = rcu_dereference(t->next)) {
+        if (!t->mm && !is_idle(t)) {
+            w += ksnprintf(buf + w, n - w, "%-4d %-3d %-6s %s\n",
+                           t->pid, t->on_cpu,
+                           t->state <= TASK_DEAD ? st[t->state] : "?",
+                           t->name);
+        }
+    }
+    rcu_read_unlock();
+    return w;
+}
+
+void kthreads_publish(void)
+{
+    static char ktbuf[1024];
+    int ktw = kthreads_proc_text(ktbuf, sizeof ktbuf);
+    vfs_write_file("/proc/kthreads", ktbuf, (size_t)ktw);
 }
 
 /* Every CPU ends up here (the BSP from kmain, an AP from ap_main) holding the BKL. The lock is dropped for
@@ -346,12 +610,14 @@ void idle_loop(void)
 {
     for (;;) {
         struct cpu *c = this_cpu();
+        rcu_quiescent_state(c->id);
         if (c->id == 0) {
             persist_tick();
             usb_deferred();             /* WP-233: xHCI hot plug and error recovery (BSP only) */
         }
         schedule();                     /* may run other tasks and come back here, possibly on the same CPU */
         c = this_cpu();
+        rcu_quiescent_state(c->id);
         uint64_t i0 = rdtsc(), q0 = c->id == 0 ? prof_irq_total() : 0;
         c->idle_flag = 1;
         c->idle_gen = __atomic_load_n(&sched_gen, __ATOMIC_ACQUIRE);   /* nothing runnable as of this generation */
