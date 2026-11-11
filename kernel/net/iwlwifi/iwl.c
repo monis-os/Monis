@@ -1409,12 +1409,12 @@ void iwl_probe(const struct pci_info *e)
         return;
     }
     note("%04x:%04x = %s (family %d), by %s", e->dev.vendor, e->dev.device, tab->name, tab->fam, g.matched_by);
-    step("driver enabled (boot option iwl)");
-    if (!cmdline_has("iwl")) {                         /* opt in: an untested driver must not touch the boot */
+    step("driver enabled");
+    if (cmdline_has("noiwl")) {
         g.disabled = true;
-        note("NOT RUN: boot option iwl missing");
-        g.sr[g.nsr - 1].res = 2;                       /* skipped, not failed */
-        ilog("AX201 present, driver disabled (boot entry 'LumOS (AX201 Wi-Fi test)' enables it)");
+        note("NOT RUN: boot option noiwl specified");
+        g.sr[g.nsr - 1].res = 2;
+        ilog("AX201 present, driver disabled by noiwl boot option");
         return;
     }
     ilog("Intel Wi-Fi %04x:%04x (%s), LumOS iwlwifi stage A", e->dev.vendor, e->dev.device, g.name);
@@ -1493,7 +1493,7 @@ void iwl_diag_lines(void (*out)(const char *line))
               g.pd.prog_if);
     out(l);
     ksnprintf(l, sizeof l, "IWL: chip %s, matched by %s, driver %s", g.name ? g.name : "?", g.matched_by ? g.matched_by : "?",
-              g.disabled ? "DISABLED (boot option iwl missing)" : "enabled");
+              g.disabled ? "DISABLED (boot option noiwl specified)" : "enabled");
     out(l);
     for (int i = 0; i < g.nsr; i++) {
         ksnprintf(l, sizeof l, "IWL step %d %s: %s%s%s", i + 1, g.sr[i].name,
@@ -1502,7 +1502,7 @@ void iwl_diag_lines(void (*out)(const char *line))
                   g.sr[i].info);
         out(l);
     }
-    ksnprintf(l, sizeof l, "IWL result: %s", g.running ? "firmware running" : g.err[0] ? g.err : g.disabled ? "not started" : "stopped");
+    ksnprintf(l, sizeof l, "IWL result: %s", g.running ? "firmware running" : g.err[0] ? g.err : g.disabled ? "not started (disabled by noiwl)" : "stopped");
     out(l);
     if (g.hw_rev || g.hw_rf_id) {
         ksnprintf(l, sizeof l, "IWL: HW_REV %08x RF_ID %08x firmware %s (read error %d)", g.hw_rev, g.hw_rf_id,
@@ -1543,7 +1543,7 @@ const char *iwl_diag(void)
     if (!g.seen)
         return "wifi: no Intel Wi-Fi";
     if (g.disabled)
-        return "AX201 present, driver disabled (use boot entry 'LumOS (AX201 Wi-Fi test)')";
+        return "AX201 present, driver disabled by noiwl";
     ksnprintf(d, sizeof d, "wifi: Intel %s step %s: %s", g.name ? g.name : "AX201", g.step,
               g.err[0] ? g.err : "ok");
     return d;

@@ -65,7 +65,7 @@ int ksnprintf(char *b, size_t n, const char *fmt, ...) { va_list ap; va_start(ap
 void boot_ok(const char *fmt, ...) { va_list ap; printf("[ OK ] "); va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); printf("\n"); }
 void boot_warn(const char *fmt, ...) { va_list ap; printf("[WARN] "); va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); printf("\n"); }
 size_t strlcpy(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { size_t c = l >= n ? n - 1 : l; memcpy(d, s, c); d[c] = 0; } return l; }
-bool cmdline_has(const char *w) { (void)w; return getenv("IWL_OFF") == NULL; }
+bool cmdline_has(const char *w) { if (!strcmp(w, "noiwl")) return getenv("IWL_OFF") != NULL; return false; }
 
 static const char *fwdir = "third_party/iwlwifi-fw";
 struct file *vfs_open(const char *path, int flags, int *err)
