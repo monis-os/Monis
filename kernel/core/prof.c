@@ -438,6 +438,16 @@ bool prof_proc_refresh(const char *path)
         vfs_write_file(path, tb, (size_t)tn);
         return true;
     }
+    if (!strcmp(path, "/proc/displays")) {
+        extern void display_manager_publish_proc(void);
+        display_manager_publish_proc();
+        return true;
+    }
+    if (!strcmp(path, "/proc/cast")) {
+        extern void cast_publish_proc(void);
+        cast_publish_proc();
+        return true;
+    }
     if (strncmp(path, "/proc/perf", 10) && strncmp(path, "/proc/profile", 13))
         return false;
     static char *buf;

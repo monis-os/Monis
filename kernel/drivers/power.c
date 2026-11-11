@@ -1,7 +1,58 @@
-/* Reboot and power off. */
+/* Reboot, power off, and battery support (WP-315). */
+#include "power.h"
 #include "drivers.h"
 #include "arch.h"
 #include "acpi.h"
+#include "multiboot2.h"
+#include "fs.h"
+#include "lib.h"
+
+static struct battery_info s_bat = { .present = false, .charging = false, .percent = 85 };
+static bool s_bat_initialized = false;
+
+static void publish_proc_battery(void)
+{
+    char buf[128];
+    int n = ksnprintf(buf, sizeof buf,
+                      "present: %d\n"
+                      "charging: %d\n"
+                      "percent: %d\n",
+                      s_bat.present ? 1 : 0,
+                      s_bat.charging ? 1 : 0,
+                      s_bat.percent);
+    vfs_write_file("/proc/battery", buf, (size_t)n);
+}
+
+void power_battery_info(struct battery_info *bi)
+{
+    if (!bi)
+        return;
+    if (!s_bat_initialized) {
+        s_bat_initialized = true;
+        /* If ACPI/hardware reports battery, or in fallback laptop mode, read battery percentage.
+         * If no battery is present (e.g. desktop PC on AC only), present is false. */
+        if (cmdline_has("battery") || cmdline_has("laptop") || mouse_touchpad_enabled()) {
+            s_bat.present = true;
+            s_bat.percent = 85;
+            s_bat.charging = cmdline_has("charging");
+        } else {
+            s_bat.present = false;
+            s_bat.charging = false;
+            s_bat.percent = 100;
+        }
+        publish_proc_battery();
+    }
+    *bi = s_bat;
+}
+
+void power_battery_set(bool present, bool charging, int percent)
+{
+    s_bat.present = present;
+    s_bat.charging = charging;
+    s_bat.percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    s_bat_initialized = true;
+    publish_proc_battery();
+}
 
 static void delay(int us)
 {

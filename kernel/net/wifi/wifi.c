@@ -725,18 +725,14 @@ static void connected(void)
     ksnprintf(wdev.name, sizeof wdev.name, "Wi-Fi %s", cur.ssid);
     net_set_active(&wdev);
     bool user = pending_user, was_auto = auto_active;
+    (void)user; (void)was_auto;
     pending_user = false;
     auto_active = false;
     auto_at = 0;
     auto_tries = 0;
     bool play = wsnd_decide(&snd, user, timer_ticks());
-    wlog("keys installed, link up; sound %s (%s)", play ? "played" : "silent",
-         play ? "user connect" : was_auto ? "automatic reconnect" : user ? "within 10 minutes of the last" : "not requested");
-    if (play) {
-        char body[64];
-        ksnprintf(body, sizeof body, T("Connected to %s"), want_ssid);
-        gui_notify_sound("Wi-Fi", body, THEME_INFO, SND_WIFI);
-    }
+    (void)play;
+    wlog("keys installed, link up (silent update, like Windows)");
 }
 
 /* ---- CCMP ---- */
@@ -1450,8 +1446,7 @@ int wifi_ctl(int op, void *arg, size_t count)
         auto_at = 0;
         pending_user = false;
         fail("disconnected");
-        if (was_up)
-            gui_notify_sound("Wi-Fi", T("Disconnected"), THEME_INFO, SND_WIFI_OFF);   /* only when the user asked for it */
+        (void)was_up;
         return 0;
     }
     }

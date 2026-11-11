@@ -505,6 +505,11 @@ struct win_event {
 #define WINCTL_MINIMIZE  15
 #define WINCTL_LANG      16  /* id 0, arg = 0 English, 1 Turkish (WP-291): switches the whole UI now */
 #define WINCTL_SET_RESOLUTION 17 /* id 0, arg = (width << 16) | height (WP-305) */
+#define WINCTL_DATE_FORMAT 18 /* id 0, arg = DATE_FMT_* (WP-315) */
+
+#define DATE_FMT_MDY 0   /* MM/DD/YYYY */
+#define DATE_FMT_DMY 1   /* DD/MM/YYYY */
+#define DATE_FMT_YMD 2   /* YYYY-MM-DD */
 /* WEV_RESIZE carries the window state in win_event.buttons */
 #define WSTATE_MAXIMIZED 1
 #define WSTATE_TILED_L   2

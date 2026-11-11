@@ -64,5 +64,4 @@ void rtc_to_time(uint64_t epoch, struct rtc_time *t);
 uint64_t rtc_from_time(const struct rtc_time *t);
 
 /* power.c */
-NORETURN void power_reboot(void);
-void power_off(void);
+#include "power.h"

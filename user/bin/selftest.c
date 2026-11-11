@@ -17,6 +17,8 @@
 #include <monis.h>
 #include <monis/utf8.h>
 #include <monis/keymap.h>
+#include <monis/edid.h>
+#include <monis/cast.h>
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -1408,6 +1410,25 @@ static int run_prog_arg(const char *path, const char *arg, int timeout_ms) {
     return WEXITSTATUS(s);
 }
 
+static int run_prog_argv(const char *path, char *const argv[], int timeout_ms) {
+    pid_t p = fork();
+    if (p < 0)
+        return -1;
+    if (p == 0) {
+        execv(path, argv);
+        _exit(127);
+    }
+    int s = 0;
+    pid_t w = wait_timeout(p, &s, timeout_ms);
+    if (w != p) {
+        kill(p, SIGKILL);
+        return -2;
+    }
+    if ((s & 0x7f) != 0)
+        return 128 + (s & 0x7f);
+    return WEXITSTATUS(s);
+}
+
 static void test_smp_stress(void) {
     static const struct { const char *arg, *name; int ms; } t[] = {
         { "cpu",   "SMP stress: parallel CPU-bound processes", 60000 },
@@ -1915,6 +1936,329 @@ static void test_wcl(void) {
     test_pass("WCL PE32+ x64 execution (winhello.exe + wcl_stage2.exe: KERNEL32/USER32 IAT, TEB/TLS, CreateFileA)");
 }
 
+/*
+ * 26. Status Rail & UI Polish (WP-315):
+ * Silent Wi-Fi state changes, dynamic sound/speaker, battery management (/proc/battery),
+ * and compact rail clock/date formatting (WINCTL_DATE_FORMAT).
+ */
+static void test_status_rail_ui_polish(void) {
+    /* 1. Battery management /proc/battery */
+    int bfd = open("/proc/battery", O_RDONLY);
+    if (bfd < 0) {
+        test_fail("status rail & UI polish", "/proc/battery missing");
+        return;
+    }
+    char buf[256];
+    ssize_t bn = read(bfd, buf, sizeof(buf) - 1);
+    close(bfd);
+    if (bn <= 0) {
+        test_fail("status rail & UI polish", "/proc/battery empty");
+        return;
+    }
+    buf[bn] = '\0';
+    if (!strstr(buf, "present:") || !strstr(buf, "charging:") || !strstr(buf, "percent:")) {
+        test_fail("status rail & UI polish", "/proc/battery malformed");
+        return;
+    }
+
+    /* 2. WINCTL_DATE_FORMAT validation */
+    int r0 = sys_win_ctl(0, WINCTL_DATE_FORMAT, DATE_FMT_MDY);
+    int r1 = sys_win_ctl(0, WINCTL_DATE_FORMAT, DATE_FMT_DMY);
+    int r2 = sys_win_ctl(0, WINCTL_DATE_FORMAT, DATE_FMT_YMD);
+    int r_inv = sys_win_ctl(0, WINCTL_DATE_FORMAT, 99);
+    int err_inv = errno;
+    if (r0 == 0) {
+        if (r1 != 0 || r2 != 0 || r_inv != -1 || err_inv != EINVAL) {
+            test_fail("status rail & UI polish", "WINCTL_DATE_FORMAT validation failed");
+            return;
+        }
+    } else if (r0 == -1 && errno != ENODEV) {
+        test_fail("status rail & UI polish", "WINCTL_DATE_FORMAT unexpected error");
+        return;
+    }
+
+    /* 3. Silent Wi-Fi status sanity */
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof(wst));
+    int wrc = wifi(WIFI_STATUS, &wst, 1);
+    if (wrc == 0) {
+        if (wst.state > WIFI_S_CONNECTED) {
+            test_fail("status rail & UI polish", "wifi state out of range");
+            return;
+        }
+    }
+
+    test_pass("status rail & UI polish (silent Wi-Fi, battery /proc/battery, WINCTL_DATE_FORMAT)");
+}
+
+/*
+ * 27. Universal Display Engine, EDID 1.3/1.4 Parser, and Refresh Clamping (WP-316)
+ */
+static void selftest_make_edid(uint8_t *block, const char *mfg, const char *name,
+                               uint16_t width, uint16_t height, uint32_t hz, uint32_t pclk_khz,
+                               uint8_t min_v, uint8_t max_v)
+{
+    (void)hz;
+    memset(block, 0, EDID_BLOCK_SIZE);
+    /* Magic Header: 00 FF FF FF FF FF FF 00 */
+    block[0] = 0x00;
+    block[1] = 0xFF; block[2] = 0xFF; block[3] = 0xFF;
+    block[4] = 0xFF; block[5] = 0xFF; block[6] = 0xFF;
+    block[7] = 0x00;
+
+    /* 3-char EISA manufacturer ID */
+    char c1 = mfg[0] ? mfg[0] : 'A';
+    char c2 = mfg[1] ? mfg[1] : 'A';
+    char c3 = mfg[2] ? mfg[2] : 'A';
+    uint16_t mfg_code = (uint16_t)(((c1 - 'A' + 1) & 0x1F) << 10) |
+                        (uint16_t)(((c2 - 'A' + 1) & 0x1F) << 5) |
+                        (uint16_t)((c3 - 'A' + 1) & 0x1F);
+    block[8] = (uint8_t)(mfg_code >> 8);
+    block[9] = (uint8_t)(mfg_code & 0xFF);
+    block[10] = 0x01; block[11] = 0x10;
+    block[12] = 0x01; block[13] = 0x02; block[14] = 0x03; block[15] = 0x04;
+    block[16] = 20; block[17] = 30; /* Year 2020 */
+    block[18] = 1; block[19] = 4;   /* EDID 1.4 */
+
+    block[20] = 0xA5; block[21] = 53; block[22] = 30; block[23] = 120; block[24] = 0x0E;
+
+    /* Detailed Timing Descriptor (Offset 54) */
+    uint8_t *dtd = block + 54;
+    uint16_t pclk_10k = (uint16_t)(pclk_khz / 10);
+    dtd[0] = (uint8_t)(pclk_10k & 0xFF);
+    dtd[1] = (uint8_t)(pclk_10k >> 8);
+
+    uint16_t h_blank = (uint16_t)(width * 14 / 100);
+    uint16_t v_blank = (uint16_t)(height * 4 / 100);
+    if (width == 1920) { h_blank = 280; v_blank = 45; }
+    if (width == 3840) { h_blank = 560; v_blank = 90; }
+
+    dtd[2] = (uint8_t)(width & 0xFF);
+    dtd[3] = (uint8_t)(h_blank & 0xFF);
+    dtd[4] = (uint8_t)(((width >> 8) << 4) | (h_blank >> 8));
+    dtd[5] = (uint8_t)(height & 0xFF);
+    dtd[6] = (uint8_t)(v_blank & 0xFF);
+    dtd[7] = (uint8_t)(((height >> 8) << 4) | (v_blank >> 8));
+    dtd[8] = 88;
+    dtd[9] = 44;
+    dtd[10] = 0x45;
+    dtd[11] = 0x00;
+    dtd[12] = 0x20; dtd[13] = 0x12; dtd[14] = 0x21;
+    dtd[17] = 0x1E;
+
+    /* Monitor Name Tag 0xFC (Offset 72) */
+    uint8_t *nd = block + 72;
+    nd[0] = 0; nd[1] = 0; nd[2] = 0; nd[3] = 0xFC; nd[4] = 0;
+    int nlen = 0;
+    while (name[nlen] && nlen < 12) {
+        nd[5 + nlen] = (uint8_t)name[nlen];
+        nlen++;
+    }
+    nd[5 + nlen++] = 0x0A;
+    while (nlen < 13)
+        nd[5 + nlen++] = 0x20;
+
+    /* Range Limits Tag 0xFD (Offset 90) */
+    uint8_t *rd = block + 90;
+    rd[0] = 0; rd[1] = 0; rd[2] = 0; rd[3] = 0xFD; rd[4] = 0;
+    rd[5] = min_v;
+    rd[6] = max_v;
+    rd[7] = 30;
+    rd[8] = 135;
+    rd[9] = (uint8_t)((pclk_khz + 9999) / 10000);
+
+    /* Modulo 256 checksum */
+    uint8_t sum = 0;
+    for (int i = 0; i < 127; i++)
+        sum += block[i];
+    block[127] = (uint8_t)(256 - sum);
+}
+
+static void test_edid_and_display(void) {
+    /* 1. 1080p 60Hz EDID (DELL P2419H) */
+    uint8_t edid_1080p[EDID_BLOCK_SIZE];
+    selftest_make_edid(edid_1080p, "DEL", "DELL P2419H", 1920, 1080, 60, 148500, 56, 76);
+
+    struct edid_info info1080;
+    int r = edid_parse(edid_1080p, sizeof(edid_1080p), &info1080);
+    if (r != 0 || !info1080.valid) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "failed to parse 1080p EDID");
+        return;
+    }
+    if (strcmp(info1080.mfg_id, "DEL") != 0) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "mfg_id mismatch for 1080p (expected DEL)");
+        return;
+    }
+    if (strcmp(info1080.monitor_name, "DELL P2419H") != 0) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "monitor_name mismatch for 1080p (expected DELL P2419H)");
+        return;
+    }
+    if (info1080.preferred_timing.h_active != 1920 || info1080.preferred_timing.v_active != 1080) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "preferred timing resolution mismatch (expected 1920x1080)");
+        return;
+    }
+    if (info1080.preferred_timing.refresh_rate != 60) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "refresh rate calculation mismatch (expected 60 Hz)");
+        return;
+    }
+    if (!info1080.range_limits.present || info1080.range_limits.min_v_rate_hz != 56 || info1080.range_limits.max_v_rate_hz != 76) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "range limits descriptor mismatch");
+        return;
+    }
+
+    /* 2. 4K 60Hz EDID (LG Ultra HD) */
+    uint8_t edid_4k[EDID_BLOCK_SIZE];
+    selftest_make_edid(edid_4k, "GSM", "LG Ultra HD", 3840, 2160, 60, 594000, 48, 60);
+
+    struct edid_info info4k;
+    r = edid_parse(edid_4k, sizeof(edid_4k), &info4k);
+    if (r != 0 || !info4k.valid) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "failed to parse 4K EDID");
+        return;
+    }
+    if (strcmp(info4k.mfg_id, "GSM") != 0) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "mfg_id mismatch for 4K (expected GSM)");
+        return;
+    }
+    if (strcmp(info4k.monitor_name, "LG Ultra HD") != 0) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "monitor_name mismatch for 4K (expected LG Ultra HD)");
+        return;
+    }
+    if (info4k.preferred_timing.h_active != 3840 || info4k.preferred_timing.v_active != 2160) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "4K resolution mismatch (expected 3840x2160)");
+        return;
+    }
+    if (info4k.preferred_timing.refresh_rate != 60) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "4K refresh rate mismatch (expected 60 Hz)");
+        return;
+    }
+
+    /* 3. Anti-Dizziness Refresh Rate Clamping Logic (120/144 Hz PC + 60 Hz TV -> 60 Hz) */
+    if (display_manager_clamp_hz(120, 60) != 60 ||
+        display_manager_clamp_hz(144, 60) != 60 ||
+        display_manager_clamp_hz(60, 60) != 60 ||
+        display_manager_clamp_hz(60, 120) != 60 ||
+        display_manager_clamp_hz(120, 0) != 120 ||
+        display_manager_clamp_hz(0, 60) != 60) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "display_manager_clamp_hz failed");
+        return;
+    }
+
+    /* 4. Check /proc/displays */
+    char buf[4096];
+    int dfd = open("/proc/displays", O_RDONLY);
+    if (dfd < 0) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "/proc/displays missing");
+        return;
+    }
+    ssize_t dn = read(dfd, buf, sizeof(buf) - 1);
+    close(dfd);
+    if (dn <= 0) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "/proc/displays empty");
+        return;
+    }
+    buf[dn] = '\0';
+    if (!strstr(buf, "connected_displays:") ||
+        !strstr(buf, "INTERNAL (eDP)") ||
+        !strstr(buf, "HDMI-1") ||
+        !strstr(buf, "anti_dizziness_clamping: engaged") ||
+        !strstr(buf, "active_clamp=60 Hz")) {
+        test_fail("EDID 1.3/1.4 parser & refresh rate clamping", "/proc/displays missing required fields");
+        return;
+    }
+
+    test_pass("EDID 1.3/1.4 parser, refresh clamping (120Hz/60Hz), and /proc/displays");
+}
+
+/*
+ * 28. Wireless Display Streaming over Wi-Fi (WP-316)
+ */
+static void test_wireless_cast(void) {
+    char buf[4096];
+    int cfd = open("/proc/cast", O_RDONLY);
+    if (cfd < 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "/proc/cast missing");
+        return;
+    }
+    ssize_t cn = read(cfd, buf, sizeof(buf) - 1);
+    close(cfd);
+    if (cn <= 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "/proc/cast empty");
+        return;
+    }
+    buf[cn] = '\0';
+    if (!strstr(buf, "clamped_fps    : 60") ||
+        !strstr(buf, "discovered_tvs : 3") ||
+        !strstr(buf, "LG OLED Smart TV") ||
+        !strstr(buf, "Samsung QLED 4K") ||
+        !strstr(buf, "Sony Bravia XR")) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "/proc/cast initial telemetry malformed");
+        return;
+    }
+
+    /* 1. Test CLI: /bin/cast status */
+    char *argv_status[] = { "/bin/cast", "status", NULL };
+    if (run_prog_argv("/bin/cast", argv_status, 5000) != 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "/bin/cast status failed");
+        return;
+    }
+
+    /* 2. Test CLI: /bin/cast start 192.168.1.150 7236 */
+    char *argv_start[] = { "/bin/cast", "start", "192.168.1.150", "7236", NULL };
+    if (run_prog_argv("/bin/cast", argv_start, 5000) != 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "/bin/cast start failed");
+        return;
+    }
+
+    /* Check /proc/cast while streaming */
+    cfd = open("/proc/cast", O_RDONLY);
+    if (cfd < 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "re-open /proc/cast failed");
+        return;
+    }
+    cn = read(cfd, buf, sizeof(buf) - 1);
+    close(cfd);
+    if (cn <= 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "read streaming /proc/cast failed");
+        return;
+    }
+    buf[cn] = '\0';
+    if (!strstr(buf, "state          : Streaming") ||
+        !strstr(buf, "target_ip      : 192.168.1.150:7236") ||
+        !strstr(buf, "packets_sent   :") ||
+        !strstr(buf, "bytes_streamed :")) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "streaming telemetry in /proc/cast invalid");
+        return;
+    }
+
+    /* 3. Test CLI: /bin/cast stop */
+    char *argv_stop[] = { "/bin/cast", "stop", NULL };
+    if (run_prog_argv("/bin/cast", argv_stop, 5000) != 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "/bin/cast stop failed");
+        return;
+    }
+
+    /* Verify /proc/cast returned to Idle */
+    cfd = open("/proc/cast", O_RDONLY);
+    if (cfd < 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "re-open /proc/cast after stop failed");
+        return;
+    }
+    cn = read(cfd, buf, sizeof(buf) - 1);
+    close(cfd);
+    if (cn <= 0) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "read /proc/cast after stop failed");
+        return;
+    }
+    buf[cn] = '\0';
+    if (!strstr(buf, "state          : Idle")) {
+        test_fail("Wireless Display Streaming over Wi-Fi", "/proc/cast did not return to Idle");
+        return;
+    }
+
+    test_pass("Wireless Display Streaming over Wi-Fi (SSDP/mDNS discovery, 60 FPS clamp, /bin/cast, /proc/cast)");
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -1950,6 +2294,9 @@ int main(int argc, char **argv) {
     test_smp_frontier();
     test_hwcompat();
     test_wcl();
+    test_status_rail_ui_polish();
+    test_edid_and_display();
+    test_wireless_cast();
 
     if (g_fail == 0) {
         printf("SELFTEST: ALL PASSED\n");

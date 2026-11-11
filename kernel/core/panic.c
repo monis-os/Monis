@@ -125,6 +125,10 @@ static bool frame_ok(uint64_t rbp)
     if (current && current->kstack &&
         rbp >= (uint64_t)current->kstack && rbp + 16 <= (uint64_t)current->kstack + KSTACK_SIZE)
         return true;
+    struct cpu *c = this_cpu();
+    if (c && c->idle_stack &&
+        rbp >= (uint64_t)c->idle_stack && rbp + 16 <= (uint64_t)c->idle_stack + c->idle_stack_size)
+        return true;
     return false;
 }
 

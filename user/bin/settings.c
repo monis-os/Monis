@@ -34,6 +34,7 @@ static int cur_page = PG_SYSTEM;
 static int cur_wallpaper = 0;
 static int cur_keymap = KEYMAP_TR;          /* default: Turkish Q */
 static int cur_lang = LANG_TR;          /* lang= (WP-291): Turkish unless the file says "en" */
+static int cur_date_format = DATE_FMT_MDY;  /* date_format= (WP-315) */
 static int show_icons = 0;
 static int show_clock = 1;
 static int saved_res_w = 0, saved_res_h = 0;            /* WP-305: optional saved screen resolution */
@@ -100,6 +101,10 @@ static void load_settings(void)
             show_icons = atoi(line + 11) != 0;
         } else if (strncmp(line, "clock=", 6) == 0) {
             show_clock = atoi(line + 6) != 0;
+        } else if (strncmp(line, "date_format=", 12) == 0) {
+            cur_date_format = atoi(line + 12);
+            if (cur_date_format < 0 || cur_date_format > 2)
+                cur_date_format = DATE_FMT_MDY;
         } else if (strncmp(line, "res_w=", 6) == 0) {
             saved_res_w = atoi(line + 6);
         } else if (strncmp(line, "res_h=", 6) == 0) {
@@ -137,6 +142,7 @@ static void save_settings(void)
     fprintf(f, "lang=%s\n", i18n_code(cur_lang));
     fprintf(f, "show_icons=%d\n", show_icons);
     fprintf(f, "clock=%d\n", show_clock);
+    fprintf(f, "date_format=%d\n", cur_date_format);
     if (saved_res_w > 0 && saved_res_h > 0)
         fprintf(f, "res_w=%d\nres_h=%d\n", saved_res_w, saved_res_h);
     char tzn[TZ_NAME_MAX];
@@ -187,6 +193,7 @@ static void wifi_save_saved(const char *ssid, const char *pass)
 static int apply_only(void)
 {
     load_settings();
+    sys_win_ctl(0, WINCTL_DATE_FORMAT, (unsigned long)cur_date_format);
     tz_apply(saved_tz, TZ_BY_BOOT);
     sys_win_ctl(0, WINCTL_WALLPAPER, (unsigned long)cur_wallpaper);
     sys_win_ctl(0, WINCTL_LANG, (unsigned long)cur_lang);
@@ -197,6 +204,7 @@ static int apply_only(void)
     }
     sys_win_ctl(0, WINCTL_SHOW_ICONS, (unsigned long)show_icons);
     sys_win_ctl(0, WINCTL_SHOW_CLOCK, (unsigned long)show_clock);
+    sys_win_ctl(0, WINCTL_DATE_FORMAT, (unsigned long)cur_date_format);
     if (saved_res_w >= 800 && saved_res_h >= 600)
         sys_win_ctl(0, WINCTL_SET_RESOLUTION, ((unsigned long)saved_res_w << 16) | (unsigned long)saved_res_h);
     if (snd_have_cfg) {
@@ -999,13 +1007,43 @@ static void page_time(struct cc *c)
     }
     snprintf(d, sizeof d, "%s, %s. %s", cur, off, sy);
     struct rect r = card(c, 68, T("Date and time"), d, 200);
-    snprintf(v, sizeof v, "%02u:%02u   %02u.%02u.%04u", tm.hour, tm.minute, tm.day, tm.month, tm.year);
+    if (cur_date_format == DATE_FMT_DMY)
+        snprintf(v, sizeof v, "%02u:%02u   %02u/%02u/%04u", tm.hour, tm.minute, tm.day, tm.month, tm.year);
+    else if (cur_date_format == DATE_FMT_YMD)
+        snprintf(v, sizeof v, "%02u:%02u   %04u-%02u-%02u", tm.hour, tm.minute, tm.year, tm.month, tm.day);
+    else
+        snprintf(v, sizeof v, "%02u:%02u   %02u/%02u/%04u", tm.hour, tm.minute, tm.month, tm.day, tm.year);
     value_text(c, r, v, THEME_TEXT);
     if (card_toggle(c, 1501, T("Set time zone automatically"), T("Finds your time zone from the network when you connect"),
                     &tz_auto)) {
         save_settings();
         if (tz_auto)
             settings_set("tzauto", "1");
+    }
+    text_draw(c->s, c->x + 4, c->y + 8, &font_caps, T("DATE FORMAT"), THEME_TEXT_DIM);
+    c->y += 30;
+    static const char *const df_labels[3] = { "MM/DD/YYYY", "DD/MM/YYYY", "YYYY-MM-DD" };
+    static const char *const df_descs[3] = {
+        N_("Month / Day / Year (US)"),
+        N_("Day / Month / Year (Europe, World)"),
+        N_("Year - Month - Day (ISO 8601)")
+    };
+    for (int i = 0; i < 3; i++) {
+        struct rect row = card(c, 68, df_labels[i], T(df_descs[i]), 60);
+        bool sel = cur_date_format == i;
+        struct rect dot = { row.x + row.w - 20 - 22, row.y + (row.h - 22) / 2, 22, 22 };
+        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 10, sel ? THEME_ACCENT : THEME_TEXT_FAINT, 255);
+        gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 8, THEME_SURFACE_RAISED, 255);
+        if (sel)
+            gfx_circle_aa(c->s, dot.x + 11, dot.y + 11, 5, THEME_ACCENT, 255);
+        if (ui_hover(c->ui, row)) {
+            ui_cursor(c->ui, CURSOR_HAND);
+            if (c->ui->pressed && !sel) {
+                cur_date_format = i;
+                sys_win_ctl(0, WINCTL_DATE_FORMAT, (unsigned long)cur_date_format);
+                save_settings();
+            }
+        }
     }
     text_draw(c->s, c->x + 4, c->y + 8, &font_caps, T("TIME ZONE"), THEME_TEXT_DIM);
     c->y += 30;
@@ -1219,6 +1257,7 @@ int main(int argc, char **argv)
         return apply_only();
 
     load_settings();
+    sys_win_ctl(0, WINCTL_DATE_FORMAT, (unsigned long)cur_date_format);
     if (argc > 1) {
         for (int i = 0; i < PG_COUNT; i++)
             if (!strcmp(argv[1], page_keys[i]))

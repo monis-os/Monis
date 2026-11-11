@@ -28,6 +28,9 @@ void gui_close_focused(void);
 void gui_toggle_menu(void);
 void gui_notify_sound(const char *title, const char *body, uint32_t accent, int snd);   /* snd: SND_* (abi.h) */
 void gui_volume_key(int dir);   /* +1 / -1 / 0 = mute (keyboard, WP-228) */
+void draw_battery(struct surface *s, int x, int y, int percent, bool charging, uint32_t col);
+void gui_set_date_format(int fmt);
+int  gui_get_date_format(void);
 bool gui_menu_open(void);
 void gui_menu_key(int key);
 void gui_menu_char(uint32_t cp);

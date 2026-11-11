@@ -19,6 +19,8 @@
 #include "hda.h"
 #include "hw.h"
 #include "wcl.h"
+#include "edid.h"
+#include "cast.h"
 #include <monis/keymap.h>
 
 struct bootinfo bootinfo;
@@ -297,7 +299,11 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     pci_report();
     hwdiag_run();                       /* WP-295: PCI / Wi-Fi diagnostic report, /proc/pcidiag, `pcidiag` boot option */
     hwcompat_init();                    /* WP-302: Universal hardware compatibility database (/proc/hwcompat, /proc/gpu) */
+    struct battery_info bat_init;
+    power_battery_info(&bat_init);       /* WP-315: Battery and power state (/proc/battery) */
     wcl_init();                         /* WP-306: Windows PE32+ x64 compatibility layer (/proc/wcl) */
+    display_manager_init();             /* Universal Display Engine & EDID 1.3/1.4 Parser (/proc/displays) */
+    cast_init();                        /* Wireless Display Streaming over Wi-Fi (/proc/cast) */
     boot_stamp("drivers up (USB, net, audio)");
     gui_bootscreen(850);
 

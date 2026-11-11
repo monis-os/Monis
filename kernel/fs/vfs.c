@@ -561,6 +561,18 @@ ssize_t vfs_write(struct file *f, const void *buf, size_t n)
     if (f->pipe)
         return f->pipe_write ? pipe_write(f->pipe, buf, n, f->flags & O_NONBLOCK) : -EBADF;
     struct inode *i = f->ino;
+    if (i->parent && !strcmp(i->parent->name, "proc")) {
+        if (!strcmp(i->name, "cast") && !(n > 0 && ((const char *)buf)[0] == '#')) {
+            extern int cast_handle_command(const char *cmd, size_t len);
+            cast_handle_command((const char *)buf, n);
+            return (ssize_t)n;
+        }
+        if (!strcmp(i->name, "displays") && !(n > 0 && ((const char *)buf)[0] == '#')) {
+            extern int display_manager_handle_command(const char *cmd, size_t len);
+            display_manager_handle_command((const char *)buf, n);
+            return (ssize_t)n;
+        }
+    }
     if (i->dev)
         return i->dev->write ? i->dev->write(f, buf, n) : -EINVAL;
     if (S_ISDIR(i->mode))

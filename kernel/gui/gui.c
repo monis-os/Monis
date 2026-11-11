@@ -243,6 +243,7 @@ static uint64_t status_close_t0;
 /* Status sheet slider values, 0..1000 (kernel code has no SSE/FPU access,
  * so these are fixed-point rather than float). */
 static int brightness_level = 800;             /* Display brightness slider: visual only */
+static int date_format = DATE_FMT_MDY;         /* Global / settings date format (WP-315) */
 
 /* ---- toasts (docs/design/rail.md #5) ---- */
 #define MAX_TOASTS   4
@@ -862,7 +863,7 @@ static void restore(int wi)
 }
 
 static int toast_snd = SND_NOTIFY;     /* WP-228: sound of the next toast */
-static void draw_speaker(struct surface *s, int x, int y, bool slashed, uint32_t col);
+static void draw_speaker(struct surface *s, int x, int y, int vol, bool mute, uint32_t col);
 
 /* start dragging window wi by its title (or, for a client-decorated window, by whatever the client says
  * is its title): pops a maximized/snapped window back to its previous size keeping the cursor at the
@@ -2462,35 +2463,94 @@ static void draw_rail(struct surface *s)
     struct rect sr = rail_status_rect();
     if (hot.kind == T_RAIL_STATUS || status_open)
         gfx_fill(s, sr.x, sr.y, sr.w, 2, EDGE_PANEL);
+
+    int rw = rail_w();
+    bool hv = hot.kind == T_RAIL_STATUS;
+    uint32_t icon_col = hv ? TEXT_HI : TEXT_DIM;
+
+    struct battery_info bat;
+    power_battery_info(&bat);
+
+    int vy = bat.present ? sr.y + 6 : sr.y + 10;
+
+    /* 1. Silent responsive Wi-Fi status icon */
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     wifi_ctl(WIFI_STATUS, &wst, 1);
     int wifi_icon = ICON_WIFI0;
-    if (wst.state == WIFI_S_CONNECTED)
-        wifi_icon = ICON_WIFI3;
-    int rw = rail_w();
-    gfx_image_tint(s, rw / 2 - 20, sr.y + 10, &icons[wifi_icon][ICON_16], TEXT_DIM, 255);
+    uint32_t wifi_col = icon_col;
+    if (wst.state == WIFI_S_CONNECTED) {
+        if (wst.rssi >= 28)
+            wifi_icon = ICON_WIFI3;
+        else if (wst.rssi >= 18)
+            wifi_icon = ICON_WIFI2;
+        else if (wst.rssi >= 8)
+            wifi_icon = ICON_WIFI1;
+        else
+            wifi_icon = ICON_WIFI0;
+        wifi_col = hv ? TEXT_HI : TEXT;
+    } else if (wst.state == WIFI_S_CONNECTING || wst.state == WIFI_S_SCANNING) {
+        wifi_icon = ICON_WIFI0 + (int)((timer_ticks() / 300) % 4);
+        wifi_col = ACCENT;
+    } else {
+        wifi_icon = ICON_WIFI0;
+        wifi_col = TEXT_FAINT;
+    }
+    gfx_image_tint(s, rw / 2 - 20, vy, &icons[wifi_icon][ICON_16], wifi_col, 255);
+
+    /* 2. Responsive dynamic speaker icon */
     {
         struct audio_info ai;
         audio_get_info(&ai);
         bool mute = audio_muted() || ai.state == AUDIO_S_NONE;
-        int vx = rw / 2 + 4, vy = sr.y + 10;
-        draw_speaker(s, vx, vy, mute, TEXT_DIM);
-        gfx_fill(s, vx, vy + 19, 16, 2, EDGE_PANEL);
-        if (!mute && audio_master() > 0)
-            gfx_fill(s, vx, vy + 19, 16 * audio_master() / 100 + 1, 2, ACCENT);
+        int vol = mute ? 0 : audio_master();
+        int vx = rw / 2 + 4;
+        draw_speaker(s, vx, vy, vol, mute, icon_col);
     }
 
+    /* 3. Responsive dynamic battery icon and percentage text */
+    if (bat.present) {
+        int bat_w = 20;
+        char pct_str[8];
+        ksnprintf(pct_str, sizeof pct_str, "%d%%", bat.percent);
+        int txt_w = text_width(&font_jbm11, pct_str);
+        int total_w = bat_w + 3 + txt_w;
+        int bx = (rw - total_w) / 2;
+        if (bx < 1) bx = 1;
+        int by = sr.y + 26;
+        draw_battery(s, bx, by, bat.percent, bat.charging, icon_col);
+        text_draw_center(s, (struct rect){ bx + bat_w + 3, by - 2, txt_w, 14 },
+                         &font_jbm11, pct_str, bat.percent <= 20 ? 0xF2706B : (hv ? TEXT_HI : TEXT_DIM));
+    }
+
+    /* 4. Compact single-line clock (14:32) and date display (MM/DD/YYYY) */
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
-    char hh[4], mm[4], day[4];
-    ksnprintf(hh, sizeof hh, "%02u", tm.hour);
-    ksnprintf(mm, sizeof mm, "%02u", tm.minute);
-    ksnprintf(day, sizeof day, "%u", tm.day);
-    int ty = sr.y + 36;
-    text_draw_center(s, (struct rect){ 0, ty, rw, font_jbm13.line_h }, &font_jbm13, hh, TEXT);
-    text_draw_center(s, (struct rect){ 0, ty + font_jbm13.line_h + 2, rw, font_jbm13.line_h }, &font_jbm13, mm, TEXT);
-    text_draw_center(s, (struct rect){ 0, sr.y + sr.h - 16, rw, font_jbm11.line_h }, &font_jbm11, day, TEXT_DIM);
+    char timestr[16];
+    ksnprintf(timestr, sizeof timestr, "%02u:%02u", tm.hour, tm.minute);
+    int ty = bat.present ? sr.y + 44 : sr.y + 38;
+    text_draw_center(s, (struct rect){ 0, ty, rw, font_jbm13.line_h }, &font_jbm13, timestr, TEXT);
+
+    char datestr[32];
+    int yr = tm.year;
+    if (date_format == DATE_FMT_DMY)
+        ksnprintf(datestr, sizeof datestr, "%02u/%02u/%04u", tm.day, tm.month, yr);
+    else if (date_format == DATE_FMT_YMD)
+        ksnprintf(datestr, sizeof datestr, "%04u-%02u-%02u", yr, tm.month, tm.day);
+    else
+        ksnprintf(datestr, sizeof datestr, "%02u/%02u/%04u", tm.month, tm.day, yr);
+
+    if (text_width(&font_caps, datestr) > rw - 2) {
+        int y2 = yr % 100;
+        if (date_format == DATE_FMT_DMY)
+            ksnprintf(datestr, sizeof datestr, "%02u/%02u/%02u", tm.day, tm.month, y2);
+        else if (date_format == DATE_FMT_YMD)
+            ksnprintf(datestr, sizeof datestr, "%02u-%02u-%02u", y2, tm.month, tm.day);
+        else
+            ksnprintf(datestr, sizeof datestr, "%02u/%02u/%02u", tm.month, tm.day, y2);
+    }
+    int dy = bat.present ? sr.y + 62 : sr.y + 60;
+    text_draw_center(s, (struct rect){ 0, dy, rw, font_caps.line_h }, &font_caps, datestr, TEXT_DIM);
 }
 
 /* The Status sheet (docs/design/rail.md #5): "slides out from the rail
@@ -2595,14 +2655,101 @@ static void draw_slider(struct surface *s, struct rect r, int value, bool enable
     gfx_circle_aa(s, x0 + fillw, cy, hv ? 8 : knob / 2, enabled ? (hv ? ACCENT_HOVER : 0xFFFFFF) : TEXT_FAINT, 255);
 }
 
-/* The speaker glyph: dim when idle, with a slash when muted (WP-228). */
-static void draw_speaker(struct surface *s, int x, int y, bool slashed, uint32_t col)
+/* Responsive Dynamic Sound / Volume Icon (Like Windows, WP-315):
+ * If muted (mute || vol == 0): draw speaker cone with clear slash in red accent (#F2706B) or 'x'.
+ * If volume is 1-33% (Low): draw speaker cone with 1 sound wave arc.
+ * If volume is 34-66% (Medium): draw speaker cone with 2 sound wave arcs.
+ * If volume is 67-100% (High): draw speaker cone with 3 sound wave arcs.
+ * Vector drawing with gfx_line_aa, tinted with TEXT_DIM (or TEXT_HI when hovered). */
+static void draw_speaker(struct surface *s, int x, int y, int vol, bool mute, uint32_t col)
 {
-    gfx_image_tint(s, x, y, &icons[ICON_VOLUME][ICON_16], slashed ? TEXT_FAINT : col, 255);
-    if (slashed) {
-        gfx_line_aa(s, x + 2, y + 14, x + 14, y + 2, TEXT_HI, 255);
-        gfx_line_aa(s, x + 3, y + 14, x + 15, y + 2, TEXT_HI, 255);
+    bool is_mute = mute || vol <= 0;
+    uint32_t cone_col = is_mute ? TEXT_FAINT : col;
+
+    /* 1. Speaker body: back rectangle 3x6 (x+1..x+3, y+5..y+10) */
+    gfx_fill(s, x + 1, y + 5, 3, 6, cone_col);
+
+    /* 2. Speaker cone: flaring trapezoid from x+4 to x+7 (y+2..y+13) */
+    gfx_line_aa(s, x + 4, y + 5, x + 7, y + 2, cone_col, 255);
+    gfx_line_aa(s, x + 4, y + 10, x + 7, y + 13, cone_col, 255);
+    gfx_line_aa(s, x + 7, y + 2, x + 7, y + 13, cone_col, 255);
+    gfx_fill(s, x + 4, y + 5, 1, 6, cone_col);
+    gfx_fill(s, x + 5, y + 4, 1, 8, cone_col);
+    gfx_fill(s, x + 6, y + 3, 1, 10, cone_col);
+
+    if (is_mute) {
+        /* Clear slash in red accent (#F2706B) across speaker */
+        uint32_t red = 0xF2706B;
+        gfx_line_aa(s, x + 1, y + 14, x + 14, y + 1, red, 255);
+        gfx_line_aa(s, x + 2, y + 14, x + 15, y + 1, red, 255);
+        return;
     }
+
+    /* Sound wave arcs (1..3 arcs tinted with col) */
+    /* Arc 1 (1-33%): inner arc at x+9..x+10 */
+    if (vol >= 1) {
+        gfx_line_aa(s, x + 9, y + 5, x + 10, y + 7, col, 255);
+        gfx_line_aa(s, x + 10, y + 8, x + 9, y + 10, col, 255);
+    }
+
+    /* Arc 2 (34-66%): middle arc at x+11..x+12 */
+    if (vol >= 34) {
+        gfx_line_aa(s, x + 11, y + 3, x + 12, y + 6, col, 255);
+        gfx_line_aa(s, x + 12, y + 6, x + 12, y + 9, col, 255);
+        gfx_line_aa(s, x + 12, y + 9, x + 11, y + 12, col, 255);
+    }
+
+    /* Arc 3 (67-100%): outer arc at x+13..x+15 */
+    if (vol >= 67) {
+        gfx_line_aa(s, x + 13, y + 1, x + 15, y + 5, col, 255);
+        gfx_line_aa(s, x + 15, y + 5, x + 15, y + 10, col, 255);
+        gfx_line_aa(s, x + 15, y + 10, x + 13, y + 14, col, 255);
+    }
+}
+
+/* Responsive dynamic battery icon (WP-315):
+ * 18x10 px battery outline with rounded corners and a 2x4 px terminal nub on the right.
+ * Internal fill bar proportional to percent (0..100%).
+ * Color: Red (#F2706B) when percent <= 20, Green/Amber (#4ADE80 or ACCENT) when > 20.
+ * If charging == true, draw an amber/white lightning bolt in the center of the battery! */
+void draw_battery(struct surface *s, int x, int y, int percent, bool charging, uint32_t col)
+{
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+
+    /* 18x10 px outline with rounded corners */
+    gfx_rrect_outline(s, x, y, 18, 10, 2, col, 255);
+
+    /* 2x4 px terminal nub on the right */
+    gfx_fill(s, x + 18, y + 3, 2, 4, col);
+
+    /* Internal fill bar: inner box is 14x6 (x+2, y+2) */
+    int fill_w = (percent * 14) / 100;
+    uint32_t fill_col = percent <= 20 ? 0xF2706B : 0x4ADE80;
+    if (fill_w > 0)
+        gfx_fill(s, x + 2, y + 2, fill_w, 6, fill_col);
+
+    /* If charging == true, draw an amber/white lightning bolt in the center */
+    if (charging) {
+        uint32_t bolt_col = 0xFBBF24; /* Amber */
+        gfx_line_aa(s, x + 10, y + 1, x + 7, y + 5, bolt_col, 255);
+        gfx_line_aa(s, x + 7, y + 5, x + 11, y + 5, 0xFFFFFF, 255);
+        gfx_line_aa(s, x + 11, y + 5, x + 8, y + 8, bolt_col, 255);
+    }
+}
+
+/* Global / settings date format (WP-315) */
+void gui_set_date_format(int fmt)
+{
+    if (fmt >= 0 && fmt <= 2) {
+        date_format = fmt;
+        add_damage(rail_status_rect());
+    }
+}
+
+int gui_get_date_format(void)
+{
+    return date_format;
 }
 
 /* Status sheet (WP-273, LumOS Studio): Wi-Fi / Bluetooth / Airplane tiles, Sound and Display
@@ -2640,7 +2787,25 @@ static void draw_status_sheet(struct surface *s)
         if (on)
             gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 16, ACCENT, 140);
         uint32_t fg = i == 1 ? TEXT_FAINT : on ? ACCENT : hv ? TEXT_HI : TEXT;
-        int icon = i == 0 ? ICON_WIFI3 : i == 1 ? ICON_BLUETOOTH : ICON_PLANE;
+        int icon;
+        if (i == 0) {
+            if (wst.state == WIFI_S_CONNECTED) {
+                if (wst.rssi >= 28)
+                    icon = ICON_WIFI3;
+                else if (wst.rssi >= 18)
+                    icon = ICON_WIFI2;
+                else if (wst.rssi >= 8)
+                    icon = ICON_WIFI1;
+                else
+                    icon = ICON_WIFI0;
+            } else if (wst.state == WIFI_S_CONNECTING || wst.state == WIFI_S_SCANNING) {
+                icon = ICON_WIFI0 + (int)((timer_ticks() / 300) % 4);
+            } else {
+                icon = ICON_WIFI0;
+            }
+        } else {
+            icon = (i == 1) ? ICON_BLUETOOTH : ICON_PLANE;
+        }
         gfx_image_tint(s, tr.x + (tr.w - 24) / 2, tr.y + 10, &icons[icon][ICON_40], fg, 255);
         text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, T(tile_names[i]),
                          i == 1 ? TEXT_FAINT : on ? ACCENT : TEXT_DIM);
@@ -3793,6 +3958,12 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     }
     if (op == WINCTL_LANG) {
         i18n_set((int)arg);
+        return 0;
+    }
+    if (op == WINCTL_DATE_FORMAT) {
+        if (arg > 2)
+            return -EINVAL;
+        gui_set_date_format((int)arg);
         return 0;
     }
     if (op == WINCTL_SCREEN)
