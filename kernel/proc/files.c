@@ -22,25 +22,27 @@ struct files *files_fork(struct files *src)
     struct files *f = kzalloc(sizeof *f);
     if (!f)
         return NULL;
+    uint64_t fl = spin_lock_irqsave(&src->lock);
     memcpy(f->cloexec, src->cloexec, sizeof f->cloexec);
     f->users = 1;
     for (int i = 0; i < MAX_FDS; i++)
         if (src->fds[i])
             f->fds[i] = file_dup(src->fds[i]);
+    spin_unlock_irqrestore(&src->lock, fl);
     return f;
 }
 
 void files_ref(struct files *f)
 {
     if (f)
-        f->users++;
+        __atomic_add_fetch(&f->users, 1, __ATOMIC_ACQ_REL);
 }
 
 void files_unref(struct files *f)
 {
     if (!f)
         return;
-    if (--f->users > 0)
+    if (__atomic_sub_fetch(&f->users, 1, __ATOMIC_ACQ_REL) > 0)
         return;
     for (int i = 0; i < MAX_FDS; i++) {
         if (f->fds[i]) {

@@ -57,6 +57,7 @@ struct files {
     struct file *fds[MAX_FDS];
     uint8_t cloexec[MAX_FDS / 8]; /* bit i set => fds[i] closes on execve (Linux personality) */
     int users;
+    spinlock_t lock;              /* WP-310: protects fds[] for lock-free fd lookups */
 };
 
 static inline bool fd_get_cloexec(const struct files *f, uint64_t fd) { return (f->cloexec[fd >> 3] >> (fd & 7)) & 1; }

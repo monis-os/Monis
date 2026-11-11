@@ -48,6 +48,78 @@ static struct madt_ioapic ioapics[8];
 static int nioapics;
 static struct madt_iso isos[24];
 static int nisos;
+static bool ioapic_active;
+static spinlock_t ioapic_lock = SPINLOCK_INIT;
+
+static __attribute__((unused)) uint32_t ioapic_read_reg(struct madt_ioapic *io, uint8_t reg)
+{
+    if (!io || !io->mmio)
+        return 0;
+    io->mmio[0] = reg;
+    return io->mmio[4];
+}
+
+static void ioapic_write_reg(struct madt_ioapic *io, uint8_t reg, uint32_t val)
+{
+    if (!io || !io->mmio)
+        return;
+    io->mmio[0] = reg;
+    io->mmio[4] = val;
+}
+
+static uint32_t ioapic_irq_to_gsi(uint8_t irq, uint16_t *flags_out)
+{
+    for (int i = 0; i < nisos; i++) {
+        if (isos[i].irq == irq) {
+            if (flags_out)
+                *flags_out = isos[i].flags;
+            return isos[i].gsi;
+        }
+    }
+    if (flags_out)
+        *flags_out = 0;
+    return irq;
+}
+
+int ioapic_set_gsi(uint32_t gsi, uint8_t vector, uint32_t dest_apic_id, uint16_t flags, bool masked)
+{
+    for (int i = 0; i < nioapics && i < 8; i++) {
+        struct madt_ioapic *io = &ioapics[i];
+        if (!io->mmio)
+            continue;
+        if (gsi >= io->gsi_base && gsi <= io->gsi_base + io->max_redir) {
+            uint8_t pin = (uint8_t)(gsi - io->gsi_base);
+            uint32_t lo = (uint32_t)vector;
+            if ((flags & 3) == 3)
+                lo |= (1u << 13);                 /* Active Low */
+            if (((flags >> 2) & 3) == 3)
+                lo |= (1u << 15);                 /* Level Triggered */
+            if (masked)
+                lo |= (1u << 16);                 /* Masked */
+            uint32_t hi = (dest_apic_id & 0xFFu) << 24;
+            uint64_t fl = spin_lock_irqsave(&ioapic_lock);
+            ioapic_write_reg(io, (uint8_t)(0x11 + 2 * pin), hi);
+            ioapic_write_reg(io, (uint8_t)(0x10 + 2 * pin), lo);
+            spin_unlock_irqrestore(&ioapic_lock, fl);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int ioapic_route_isa_irq(uint8_t irq, uint8_t vector, int dest_cpu, bool masked)
+{
+    if (irq == 2 || dest_cpu < 0 || dest_cpu >= nslots)
+        return -1;
+    uint16_t flags = 0;
+    uint32_t gsi = ioapic_irq_to_gsi(irq, &flags);
+    return ioapic_set_gsi(gsi, vector, cpus[dest_cpu].apic_id, flags, masked);
+}
+
+bool smp_ioapic_active(void)
+{
+    return ioapic_active;
+}
 
 /* ---- local APIC ---- */
 #define LAPIC_ID        0x20
@@ -537,7 +609,48 @@ void smp_init(void)
                       c->apic_id, c->started ? "stuck after the trampoline" : "no answer to INIT-SIPI");
         }
     }
-    boot_ok("SMP: %d of %d CPUs online (%s, %d IOAPIC)", ncpus_online, ncpus_found, smp_apic_mode(), nioapics);
+
+    /* WP-310: Initialize IOAPIC redirection table and activate IOAPIC interrupt routing
+     * (with automatic 5 ms PIT timer verification and fallback to 8259 Virtual Wire if needed). */
+    if (nioapics > 0 && ioapics[0].mmio && lapic_ready && !cmdline_has("noioapic")) {
+        uint8_t m1 = inb(0x21), m2 = inb(0xA1);
+        uint16_t pic_unmasked = (uint16_t)~(m1 | ((uint16_t)m2 << 8)) & (uint16_t)~(1u << 2);
+        for (int i = 0; i < nioapics && i < 8; i++) {
+            struct madt_ioapic *io = &ioapics[i];
+            if (!io->mmio)
+                continue;
+            for (uint8_t pin = 0; pin <= io->max_redir; pin++) {
+                ioapic_write_reg(io, (uint8_t)(0x11 + 2 * pin), (bsp->apic_id & 0xFFu) << 24);
+                ioapic_write_reg(io, (uint8_t)(0x10 + 2 * pin), (1u << 16) | (0x20u + (pin & 0x1Fu)));
+            }
+        }
+        for (uint8_t irq = 0; irq < 16; irq++) {
+            if (irq == 2)
+                continue;
+            bool mask_pin = (pic_unmasked & (1u << irq)) == 0;
+            ioapic_route_isa_irq(irq, (uint8_t)(32 + irq), 0, mask_pin);
+        }
+        outb(0x21, 0xFF);
+        outb(0xA1, 0xFF);
+        lapic_write(LAPIC_LINT0, LVT_MASKED | 0x700);
+        ioapic_active = true;
+
+        /* Verify PIT IRQ 0 -> GSI delivery over IOAPIC within 5 ms */
+        uint64_t t0 = timer_ticks();
+        sti();
+        for (int w = 0; w < 50 && timer_ticks() == t0; w++)
+            udelay(100);
+        cli();
+        if (timer_ticks() == t0) {
+            ioapic_active = false;
+            lapic_write(LAPIC_LINT0, 0x700);
+            outb(0x21, m1);
+            outb(0xA1, m2);
+            boot_warn("SMP: IOAPIC PIT timer did not fire, keeping 8259 Virtual Wire");
+        }
+    }
+    boot_ok("SMP: %d of %d CPUs online (%s, %d IOAPIC%s)", ncpus_online, ncpus_found, smp_apic_mode(),
+            nioapics, ioapic_active ? " active" : "");
     smp_publish();
 }
 
@@ -618,21 +731,47 @@ int smp_proc_text(char *buf, size_t n)
     }
     for (int i = 0; i < nioapics && i < 8 && w < (int)n - 128; i++) {
         struct madt_ioapic *io = &ioapics[i];
-        w += ksnprintf(buf + w, n - w, "\nioapic %d: id=%u phys=0x%x gsi=%u..%u ver=0x%02x\n",
-                       i, io->id, io->phys, io->gsi_base, io->gsi_base + io->max_redir, io->ver);
+        w += ksnprintf(buf + w, n - w, "\nioapic %d: id=%u phys=0x%x gsi=%u..%u ver=0x%02x routing=%s\n",
+                       i, io->id, io->phys, io->gsi_base, io->gsi_base + io->max_redir, io->ver,
+                       ioapic_active ? "active" : "virtual-wire");
     }
     for (int i = 0; i < nisos && w < (int)n - 64; i++) {
         w += ksnprintf(buf + w, n - w, "iso: irq %u -> gsi %u flags=0x%x\n",
                        isos[i].irq, isos[i].gsi, isos[i].flags);
     }
+    if (w < (int)n - 256) {
+        w += ksnprintf(buf + w, n - w, "\ncpu  switches    stolen      resched_ipi callfunc_ipi\n");
+        for (int i = 0; i < nslots && w < (int)n - 64; i++) {
+            struct cpu *c = &cpus[i];
+            if (!c->online)
+                continue;
+            w += ksnprintf(buf + w, n - w, "%-4d %-11lu %-11lu %-11u %-11u\n",
+                           i, (unsigned long)c->sched_switches, (unsigned long)c->tasks_stolen,
+                           c->resched_ipis, c->callfunc_ipis);
+        }
+    }
     return w;
+}
+
+static void cf_ping_cb(void *arg)
+{
+    if (arg)
+        __atomic_fetch_add((uint32_t *)arg, 1, __ATOMIC_RELAXED);
 }
 
 void smp_publish(void)
 {
+    static bool cf_tested;
+    if (!cf_tested && __atomic_load_n(&smp_go, __ATOMIC_ACQUIRE) && ncpus_online > 1) {
+        cf_tested = true;
+        static uint32_t acks;          /* static: a late callback after a timeout must not hit a dead stack frame */
+        smp_call_all_others(cf_ping_cb, &acks, true);
+    }
     static char buf[8192];
     int w = smp_proc_text(buf, sizeof buf);
     vfs_write_file("/proc/smp", buf, (size_t)w);
+    w = bkl_stats_text(buf, sizeof buf);
+    vfs_write_file("/proc/bkl", buf, (size_t)w);
     static bool cpuinfo_done;
     if (!cpuinfo_done) {
         cpuinfo_done = true;

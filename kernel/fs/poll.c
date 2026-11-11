@@ -23,6 +23,8 @@ uint32_t file_poll(struct file *f)
     return K_POLLIN | K_POLLOUT;
 }
 
+volatile uint32_t poll_sleepers;
+
 /* Sleep until something changed (or the deadline passes). 0 = woke up,
  * 1 = deadline already passed, <0 = -EINTR (signal or kill). */
 int poll_block(uint64_t deadline)
@@ -34,7 +36,9 @@ int poll_block(uint64_t deadline)
     if (signal_check_interrupt_ret2(-EINTR, false))
         return -EINTR;
     current->wake_tick = deadline;
+    __atomic_fetch_add(&poll_sleepers, 1, __ATOMIC_ACQ_REL);
     sleep_on(&poll_chan);
+    __atomic_fetch_sub(&poll_sleepers, 1, __ATOMIC_ACQ_REL);
     current->wake_tick = 0;
     return 0;
 }

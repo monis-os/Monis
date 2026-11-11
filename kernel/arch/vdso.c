@@ -12,6 +12,8 @@
  * at every tick (rate change at most 2 %), so it never steps backwards and never drifts from the sleep timers. */
 #include "sched.h"
 #include "mm.h"
+#include "fs.h"
+#include "futex.h"
 #include "lib.h"
 #include "hw.h"
 #include "drivers.h"
@@ -176,20 +178,45 @@ bool vdso_fast_syscall(struct regs *r)
 
     uint64_t nr = r->rax;
     if (t->personality == PERS_MONIS) {
+        ssize_t pret = 0;
         if (nr == SYS_GETPID) {
             r->rax = (uint64_t)t->pid;
         } else if (nr == SYS_GETPPID) {
             r->rax = (uint64_t)t->ppid;
         } else if (nr == SYS_UPTIME) {
             r->rax = timer_ticks();
+        } else if ((nr == SYS_READ || nr == SYS_WRITE) &&
+                   pipe_rw_fast(t, (int)r->rdi, r->rsi, (size_t)r->rdx, nr == SYS_WRITE, &pret)) {
+            r->rax = (uint64_t)pret;
         } else {
             return false;
         }
         __atomic_fetch_add(&vdso_fast_calls, 1, __ATOMIC_RELAXED);
         return true;
     }
+    if (t->personality != PERS_LINUX)
+        return false;                   /* WP-310: PERS_WINDOWS numbers belong to wcl_syscall(), never the Linux table */
 
     switch (nr) {
+    case 0:                             /* read(fd, buf, n) on buffered pipe */
+    case 1: {                           /* write(fd, buf, n) on buffered pipe */
+        ssize_t pret = 0;
+        if (!pipe_rw_fast(t, (int)r->rdi, r->rsi, (size_t)r->rdx, nr == 1, &pret))
+            return false;
+        r->rax = (uint64_t)pret;
+        break;
+    }
+    case 12: {                          /* brk(0): query current program break */
+        if (r->rdi != 0 || !t->mm)
+            return false;
+        uint64_t fl = mm_lock(t->mm);
+        uint64_t b = t->mm->brk;
+        mm_unlock(t->mm, fl);
+        if (!b)
+            return false;
+        r->rax = b;
+        break;
+    }
     case 39:                            /* getpid() */
         r->rax = (uint64_t)t->tgid;
         break;
@@ -205,6 +232,13 @@ bool vdso_fast_syscall(struct regs *r)
     case 108:                           /* getegid() */
         r->rax = 0;
         break;
+    case 202: {                         /* futex() uncontended fast path */
+        int64_t fret = 0;
+        if (!futex_fast_try(r->rdi, (int)r->rsi, (uint32_t)r->rdx, &fret))
+            return false;
+        r->rax = (uint64_t)fret;
+        break;
+    }
     case 228: {                         /* clock_gettime(clk, ts) */
         long long s, n;
         if (!vdso_ready || !user_w_ok(r->rsi, 16) || vvar_clock(vv, (int)r->rdi, &s, &n) < 0)

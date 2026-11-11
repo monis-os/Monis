@@ -93,10 +93,14 @@ SYSCALL(sys_open)
 
 SYSCALL(sys_close)
 {
+    uint64_t fl = spin_lock_irqsave(&current->files->lock);
     struct file *f = getf(a1);
-    if (!f)
+    if (!f) {
+        spin_unlock_irqrestore(&current->files->lock, fl);
         return -EBADF;
+    }
     current->files->fds[a1] = NULL;
+    spin_unlock_irqrestore(&current->files->lock, fl);
     file_close(f);
     return 0;
 }
@@ -288,7 +292,9 @@ SYSCALL(sys_pipe)
     }
     int fw = fd_alloc(current, w);
     if (fw < 0) {
+        uint64_t fl = spin_lock_irqsave(&current->files->lock);
         current->files->fds[fr] = NULL;
+        spin_unlock_irqrestore(&current->files->lock, fl);
         file_close(r);
         file_close(w);
         return -EMFILE;
@@ -305,9 +311,14 @@ SYSCALL(sys_dup2)
         return -EBADF;
     if (a1 == a2)
         return (int64_t)a2;
-    if (current->files->fds[a2])
-        file_close(current->files->fds[a2]);
-    current->files->fds[a2] = file_dup(f);
+    /* WP-310: slot swap under files->lock so a BKL-free pipe fast path on another thread never uses a freed file */
+    struct file *nf = file_dup(f);
+    uint64_t fl = spin_lock_irqsave(&current->files->lock);
+    struct file *old = current->files->fds[a2];
+    current->files->fds[a2] = nf;
+    spin_unlock_irqrestore(&current->files->lock, fl);
+    if (old)
+        file_close(old);
     return (int64_t)a2;
 }
 

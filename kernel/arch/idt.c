@@ -177,7 +177,7 @@ static void isr_dispatch_locked(struct regs *r)
         panic_regs(r, "%s in kernel mode", exception_name(v));
     } else if (v < 48) {
         int irq = (int)(v - 32);
-        if (irq == 7 || irq == 15) {
+        if (!smp_ioapic_active() && (irq == 7 || irq == 15)) {
             /* Spurious IRQ? Only real ones are set in the in-service register. */
             uint16_t port = irq == 7 ? 0x20 : 0xA0;
             outb(port, 0x0B);
@@ -227,6 +227,11 @@ void isr_dispatch(struct regs *r)
     }
     if (v == TLBFLUSH_VECTOR) {
         tlb_ipi_handler();
+        lapic_eoi();
+        return;
+    }
+    if (v == CALLFUNC_VECTOR) {
+        callfunc_ipi_handler();
         lapic_eoi();
         return;
     }

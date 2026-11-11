@@ -595,10 +595,16 @@ void linux_syscall(struct regs *r)
         ret = do_open_at((int64_t)a1, a2, (int)a3);
         break;
     case LINUX_SYS_close: {
+        uint64_t fl = spin_lock_irqsave(&current->files->lock);
         struct file *f = lx_getf(a1);
-        if (!f) { ret = -EBADF; break; }
+        if (!f) {
+            spin_unlock_irqrestore(&current->files->lock, fl);
+            ret = -EBADF;
+            break;
+        }
         current->files->fds[a1] = NULL;
         fd_set_cloexec(current->files, a1, false);
+        spin_unlock_irqrestore(&current->files->lock, fl);
         file_close(f);
         ret = 0;
         break;
@@ -1016,7 +1022,11 @@ void linux_syscall(struct regs *r)
         if (err) { ret = err; break; }
         for (int i = 0; i < MAX_FDS; i++)
             if (fd_get_cloexec(current->files, (uint64_t)i)) {
-                if (current->files->fds[i]) { file_close(current->files->fds[i]); current->files->fds[i] = NULL; }
+                uint64_t ffl = spin_lock_irqsave(&current->files->lock);
+                struct file *cf = current->files->fds[i];
+                current->files->fds[i] = NULL;
+                spin_unlock_irqrestore(&current->files->lock, ffl);
+                if (cf) file_close(cf);
                 fd_set_cloexec(current->files, (uint64_t)i, false);
             }
         int envc = 0;
@@ -1273,9 +1283,15 @@ void linux_syscall(struct regs *r)
         if (!f) { ret = -EBADF; break; }
         if (a2 >= MAX_FDS) { ret = -EBADF; break; }
         if (a1 == a2) { ret = (n == LINUX_SYS_dup3) ? -EINVAL : (int64_t)a2; break; }
-        if (current->files->fds[a2])
-            file_close(current->files->fds[a2]);
-        current->files->fds[a2] = file_dup(f);
+        {
+            struct file *nf = file_dup(f);
+            uint64_t ffl = spin_lock_irqsave(&current->files->lock);
+            struct file *old = current->files->fds[a2];
+            current->files->fds[a2] = nf;
+            spin_unlock_irqrestore(&current->files->lock, ffl);
+            if (old)
+                file_close(old);
+        }
         fd_set_cloexec(current->files, a2, n == LINUX_SYS_dup3 && (a3 & 02000000));
         ret = (int64_t)a2;
         break;
@@ -1288,8 +1304,10 @@ void linux_syscall(struct regs *r)
         if (err) { ret = err; break; }
         int rfd = fd_alloc(current, rd), wfd = fd_alloc(current, wr);
         if (rfd < 0 || wfd < 0) {
+            uint64_t ffl = spin_lock_irqsave(&current->files->lock);
             if (rfd >= 0) current->files->fds[rfd] = NULL;
             if (wfd >= 0) current->files->fds[wfd] = NULL;
+            spin_unlock_irqrestore(&current->files->lock, ffl);
             file_close(rd); file_close(wr);
             ret = -EMFILE; break;
         }

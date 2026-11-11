@@ -848,9 +848,12 @@ void wcl_syscall(struct regs *r)
     case WCL_API_CLOSE_HANDLE: {
         if (a1 >= 0x103 && a1 < 0x100 + MAX_FDS && current->files) {
             int fd = (int)(a1 - 0x100);
-            if (current->files->fds[fd]) {
-                file_close(current->files->fds[fd]);
-                current->files->fds[fd] = NULL;
+            uint64_t ffl = spin_lock_irqsave(&current->files->lock);
+            struct file *cf = current->files->fds[fd];
+            current->files->fds[fd] = NULL;
+            spin_unlock_irqrestore(&current->files->lock, ffl);
+            if (cf) {
+                file_close(cf);
                 fd_set_cloexec(current->files, (uint64_t)fd, false);
             }
         }

@@ -187,3 +187,17 @@ laptop with a `dmesg | grep -i -e smp -e apic -e cpu` photo.
 - `sched_kick()` (`kernel/arch/bkl.c`) binds newly spawned tasks (`t->last_cpu < 0`) to the kicked idle CPU so the parent's CPU
   does not immediately steal freshly forked children before the kicked AP wakes.
 - MADT IOAPIC hardware inspection and Interrupt Source Override reporting in `kernel/arch/smp.c` (`/proc/smp`).
+
+### WP-310 (stage 3d): IOAPIC redirection routing, call-function IPI (0xF2), single-page invlpg shootdown, lock-free pipe I/O & work stealing
+
+- Active IOAPIC redirection table programming in `kernel/arch/smp.c` (`ioapic_set_gsi`, `ioapic_route_isa_irq`, `smp_ioapic_active`),
+  honoring MADT Interrupt Source Overrides (e.g., IRQ 0 -> GSI 2) with a 5 ms PIT timer verification window and automatic 8259
+  Virtual Wire fallback, integrated with `pic_eoi`/`pic_unmask`/`pic_mask` (`kernel/arch/pic.c`).
+- Cross-CPU Call-Function IPI (`CALLFUNC_VECTOR = 0xF2`) via `smp_call_on_cpu()` and `smp_call_all_others()` in `kernel/arch/bkl.c`
+  and `kernel/arch/idt.c`, serviced both in the lock-free IPI handler and inside `bkl_enter()` / `spin_lock_irqsave()` spin loops.
+- Single-page `invlpg` cross-CPU TLB shootdown (`tlb_note_page()` in `kernel/arch/bkl.c`, wired into `vmm_map`, `vmm_unmap`, and
+  `vmm_resolve_cow` in `kernel/mm/vmm.c`), automatically coalescing to a full `CR3` reload when multiple pages are unmapped.
+- Lock-free buffered pipe read/write fast path (`pipe_rw_fast()` in `kernel/fs/pipe.c` under `mm->lock -> files->lock -> pipe->lock`),
+  plus `brk(0)` and `futex_fast_try()` wired into `vdso_fast_syscall()` (`kernel/arch/vdso.c`).
+- Per-CPU scheduler context-switch and work-stealing telemetry (`sched_switches`, `tasks_stolen`, `st_work_steals`) and proactive
+  idle-AP wakeup balancing in `kernel/proc/sched.c`.

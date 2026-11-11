@@ -137,6 +137,9 @@ ssize_t pipe_write(struct pipe *p, const void *buf, size_t n, bool nonblock);
 void pipe_close(struct pipe *p, bool write_end);
 size_t pipe_avail(struct pipe *p);
 uint32_t pipe_poll(struct pipe *p, bool write_end);
+struct task;
+bool pipe_rw_fast(struct task *t, int fd, uint64_t ubuf, size_t n, bool is_write, ssize_t *ret_out);
+extern volatile uint32_t poll_sleepers;
 
 /* poll.c: readiness core (WP-203). file_poll() reports a file's current
  * readiness; waiters sleep on poll_chan, which wakeup() of ANY channel also

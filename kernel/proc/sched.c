@@ -62,8 +62,11 @@ static struct task *pick_next(void)
         }
         t = t->next ? t->next : task_list;
     } while (t != start);
-    if (best)
+    if (best) {
+        c->tasks_stolen++;
+        __atomic_fetch_add(&st_work_steals, 1, __ATOMIC_RELAXED);
         return best;
+    }
     if (!is_idle(current) && current->state == TASK_RUNNING)
         return current;
     return c->idle;
@@ -87,6 +90,7 @@ void schedule(void)
     slice_start = timer_ticks();
     if (next == prev)
         return;
+    c->sched_switches++;
 
     if (prev->state == TASK_DEAD)
         reap_pending = prev;
@@ -152,6 +156,9 @@ void sched_tick(struct regs *r)
             t->state = TASK_READY;
             if (!sched_kick(t))
                 need_resched = true;
+        } else if (ncpus_online > 1 && !is_idle(t) && t->state == TASK_READY && t->on_cpu < 0) {
+            /* WP-310: proactive load spread - if a runnable task is waiting while an AP is idle, kick it */
+            sched_kick(t);
         }
     }
     if (!is_idle(current) && now - slice_start >= TIME_SLICE_MS)

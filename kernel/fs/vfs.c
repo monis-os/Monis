@@ -715,7 +715,7 @@ void vfs_counts(uint32_t *files, uint32_t *dirs, uint64_t *bytes)
 
 struct file *file_dup(struct file *f)
 {
-    f->refs++;
+    __atomic_add_fetch(&f->refs, 1, __ATOMIC_ACQ_REL);
     return f;
 }
 
@@ -759,7 +759,7 @@ void vfs_iput(struct inode *i)
 
 void file_close(struct file *f)
 {
-    if (--f->refs > 0)
+    if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) > 0)
         return;
     if (f->fops && f->fops->release)
         f->fops->release(f);

@@ -1428,6 +1428,24 @@ static void test_smp_stress(void) {
             test_fail(t[i].name, d);
         }
     }
+    msleep(600);
+    char bkl[2048];
+    int bfd = open("/proc/bkl", O_RDONLY);
+    int bn = bfd >= 0 ? (int)read(bfd, bkl, sizeof(bkl) - 1) : -1;
+    if (bfd >= 0)
+        close(bfd);
+    if (bn <= 0) {
+        test_fail("SMP Stage 3 telemetry (/proc/bkl)", "/proc/bkl missing or empty");
+        return;
+    }
+    bkl[bn] = '\0';
+    printf("/proc/bkl:\n%s", bkl);
+    if (!strstr(bkl, "fast page faults") || !strstr(bkl, "fast pipes") ||
+        !strstr(bkl, "work steals") || !strstr(bkl, "invlpg") || !strstr(bkl, "callfunc ipis")) {
+        test_fail("SMP Stage 3 telemetry (/proc/bkl)", "missing Stage 3 metrics in /proc/bkl");
+        return;
+    }
+    test_pass("SMP Stage 3 fine-grained locking & IPI telemetry (/proc/bkl)");
 }
 
 /* /proc/smp: every online CPU is listed and the APs' LAPIC tick counters advance. */

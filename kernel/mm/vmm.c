@@ -95,7 +95,7 @@ int vmm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     bool was_present = (*pte & PTE_P) != 0;
     *pte = (pa & PTE_ADDR) | flags | PTE_P;
     if (was_present && va < USER_TOP)
-        tlb_note(pml4);                    /* WP-246: remap or permission change: other CPUs may cache the old PTE */
+        tlb_note_page(pml4, va);           /* WP-246/310: single-page invlpg shootdown (coalesces to CR3 if >1 page) */
     if (vmm_current() == (pml4 & PTE_ADDR))
         invlpg(va);
     return 0;
@@ -109,7 +109,7 @@ uint64_t vmm_unmap(uint64_t pml4, uint64_t va)
     uint64_t pa = *pte & PTE_ADDR;
     *pte = 0;
     if (va < USER_TOP)
-        tlb_note(pml4);                    /* WP-246: shoot down before the caller frees the frame */
+        tlb_note_page(pml4, va);           /* WP-246/310: single-page invlpg shootdown (coalesces to CR3 if >1 page) */
     if (vmm_current() == (pml4 & PTE_ADDR))
         invlpg(va);
     return pa;
@@ -272,7 +272,7 @@ bool vmm_resolve_cow(uint64_t pml4, uint64_t va)
         }
         memcpy(P2V(np), P2V(frame), PAGE_SIZE);
         *pte = (np & PTE_ADDR) | flags | PTE_P;
-        tlb_note(pml4);                                /* WP-246: other CPUs may still read the old frame */
+        tlb_note_page(pml4, va);                       /* WP-246/310: single-page invlpg shootdown on other CPUs */
         page_unref(frame);
     }
     if (vmm_current() == (pml4 & PTE_ADDR))

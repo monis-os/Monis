@@ -281,7 +281,12 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
         int fa = lx_install_fd(x, fl & LX_SOCK_CLOEXEC);
         if (fa < 0) { file_close(y); *ret = fa; return true; }
         int fb = lx_install_fd(y, fl & LX_SOCK_CLOEXEC);
-        if (fb < 0) { current->files->fds[fa] = NULL; file_close(x); *ret = fb; return true; }
+        if (fb < 0) {
+            uint64_t ffl = spin_lock_irqsave(&current->files->lock);
+            current->files->fds[fa] = NULL;
+            spin_unlock_irqrestore(&current->files->lock, ffl);
+            file_close(x); *ret = fb; return true;
+        }
         ((int *)a4)[0] = fa;
         ((int *)a4)[1] = fb;
         *ret = 0;

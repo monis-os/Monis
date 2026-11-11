@@ -1168,11 +1168,14 @@ int64_t proc_sbrk(int64_t incr)
 
 int fd_alloc(struct task *t, struct file *f)
 {
+    uint64_t fl = spin_lock_irqsave(&t->files->lock);
     for (int i = 0; i < MAX_FDS; i++) {
         if (!t->files->fds[i]) {
             t->files->fds[i] = f;
+            spin_unlock_irqrestore(&t->files->lock, fl);
             return i;
         }
     }
+    spin_unlock_irqrestore(&t->files->lock, fl);
     return -EMFILE;
 }

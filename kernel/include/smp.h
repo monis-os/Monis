@@ -48,6 +48,14 @@ struct cpu {
     volatile uint32_t resched_ipis;   /* reschedule IPIs received (statistics)                          */
     volatile uint32_t kicked;         /* a wakeup is waiting for this idle CPU (set by sched_kick) */
     uint32_t idle_gen;                /* WP-247: sched_gen as of the last schedule() that found nothing to run */
+    /* WP-310 (stage 3d) */
+    volatile uint64_t flush_va;       /* single-page invlpg target (TLB_FLUSH_ALL = reload CR3)         */
+    void (* volatile cf_fn)(void *);  /* cross-CPU function call (vector 0xF2)                          */
+    void * volatile cf_arg;
+    volatile uint32_t cf_pending;
+    volatile uint32_t callfunc_ipis;
+    uint64_t sched_switches;          /* context switches executed on this CPU                          */
+    uint64_t tasks_stolen;            /* runnable tasks stolen/migrated from another CPU                */
 };
 
 #define CPU_OFF_SELF        0
@@ -86,14 +94,19 @@ const char *smp_apic_mode(void);
 void smp_panic_stop(void);            /* NMI every other CPU */
 void lapic_timer_irq(void);           /* vector 0xFE handler */
 void lapic_eoi(void);
+bool smp_ioapic_active(void);         /* WP-310: true when IOAPIC redirection routing is active */
+int  ioapic_route_isa_irq(uint8_t irq, uint8_t vector, int dest_cpu, bool masked);
+int  ioapic_set_gsi(uint32_t gsi, uint8_t vector, uint32_t dest_apic_id, uint16_t flags, bool masked);
 
 #define LAPIC_TIMER_VECTOR 0xFE
 #define LAPIC_SPURIOUS_VECTOR 0xFF
 #define LAPIC_TIMER_HZ 250
 
-/* ---- WP-246: Big Kernel Lock, TLB shootdown, IPIs (kernel/arch/bkl.c) ---- */
+/* ---- WP-246 / WP-310: Big Kernel Lock, TLB shootdown, IPIs (kernel/arch/bkl.c) ---- */
 #define RESCHED_VECTOR 0xF0
 #define TLBFLUSH_VECTOR 0xF1
+#define CALLFUNC_VECTOR 0xF2
+#define TLB_FLUSH_ALL (~0ULL)
 
 /* Entry context for the BKL statistics: kind in bits 56+, value below. */
 #define BKL_CTX_SYSCALL(lx, nr) ((1ULL << 56) | ((uint64_t)(lx) << 48) | ((nr) & 0xFFFFFFFFULL))
@@ -135,10 +148,16 @@ bool sched_kick(struct task *t);     /* t became runnable: kick at most ONE idle
 extern volatile uint32_t sched_gen;   /* bumped when a READY task has no CPU told about it (idle CPUs compare before taking the BKL) */
 extern volatile uint32_t tick_work_pending;   /* the BSP tick found the BKL busy: the tick work is owed */
 void tlb_note(uint64_t pml4);         /* PTEs of this address space were removed or downgraded */
+void tlb_note_page(uint64_t pml4, uint64_t va); /* WP-310: single-page invlpg shootdown when only 1 page changed */
 void tlb_sync(void);                  /* shootdown for everything noted, then free the deferred frames */
 bool tlb_defer_free(uint64_t phys);   /* true: the frame will be freed by tlb_sync() */
 void tlb_ipi_handler(void);           /* vector 0xF1, lock free */
 void tlb_flush_if_pending(void);      /* serviced from the BKL spin loop */
+void callfunc_ipi_handler(void);      /* WP-310: vector 0xF2, lock free cross-CPU function call */
+void callfunc_service_if_pending(void);
+void smp_call_on_cpu(int cpu, void (*fn)(void *), void *arg, bool wait);
+void smp_call_all_others(void (*fn)(void *), void *arg, bool wait);
+extern uint64_t st_fast_pipes, st_work_steals;
 struct mm;
 void mm_cpu_enter(struct mm *mm);
 void mm_cpu_leave(struct mm *mm);
@@ -159,6 +178,8 @@ static inline uint64_t spin_lock_irqsave(spinlock_t *l)
             __asm__ volatile("pause" ::: "memory");
             if (this_cpu()->flush_pending)
                 tlb_flush_if_pending();
+            if (this_cpu()->cf_pending)
+                callfunc_service_if_pending();
         }
     }
     return fl;
