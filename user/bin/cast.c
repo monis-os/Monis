@@ -1,5 +1,5 @@
 /*
- * LumOS Wireless Display Cast CLI Utility (/bin/cast)
+ * Monis Wireless Display Cast CLI Utility (/bin/cast)
  * Allows users and scripts to discover nearby Smart TVs, start/stop wireless
  * display mirroring clamped to 60 FPS, and inspect live streaming telemetry.
  */
@@ -44,7 +44,7 @@ static int send_proc_command(const char *cmd)
 
 static void print_usage(const char *prog)
 {
-    printf("LumOS Wireless Display Streaming Utility\n");
+    printf("Monis Wireless Display Streaming Utility\n");
     printf("Usage: %s [command] [options]\n\n", prog);
     printf("Commands:\n");
     printf("  status                 Show wireless casting status and discovered TVs (default)\n");

@@ -1,5 +1,5 @@
 /*
- * LumOS Universal Display Engine & EDID 1.3 / 1.4 Parser
+ * Monis Universal Display Engine & EDID 1.3 / 1.4 Parser
  * Implementation of display manager, connector hotplug,
  * Anti-Dizziness Refresh Rate Clamping (60 Hz vs 120 Hz), and /proc/displays reporting.
  */
@@ -116,7 +116,7 @@ void display_manager_publish_proc(void)
     }
 
     w += ksnprintf(buf + w, 4096 - w,
-        "# LumOS Universal Display Engine (/proc/displays)\n"
+        "# Monis Universal Display Engine (/proc/displays)\n"
         "connected_displays: %d\n"
         "mirroring: %s\n"
         "anti_dizziness_clamping: %s (active_clamp=%u Hz)\n\n",

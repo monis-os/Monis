@@ -948,7 +948,7 @@ void linux_syscall(struct regs *r)
         struct linux_new_utsname u;
         memset(&u, 0, sizeof u);
         strlcpy(u.sysname, "Linux", sizeof u.sysname);   /* what BusyBox expects to see */
-        strlcpy(u.nodename, "lumos", sizeof u.nodename);
+        strlcpy(u.nodename, "monis", sizeof u.nodename);
         strlcpy(u.release, "5.10.0-monis", sizeof u.release);
         strlcpy(u.version, "#1 SMP " MONIS_VERSION, sizeof u.version);
         strlcpy(u.machine, "x86_64", sizeof u.machine);

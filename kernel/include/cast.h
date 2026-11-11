@@ -1,5 +1,5 @@
 /*
- * LumOS Wireless Display Streaming over Wi-Fi (Miracast / Cast Subsystem)
+ * Monis Wireless Display Streaming over Wi-Fi (Miracast / Cast Subsystem)
  * Provides TV discovery via SSDP / mDNS UDP broadcast probing,
  * 60 FPS frame capture and rate clamping, and telemetry via /proc/cast.
  */

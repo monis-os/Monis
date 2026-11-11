@@ -1,4 +1,4 @@
-# LumOS Turkish table (WP-291): English key <TAB> Turkish text, both in C-escape form.
+# Monis Turkish table (WP-291): English key <TAB> Turkish text, both in C-escape form.
 # This file holds the shared vocabulary; every area has its own tr_<area>.tsv next to it.
 # No em dashes or en dashes.  Keep printf conversions in the same order as the key.
 # Check for gaps:  python3 scripts/gen_i18n.py check scripts/i18n/tr.tsv kernel user include shared

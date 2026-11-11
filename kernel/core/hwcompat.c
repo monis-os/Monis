@@ -289,7 +289,7 @@ void hwcompat_publish(void)
     int w = 0;
 
     w += ksnprintf(buf + w, cap - (size_t)w,
-                   "# LumOS Hardware Compatibility Database (/proc/hwcompat)\n"
+                   "# Monis Hardware Compatibility Database (/proc/hwcompat)\n"
                    "# Statuses: Target | Detected | Initialized | Functional | Fully tested | Partially supported\n\n"
                    "[Ethernet: 30 targets]\n");
     for (int i = 0; i < 30 && (size_t)w + 128 < cap; i++) {

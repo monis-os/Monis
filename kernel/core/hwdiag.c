@@ -4,7 +4,7 @@
  *
  *  - always: the lines go to the kernel log (serial, and the console scroll-back) as "hwdiag: ..." and into
  *    /proc/pcidiag (cat it from a shell);
- *  - boot option `pcidiag` (GRUB entry "LumOS (PCI + Wi-Fi diagnostic, text mode)"): the text console is
+ *  - boot option `pcidiag` (GRUB entry "Monis (PCI + Wi-Fi diagnostic, text mode)"): the text console is
  *    cleared and the report is shown page by page, 20 s a page, three rounds, so there is time to photograph
  *    every page; then the boot goes on. */
 #include "pci.h"
@@ -33,7 +33,7 @@ static void add(const char *s)
 static void collect(void)
 {
     nl = 0;
-    add("LumOS PCI and Wi-Fi diagnostic (WP-295)");
+    add("Monis PCI and Wi-Fi diagnostic (WP-295)");
     if (iwl_seen()) {
         iwl_diag_lines(add);
     } else {

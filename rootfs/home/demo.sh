@@ -1,5 +1,5 @@
 # A small demo script for msh: run it with  sh demo.sh
-echo "Hello from a shell script running on LumOS!"
+echo "Hello from a shell script running on Monis!"
 uname -a
 echo
 echo "Creating a directory and a few files..."

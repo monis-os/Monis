@@ -257,7 +257,7 @@ static char wcl_open_subkey[80] = "Software\\Microsoft\\Windows NT\\CurrentVersi
 
 struct wcl_win_state {
     bool      active;
-    int       gui_id;       /* LumOS compositor window ID (>=0 when gui_active()) */
+    int       gui_id;       /* Monis compositor window ID (>=0 when gui_active()) */
     int32_t   w, h;
     uint32_t *pixels;       /* User-space 32-bpp ARGB surface */
     char      title[48];
@@ -314,7 +314,7 @@ static void wcl_refresh_proc(void)
 {
     char buf[1024];
     int len = ksnprintf(buf, sizeof buf,
-        "subsystem        : LumOS Windows Compatibility Layer (WCL)\n"
+        "subsystem        : Monis Windows Compatibility Layer (WCL)\n"
         "abi              : PE32+ x86_64 (PERS_WINDOWS = %d)\n"
         "teb_base         : 0x%llx (%%gs:0x30 -> TEB, %%gs:0x60 -> PEB)\n"
         "thunk_base       : 0x%llx\n"
@@ -341,7 +341,7 @@ static void wcl_refresh_proc(void)
 void wcl_init(void)
 {
     const char *nt_cv = "Software\\Microsoft\\Windows NT\\CurrentVersion";
-    const char *prod = "LumOS Windows Compatibility Layer";
+    const char *prod = "Monis Windows Compatibility Layer";
     const char *ver  = "10.0";
     const char *bld  = "19045";
     wcl_reg_set_internal(nt_cv, "ProductName", 1, prod, (uint32_t)strlen(prod) + 1);
@@ -709,7 +709,7 @@ static struct file *wcl_handle_to_file(uint64_t h)
 }
 
 /* Copy a user-mode Windows path string and normalize drive letters (C:\...)
- * and backslashes (\) into a LumOS VFS path. */
+ * and backslashes (\) into a Monis VFS path. */
 static int wcl_copy_win_path(char *dst, uint64_t src)
 {
     if (!src)
@@ -1171,7 +1171,7 @@ void wcl_syscall(struct regs *r)
 
     case WCL_API_GET_ENV_VAR_A: {
         /* DWORD GetEnvironmentVariableA(LPCSTR lpName, LPSTR lpBuffer, DWORD nSize) */
-        const char *val = "LumOS_WCL";
+        const char *val = "Monis_WCL";
         size_t vlen = strlen(val);
         if (a2 && a3 > vlen && wcl_uok(a2, vlen + 1, true)) {
             memcpy((void *)a2, val, vlen + 1);

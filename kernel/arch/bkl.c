@@ -91,7 +91,7 @@ static uint64_t watchdog_cycles(void)
 static void ctx_text(uint64_t ctx, char *out, size_t n)
 {
     switch (ctx >> 56) {
-    case 1: ksnprintf(out, n, "%s syscall %lu", ((ctx >> 48) & 0xFF) ? "linux" : "lumos", (unsigned long)(ctx & 0xFFFFFFFFULL)); break;
+    case 1: ksnprintf(out, n, "%s syscall %lu", ((ctx >> 48) & 0xFF) ? "linux" : "monis", (unsigned long)(ctx & 0xFFFFFFFFULL)); break;
     case 2: ksnprintf(out, n, "vector 0x%lx", (unsigned long)(ctx & 0xFFFF)); break;
     case 3: ksnprintf(out, n, "idle wake"); break;
     case 4: ksnprintf(out, n, "boot"); break;

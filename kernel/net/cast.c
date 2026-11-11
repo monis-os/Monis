@@ -1,5 +1,5 @@
 /*
- * LumOS Wireless Display Streaming over Wi-Fi (Miracast / Cast Subsystem)
+ * Monis Wireless Display Streaming over Wi-Fi (Miracast / Cast Subsystem)
  * Implementation of SSDP/mDNS UDP discovery, 60 FPS rate-limited frame capture pipeline,
  * and /proc/cast telemetry.
  */
@@ -210,7 +210,7 @@ void cast_capture_and_stream(void)
     g_cast.stats.frames_sent++;
     g_cast.stats.current_fps = CAST_CLAMPED_FPS;
 
-    /* Construct LumOS Wireless Screen Stream Packet */
+    /* Construct Monis Wireless Screen Stream Packet */
     struct __attribute__((packed)) {
         uint64_t magic;         /* CAST_PACKET_MAGIC ("LUMCAST1") */
         uint32_t seq;           /* Frame sequence number */
@@ -259,7 +259,7 @@ void cast_publish_proc(void)
         st_str = "Connecting";
 
     w += ksnprintf(buf + w, 4096 - w,
-        "# LumOS Wireless Display Cast Engine (/proc/cast)\n"
+        "# Monis Wireless Display Cast Engine (/proc/cast)\n"
         "state          : %s\n"
         "target_name    : %s\n"
         "target_ip      : %s:%u\n"

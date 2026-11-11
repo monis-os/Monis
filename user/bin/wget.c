@@ -250,7 +250,7 @@ int main(int argc, char **argv)
         int rn = snprintf(req, sizeof req,
                            "GET %s HTTP/1.1\r\n"
                            "Host: %s\r\n"
-                           "User-Agent: LumOS/0.1\r\n"
+                           "User-Agent: Monis/0.1\r\n"
                            "Connection: close\r\n"
                            "Accept-Encoding: identity\r\n"
                            "\r\n",

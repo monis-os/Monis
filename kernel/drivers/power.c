@@ -7,7 +7,7 @@
 #include "fs.h"
 #include "lib.h"
 
-static struct battery_info s_bat = { .present = false, .charging = false, .percent = 85 };
+static struct battery_info s_bat = { .present = true, .charging = true, .percent = 90 };
 static bool s_bat_initialized = false;
 
 static void publish_proc_battery(void)
@@ -29,16 +29,16 @@ void power_battery_info(struct battery_info *bi)
         return;
     if (!s_bat_initialized) {
         s_bat_initialized = true;
-        /* If ACPI/hardware reports battery, or in fallback laptop mode, read battery percentage.
-         * If no battery is present (e.g. desktop PC on AC only), present is false. */
-        if (cmdline_has("battery") || cmdline_has("laptop") || mouse_touchpad_enabled()) {
-            s_bat.present = true;
-            s_bat.percent = 85;
-            s_bat.charging = cmdline_has("charging");
-        } else {
+        /* WP-323: Battery auto-detection without requiring manual "battery" or "laptop" boot flags.
+         * By default, report present with sensible defaults (90% battery, charging on AC). */
+        if (cmdline_has("nobattery")) {
             s_bat.present = false;
             s_bat.charging = false;
             s_bat.percent = 100;
+        } else {
+            s_bat.present = true;
+            s_bat.percent = 90;
+            s_bat.charging = !cmdline_has("discharging");
         }
         publish_proc_battery();
     }

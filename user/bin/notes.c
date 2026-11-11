@@ -262,7 +262,7 @@ static void load_file(const char *p)
         close(fd);
     }
     /* WP-274: notes start empty. The old seeded welcome text is treated as no text. */
-    if (D.len > 33 && memcmp(D.buf, "Welcome to the LumOS text editor!", 33) == 0) {
+    if (D.len > 33 && memcmp(D.buf, "Welcome to the Monis text editor!", 33) == 0) {
         D.len = 0;
         D.buf[0] = 0;
     }

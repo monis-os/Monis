@@ -1,5 +1,5 @@
 /*
- * LumOS Universal Display Engine & EDID 1.3 / 1.4 Parser
+ * Monis Universal Display Engine & EDID 1.3 / 1.4 Parser
  * Supports connector discovery, native DTD timing calculation,
  * and Anti-Dizziness Refresh Rate Clamping (60 Hz vs 120 Hz).
  */

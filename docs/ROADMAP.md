@@ -49,11 +49,11 @@ OpenAL) -> RTL8168 Ethernet on the Tulpar -> launcher (official or Prism) with M
 
 ## Owner milestones (2026-10-08, long term, in build order)
 
-Name is now **LumOS** (branding spec: owner-approved logo and boot chime, see memory/branding notes).
+Name is now **Monis** (branding spec: owner-approved logo and boot chime, see memory/branding notes).
 
 | Phase | Milestone | Notes |
 |---|---|---|
-| 1 | Branding pass | LumOS name in all visible text, logo on rail/boot/lock/About, exact boot sequence (chime WAV rendered from the approved prototype), real app logos (Firefox's own icon, etc.) |
+| 1 | Branding pass | Monis name in all visible text, logo on rail/boot/lock/About, exact boot sequence (chime WAV rendered from the approved prototype), real app logos (Firefox's own icon, etc.) |
 | 1 | Tulpar input: USB 3 (xHCI 8086:06ED) + USB HID keyboard/mouse/storage | fixes "only the built-in keyboard works on the Tulpar" |
 | 1 | Tulpar touchpad: Intel LPSS I2C (8086:06E8) + I2C-HID (UNIW0001) | not USB, needs its own I2C driver |
 | 1 | Tulpar sound: ALC274 codec (10EC:0274, subsys 1D05:1088) on HDA 8086:06C8 | K52JC sound confirmed working on real hardware 2026-10-07 |

@@ -374,6 +374,20 @@ int fb_set_resolution(int new_w, int new_h)
     return 0;
 }
 
+static int fb_brightness = 1000;
+
+void fb_set_brightness(int b)
+{
+    if (b < 200) b = 200;
+    if (b > 1000) b = 1000;
+    fb_brightness = b;
+}
+
+int fb_get_brightness(void)
+{
+    return fb_brightness;
+}
+
 void fb_blit(struct rect r)
 {
     if (!present || !back.px)
@@ -381,31 +395,53 @@ void fb_blit(struct rect r)
     r = rect_intersect(r, (struct rect){ 0, 0, (int)width, (int)height });
     if (rect_empty(r))
         return;
+    int b_lvl = fb_brightness;
+    if (b_lvl < 200) b_lvl = 200;
+    if (b_lvl > 1000) b_lvl = 1000;
+    uint32_t b_q8 = (uint32_t)b_lvl * 256 / 1000;
     uint64_t t0 = rdtsc();
     for (int y = r.y; y < r.y + r.h; y++) {
         const uint32_t *src = back.px + (size_t)y * back.stride + r.x;
         uint8_t *dst = front + (size_t)y * pitch + (size_t)r.x * bytespp;
         if (std32) {
-            /* WP-242: 16-byte non-temporal stores fill whole write-combining lines; head and tail by hand */
-            size_t n = (size_t)r.w * 4;
-            if (cpu.sse2 && n >= 128 && !fb_tune_old) {
-                size_t head = (size_t)(-(uintptr_t)dst & 15);
-                if (head) {
-                    memcpy(dst, src, head);
-                    dst += head;
-                    src = (const uint32_t *)((const uint8_t *)src + head);
-                    n -= head;
+            if (b_lvl >= 1000) {
+                /* WP-242: 16-byte non-temporal stores fill whole write-combining lines; head and tail by hand */
+                size_t n = (size_t)r.w * 4;
+                if (cpu.sse2 && n >= 128 && !fb_tune_old) {
+                    size_t head = (size_t)(-(uintptr_t)dst & 15);
+                    if (head) {
+                        memcpy(dst, src, head);
+                        dst += head;
+                        src = (const uint32_t *)((const uint8_t *)src + head);
+                        n -= head;
+                    }
+                    size_t body = n & ~(size_t)63;
+                    fb_copy_nt(dst, src, body);
+                    dst += body;
+                    src = (const uint32_t *)((const uint8_t *)src + body);
+                    n -= body;
                 }
-                size_t body = n & ~(size_t)63;
-                fb_copy_nt(dst, src, body);
-                dst += body;
-                src = (const uint32_t *)((const uint8_t *)src + body);
-                n -= body;
+                memcpy(dst, src, n);
+            } else {
+                /* Real-time display brightness scaling */
+                uint32_t *d32 = (uint32_t *)dst;
+                for (int i = 0; i < r.w; i++) {
+                    uint32_t c = src[i];
+                    uint32_t rb = ((c & 0x00FF00FF) * b_q8 >> 8) & 0x00FF00FF;
+                    uint32_t g  = ((c & 0x0000FF00) * b_q8 >> 8) & 0x0000FF00;
+                    d32[i] = (c & 0xFF000000) | rb | g;
+                }
             }
-            memcpy(dst, src, n);
         } else {
-            for (int i = 0; i < r.w; i++)
-                put_front(dst + (size_t)i * bytespp, pack(src[i]));
+            for (int i = 0; i < r.w; i++) {
+                uint32_t c = src[i];
+                if (b_lvl < 1000) {
+                    uint32_t rb = ((c & 0x00FF00FF) * b_q8 >> 8) & 0x00FF00FF;
+                    uint32_t g  = ((c & 0x0000FF00) * b_q8 >> 8) & 0x0000FF00;
+                    c = (c & 0xFF000000) | rb | g;
+                }
+                put_front(dst + (size_t)i * bytespp, pack(c));
+            }
         }
     }
     prof_blit(rdtsc() - t0, (uint64_t)r.w * r.h * bytespp);

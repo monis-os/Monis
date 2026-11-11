@@ -268,8 +268,8 @@ static void ts_fill(struct snd_timespec *t, uint64_t ns)
 static void fill_pcm_info(struct snd_pcm_info *pi)
 {
     memset(pi, 0, sizeof *pi);
-    strlcpy((char *)pi->id, "LumOS PCM", sizeof pi->id);
-    strlcpy((char *)pi->name, "LumOS HD Audio", sizeof pi->name);
+    strlcpy((char *)pi->id, "Monis PCM", sizeof pi->id);
+    strlcpy((char *)pi->name, "Monis HD Audio", sizeof pi->name);
     strlcpy((char *)pi->subname, "subdevice #0", sizeof pi->subname);
     pi->subdevices_count = 1;
     pi->subdevices_avail = 1;
@@ -507,11 +507,11 @@ static int64_t ctl_ioctl(struct snd_pcm *p, uint64_t req, uint64_t arg)
         if (!lx_ok(arg, sizeof(struct snd_ctl_card_info), true)) return -EFAULT;
         struct snd_ctl_card_info *ci = (struct snd_ctl_card_info *)arg;
         memset(ci, 0, sizeof *ci);
-        strlcpy((char *)ci->id, "LumOS", sizeof ci->id);
+        strlcpy((char *)ci->id, "Monis", sizeof ci->id);
         strlcpy((char *)ci->driver, "monis-hda", sizeof ci->driver);
-        strlcpy((char *)ci->name, "LumOS HD Audio", sizeof ci->name);
-        strlcpy((char *)ci->longname, "LumOS HD Audio output (mixer)", sizeof ci->longname);
-        strlcpy((char *)ci->mixername, "LumOS mixer", sizeof ci->mixername);
+        strlcpy((char *)ci->name, "Monis HD Audio", sizeof ci->name);
+        strlcpy((char *)ci->longname, "Monis HD Audio output (mixer)", sizeof ci->longname);
+        strlcpy((char *)ci->mixername, "Monis mixer", sizeof ci->mixername);
         return 0;
     }
     case 0x10: {                                                /* ELEM_LIST: no mixer elements */

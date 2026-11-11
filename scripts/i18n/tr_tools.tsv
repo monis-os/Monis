@@ -16,12 +16,12 @@ Time zone set to %s (detected automatically)	Saat dilimi %s olarak ayarlandı (o
 Image - %s	Resim - %s
 High Score: %d	En yüksek skor: %d
 GAME OVER - score %d - press r to play again or q to quit	OYUN BİTTİ - skor %d - tekrar oynamak için r, çıkmak için q
-sync: no LumOS data partition; files are kept in memory only\n	sync: LumOS veri bölümü yok; dosyalar yalnızca bellekte tutuluyor\n
+sync: no Monis data partition; files are kept in memory only\n	sync: Monis veri bölümü yok; dosyalar yalnızca bellekte tutuluyor\n
 Saved /home: %u files, %lu KiB (snapshot #%lu)\n	/home kaydedildi: %u dosya, %lu KiB (anlık görüntü #%lu)\n
 Device: %s\nData partition: %lu MiB, snapshot space %lu MiB\n	Aygıt: %s\nVeri bölümü: %lu MiB, anlık görüntü alanı %lu MiB\n
 init: fork failed\n	init: işlem oluşturulamadı\n
 init: cannot run %s\n	init: %s çalıştırılamıyor\n
-Welcome to LumOS!	LumOS'a hoş geldiniz!
+Welcome to Monis!	Monis'e hoş geldiniz!
 the shell exited (status %d); starting a new one\n\n	kabuk kapandı (durum %d); yenisi başlatılıyor\n\n
 usage: beep [freq 20..20000] [ms 1..60000]\n	kullanım: beep [frekans 20..20000] [ms 1..60000]\n
 beep: no audio device\n	beep: ses aygıtı yok\n
@@ -71,3 +71,4 @@ Dusk	Alacakaranlık
 Keyboard layout	Klavye düzeni
 Connected to %s	%s ağına bağlanıldı
 Disconnected	Bağlantı kesildi
+Windows Layer	Windows Katmanı

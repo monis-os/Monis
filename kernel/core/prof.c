@@ -186,7 +186,7 @@ static int gen_perf(char *b, size_t cap, const struct pdata *d)
     for (int i = 0; i < NNAT; i++) sys += d->nat[i].cyc;
     uint64_t idle = d->idle, irq = d->irq_total;
     uint64_t user = total > idle + irq + sys ? total - idle - irq - sys : 0;
-    W("LumOS perf: window %lu ms, tsc %lu MHz\n", (unsigned long)wall_ms, (unsigned long)mhz);
+    W("Monis perf: window %lu ms, tsc %lu MHz\n", (unsigned long)wall_ms, (unsigned long)mhz);
     W("cpu: user %lu.%lu%% syscall+fault %lu.%lu%% irq %lu.%lu%% idle %lu.%lu%%\n",
       (unsigned long)(user * 100 / total), (unsigned long)(user * 1000 / total % 10),
       (unsigned long)(sys * 100 / total), (unsigned long)(sys * 1000 / total % 10),
@@ -240,7 +240,7 @@ static int gen_perf(char *b, size_t cap, const struct pdata *d)
         if (tp[k].lx)
             W("  %-14s %9lu %7lu max %lu\n", lxname(tp[k].nr), (unsigned long)us(s->cyc), (unsigned long)s->n, (unsigned long)us(s->max));
         else
-            W("  lumos#%-7u %9lu %7lu max %lu\n", tp[k].nr, (unsigned long)us(s->cyc), (unsigned long)s->n, (unsigned long)us(s->max));
+            W("  monis#%-7u %9lu %7lu max %lu\n", tp[k].nr, (unsigned long)us(s->cyc), (unsigned long)s->n, (unsigned long)us(s->max));
     }
     if (n < (int)cap - 1200)
         n += bkl_stats_text(b + n, cap - (size_t)n);      /* WP-246: BKL contention, the input of stage 3 */

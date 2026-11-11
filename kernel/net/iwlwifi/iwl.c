@@ -1417,7 +1417,7 @@ void iwl_probe(const struct pci_info *e)
         ilog("AX201 present, driver disabled by noiwl boot option");
         return;
     }
-    ilog("Intel Wi-Fi %04x:%04x (%s), LumOS iwlwifi stage A", e->dev.vendor, e->dev.device, g.name);
+    ilog("Intel Wi-Fi %04x:%04x (%s), Monis iwlwifi stage A", e->dev.vendor, e->dev.device, g.name);
     step("chip family supported by stage A");
     if (g.fam != FAM_QU) {
         ilog("this chip family needs a different context info (gen3) or firmware; stage A leaves it alone");

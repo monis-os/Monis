@@ -130,7 +130,7 @@ int main(void)
     }
 
     for (;;) {
-        printf("\x1b[1;36m%s\x1b[0m\n", T("Welcome to LumOS!"));
+        printf("\x1b[1;36m%s\x1b[0m\n", T("Welcome to Monis!"));
         cat("/etc/motd");
         char *args[] = { "/bin/sh", NULL };
         int st = run(args);

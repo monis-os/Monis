@@ -1,6 +1,6 @@
-Welcome to LumOS!
+Welcome to Monis!
 
-LumOS is a small Unix-like operating system written from scratch in C and
+Monis is a small Unix-like operating system written from scratch in C and
 assembly: a 64-bit higher-half kernel with paging, preemptive multitasking,
 processes (fork/exec/wait), pipes, an in-memory file system and a shell.
 

@@ -1255,13 +1255,13 @@ static void test_uname(void) {
     struct utsname uts;
     memset(&uts, 0, sizeof(uts));
     if (uname(&uts) != 0) {
-        test_fail("uname sysname == LumOS", "uname() failed");
-    } else if (strcmp(uts.sysname, "LumOS") != 0) {
+        test_fail("uname sysname == Monis", "uname() failed");
+    } else if (strcmp(uts.sysname, "Monis") != 0) {
         char detail[64];
-        snprintf(detail, sizeof(detail), "sysname is '%s', expected 'LumOS'", uts.sysname);
-        test_fail("uname sysname == LumOS", detail);
+        snprintf(detail, sizeof(detail), "sysname is '%s', expected 'Monis'", uts.sysname);
+        test_fail("uname sysname == Monis", detail);
     } else {
-        test_pass("uname sysname == LumOS");
+        test_pass("uname sysname == Monis");
     }
 }
 
@@ -1769,7 +1769,7 @@ static void test_hwcompat(void) {
     close(bfd);
     if (bn <= 0) { test_fail("universal hardware compatibility db", "/proc/bluetooth empty"); return; }
     buf[bn] = '\0';
-    if (!strstr(buf, "LumOS Bluetooth HCI Subsystem") || !strstr(buf, "Supported USB/M.2 Models : 30")) {
+    if (!strstr(buf, "Monis Bluetooth HCI Subsystem") || !strstr(buf, "Supported USB/M.2 Models : 30")) {
         test_fail("universal hardware compatibility db", "/proc/bluetooth malformed");
         return;
     }

@@ -1,4 +1,4 @@
-/* wclctl — LumOS Windows Compatibility Layer (WCL) control & PE32+ runner (WP-307). */
+/* wclctl — Monis Windows Compatibility Layer (WCL) control & PE32+ runner (WP-307). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -85,7 +85,7 @@ static int run_stage2_demo(void)
      *   0x1300: "C:\\tmp\\wcl_stage2.txt\0"
      *   0x1320: "STAGE2_OK\n" (10 bytes)
      *   0x1330: "WCL Stage 2 Ready\0"
-     *   0x1350: "LumOS WCL\0"
+     *   0x1350: "Monis WCL\0"
      */
     static const uint8_t code[] = {
         /* 0x1000: sub rsp, 0x38 (shadow space + arg5/arg6/arg7) */
@@ -185,7 +185,7 @@ static int run_stage2_demo(void)
     memcpy(pe + 0x500, "C:\\tmp\\wcl_stage2.txt", 22);
     memcpy(pe + 0x520, "STAGE2_OK\n", 10);
     memcpy(pe + 0x530, "WCL Stage 2 Ready", 18);
-    memcpy(pe + 0x550, "LumOS WCL", 10);
+    memcpy(pe + 0x550, "Monis WCL", 10);
 
     const char *exe = "/tmp/wcl_stage2.exe";
     const char *out_txt = "/tmp/wcl_stage2.txt";

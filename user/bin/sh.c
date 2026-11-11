@@ -672,7 +672,7 @@ static int builtin(struct cmd *c)
         return run_script(c->argv[1]);
     }
     if (!strcmp(name, "help")) {
-        printf("\x1b[1mmsh\x1b[0m - %s\n\n", T("the LumOS shell"));
+        printf("\x1b[1mmsh\x1b[0m - %s\n\n", T("the Monis shell"));
         printf("%s", T("Builtins:  cd [dir]  pwd  exit [code]  history  source FILE  help\n"
                        "Syntax:    cmd | cmd    cmd > file    cmd >> file    cmd < file    2> 2>&1\n"
                        "           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\n"
@@ -904,7 +904,7 @@ static void make_prompt(char *buf, size_t n)
     char st[24] = "";
     if (last_status)
         snprintf(st, sizeof st, "\x1b[1;31m[%d]\x1b[0m", last_status);
-    snprintf(buf, n, "\x1b[1;32mroot@lumos\x1b[0m:\x1b[1;34m%s\x1b[0m%s$ ", shown, st);
+    snprintf(buf, n, "\x1b[1;32mroot@monis\x1b[0m:\x1b[1;34m%s\x1b[0m%s$ ", shown, st);
 }
 
 int main(int argc, char **argv)

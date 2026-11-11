@@ -18,7 +18,7 @@ sh: line too long\n	sh: satır çok uzun\n
 sh: %s: %s\n	sh: %s: %s\n
 cd: %s: %s\n	cd: %s: %s\n
 %s: file name required\n	%s: dosya adı gerekli\n
-the LumOS shell	LumOS kabuğu
+the Monis shell	Monis kabuğu
 Builtins:  cd [dir]  pwd  exit [code]  history  source FILE  help\nSyntax:    cmd | cmd    cmd > file    cmd >> file    cmd < file    2> 2>&1\n           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\nKeys:      Tab completes, Up/Down browse history, Ctrl+C cancels,\n           Ctrl+L clears the screen, Shift+PgUp/PgDn scroll back.\n\nPrograms live in /bin; try:  ls /bin   fetch   edit notes.txt   snake\n                             ps   free   dmesg | tail   cat /proc/cpuinfo\n	Yerleşik:  cd [dizin]  pwd  exit [kod]  history  source DOSYA  help\nSözdizimi: komut | komut    komut > dosya    komut >> dosya    komut < dosya    2> 2>&1\n           a ; b    a && b    a || b    komut &    'tırnak' \"$? $$\"  # yorum\nTuşlar:    Tab tamamlar, Yukarı/Aşağı geçmişe bakar, Ctrl+C iptal eder,\n           Ctrl+L ekranı temizler, Shift+PgUp/PgDn geri kaydırır.\n\nProgramlar /bin içindedir; deneyin:  ls /bin   fetch   edit notes.txt   snake\n                                     ps   free   dmesg | tail   cat /proc/cpuinfo\n
 sh: %s: command not found\n	sh: %s: komut bulunamadı\n
 sh: syntax error near %s\n	sh: %s yakınında sözdizimi hatası\n

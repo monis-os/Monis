@@ -353,7 +353,7 @@ void bt_publish(void)
             n_active++;
 
     len += ksnprintf(buf + len, sizeof(buf) - len,
-                     "LumOS Bluetooth HCI Subsystem (btusb / HCI / L2CAP / RFCOMM / HIDP / A2DP)\n"
+                     "Monis Bluetooth HCI Subsystem (btusb / HCI / L2CAP / RFCOMM / HIDP / A2DP)\n"
                      "Supported USB/M.2 Models : %u\n"
                      "Active HCI Controllers   : %d\n"
                      "Profiles                 : GAP, L2CAP, SDP, RFCOMM, HIDP (Mouse/Keyboard/Gamepad), A2DP Sink\n\n"
@@ -363,7 +363,7 @@ void bt_publish(void)
 
     if (n_active == 0) {
         len += ksnprintf(buf + len, sizeof(buf) - len,
-                         "  hci0  [virtual-ready]  00:1A:7D:DA:71:13  BT 5.2  UP SCAN  LumOS-BT (USB/VHCI standby)\n");
+                         "  hci0  [virtual-ready]  00:1A:7D:DA:71:13  BT 5.2  UP SCAN  Monis-BT (USB/VHCI standby)\n");
     } else {
         for (int i = 0; i < MAX_BT_DEVS; i++) {
             struct bt_adapter *ad = &bt_devs[i];
@@ -379,7 +379,7 @@ void bt_publish(void)
                              hci_ver_str(ad->hci_ver, ad->spec_str),
                              ad->up ? "UP" : "DOWN",
                              ad->scanning ? " INQUIRY" : " PSCAN ISCAN",
-                             ad->local_name[0] ? ad->local_name : "LumOS-BT",
+                             ad->local_name[0] ? ad->local_name : "Monis-BT",
                              ad->chip_name,
                              ad->cmds_sent, ad->evts_rcvd);
         }
@@ -441,7 +441,7 @@ int bt_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_evt, uint8_t e
     ad->bdaddr[2] = (uint8_t)(d->vendor & 0xFF);
     ad->bdaddr[1] = (uint8_t)(d->product >> 8);
     ad->bdaddr[0] = (uint8_t)(d->product & 0xFF);
-    memcpy(ad->local_name, "LumOS-BT", 9);
+    memcpy(ad->local_name, "Monis-BT", 9);
 
     if (d->xhc && ep_evt) {
         uint8_t ilen = ep_evt_mps ? ep_evt_mps : 64;

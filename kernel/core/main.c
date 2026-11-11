@@ -152,7 +152,7 @@ static void print_logo(void)
           "  | |\\/| |/ _ \\| '_ \\| / __|\n"
           "  | |  | | (_) | | | | \\__ \\\n"
           "  |_|  |_|\\___/|_| |_|_|___/\x1b[0m\n");
-    kprintf("  \x1b[1;37mLumOS %s\x1b[0m - a small Unix-like operating system for x86_64\n\n",
+    kprintf("  \x1b[1;37mMonis %s\x1b[0m - a small Unix-like operating system for x86_64\n\n",
             MONIS_VERSION);
 }
 
@@ -162,7 +162,7 @@ static void make_proc_files(void)
     vfs_mkdir_p("/proc");
     vfs_write_file("/proc/cmdline", buf, (size_t)ksnprintf(buf, sizeof buf, "%s\n", bootinfo.cmdline));
     vfs_write_file("/proc/version", buf, (size_t)ksnprintf(buf, sizeof buf,
-                   "LumOS %s (gcc, built " __DATE__ " " __TIME__ ")\n", MONIS_VERSION));
+                   "Monis %s (gcc, built " __DATE__ " " __TIME__ ")\n", MONIS_VERSION));
     vfs_write_file("/proc/cpuinfo", buf, (size_t)ksnprintf(buf, sizeof buf,
                    "vendor     : %s\nmodel name : %s\nfamily     : %u\nmodel      : %u\n"
                    "stepping   : %u\nnx         : %s\ntsc MHz    : %u\n",
@@ -193,7 +193,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     console_init();
     print_logo();
     if (magic != MB2_BOOTLOADER_MAGIC)
-        panic("LumOS must be started by a Multiboot2 boot loader (magic %#x)", magic);
+        panic("Monis must be started by a Multiboot2 boot loader (magic %#x)", magic);
     boot_ok("Booted by %s%s%s", bootinfo.loader[0] ? bootinfo.loader : "an unknown loader",
             bootinfo.cmdline[0] ? ", options: " : "", bootinfo.cmdline);
     if (fb_present())
@@ -276,6 +276,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     vdso_init();                        /* WP-247: vDSO + vvar page, TSC clock decision (needs the AP skew) */
 
     pci_scan();
+    hda_init();                         /* WP-322: early audio init to wake Realtek ALC274 before payload mount */
     usb_legacy_path = cmdline_has("usbslow");
     ehci_init_all();
     if (cmdline_has("noxhci"))          /* WP-233: escape hatch for debugging a real controller */
@@ -294,7 +295,6 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     } else
         boot_warn("Payload: not found on the boot medium (Firefox files unavailable)");
     net_init();
-    hda_init();
     i2c_hid_init();
     pci_report();
     hwdiag_run();                       /* WP-295: PCI / Wi-Fi diagnostic report, /proc/pcidiag, `pcidiag` boot option */

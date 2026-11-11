@@ -87,7 +87,7 @@ enum { WIN_TERM, WIN_APP };
 enum { ANIM_NONE, ANIM_OPEN, ANIM_CLOSE, ANIM_MIN, ANIM_RESTORE };
 enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_RAIL_MARK, T_RAIL_APP, T_RAIL_WS, T_RAIL_STATUS, T_RAIL,
        T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET, T_STATUS_SLIDER, T_STATUS_TILE,
-       T_MENU, T_MENU_ITEM };
+       T_MENU, T_MENU_ITEM, T_MENU_ACTION, T_MENU_SEARCH };
 /* T_STATUS_POWER index: 0 Lock, 1 Restart, 2 Shut down.
  * T_STATUS_SLIDER index: 0 Sound, 1 Display. T_STATUS_TILE index: 0 Wi-Fi, 1 Bluetooth, 2 Airplane mode. */
 enum { P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_MIN, P_EDGE };
@@ -242,7 +242,7 @@ static bool status_closing;
 static uint64_t status_close_t0;
 /* Status sheet slider values, 0..1000 (kernel code has no SSE/FPU access,
  * so these are fixed-point rather than float). */
-static int brightness_level = 800;             /* Display brightness slider: visual only */
+static int brightness_level = 800;             /* Display brightness slider (200..1000) */
 static int date_format = DATE_FMT_MDY;         /* Global / settings date format (WP-315) */
 
 /* ---- toasts (docs/design/rail.md #5) ---- */
@@ -268,8 +268,10 @@ static int clampi(int v, int lo, int hi)
 
 bool gui_active(void)    { return active; }
 static bool kmenu_is_open(void);
+static void kmenu_toggle(void);
+static void kmenu_char(uint32_t cp);
 static bool alttab_is_open(void);
-bool gui_menu_open(void) { return cmdbar_open || kmenu_is_open() || alttab_is_open(); }
+bool gui_menu_open(void) { return kmenu_is_open() || cmdbar_open || alttab_is_open(); }
 
 static void add_damage(struct rect r)
 {
@@ -352,7 +354,7 @@ static struct rect rail_mark_rect(void)
     int rw = rail_w();
     return (struct rect){ (rw - 40) / 2, 10, 40, 40 };
 }
-#define RAIL_STATUS_H 92     /* wifi/battery/volume row + 2-line time + day */
+#define RAIL_STATUS_H 118    /* wifi/battery/volume row + 2-line time + day (high legibility) */
 static struct rect rail_status_rect(void)
 {
     int rw = rail_w();
@@ -1307,7 +1309,7 @@ static void set_status(bool open)
 void gui_toggle_menu(void)
 {
     if (active && !locked)
-        set_cmdbar(!cmdbar_open);
+        kmenu_toggle();
 }
 
 void gui_switch_workspace(int dir)
@@ -1493,6 +1495,10 @@ void gui_menu_key(int key)
 
 void gui_menu_char(uint32_t cp)
 {
+    if (kmenu_is_open()) {
+        kmenu_char(cp);
+        return;
+    }
     if (!cmdbar_open)
         return;
     if (cp == '\b' || cp == 0x7F) {
@@ -1517,36 +1523,142 @@ void gui_menu_char(uint32_t cp)
 
 /* ---- WP-205 R3: shell context menu, Alt+Tab, Super shortcuts, clock widget ---- */
 
-/* A reusable popover menu for shell menus (docs/design/rail.md #8: surface.overlay,
- * radius 10, 6px padding, 32px rows with icon + label + right-aligned shortcut,
- * separators, hover surface.raised, 120ms fade). */
+/* A reusable popover menu for shell menus & Linux Mint Cinnamon-style Start Menu.
+ * Cinnamon Start Menu: compact panel (330x390px) positioned cleanly next to the rail mark,
+ * with Left Action Column (Terminal, Settings, Restart, Shutdown),
+ * top Search Field ("Type to search..."), and
+ * Application List (Terminal, Text Editor, Calculator, Wireless Display Cast, File Browser, Games). */
 #define KMENU_MAX   8
 #define KMENU_ROW_H 32
 #define KMENU_SEP_H 9
 #define KMENU_PAD   6
 #define KMENU_ANIM_MS 120
+
+#define CINNAMON_W 330
+#define CINNAMON_H 390
+#define CINNAMON_ACTION_W 44
+#define CINNAMON_SEARCH_H 32
+#define CINNAMON_ROW_H 52
+
 struct kmenu_item { const char *label, *shortcut; int icon, id; bool sep; };
 enum { KM_WALLPAPER = 1, KM_DISPLAY, KM_TERMINAL, KM_FILES };
+
+struct cinnamon_app_def {
+    const char *title;
+    const char *desc;
+    int icon;
+    int app_id;
+    const char *cmd;
+};
+
+static const struct cinnamon_app_def cinnamon_apps[] = {
+    { N_("Terminal"),              N_("Command Shell"),          ICON_TERMINAL, APP_TERMINAL,  NULL },
+    { N_("Text Editor"),           N_("Notes and documents"),     ICON_EDITOR,   APP_NOTES,     NULL },
+    { N_("Calculator"),            N_("Basic & scientific math"), ICON_CALC,     APP_CALC,      NULL },
+    { N_("Wireless Display Cast"), N_("Screen cast over Wi-Fi"),  ICON_DISPLAY,  -1,            "/bin/cast" },
+    { N_("File Browser"),          N_("Manage files & folders"),  ICON_FILES,    APP_FILES,     NULL },
+    { N_("Games"),                 N_("Solitaire, Mines & 2048"), ICON_CARDS,    APP_SOLITAIRE, NULL },
+};
+#define CINNAMON_APP_COUNT ((int)ARRAY_SIZE(cinnamon_apps))
+
+struct cinnamon_action {
+    const char *name;
+    int icon;
+};
+static const struct cinnamon_action cinnamon_actions[4] = {
+    { N_("Terminal"),  ICON_TERMINAL },
+    { N_("Settings"),  ICON_SETTINGS },
+    { N_("Restart"),   ICON_REBOOT },
+    { N_("Shut down"), ICON_POWER },
+};
+
+enum { KMENU_MODE_CONTEXT, KMENU_MODE_CINNAMON };
+
 static struct {
     bool open;
-    int x, y, w, h, n, sel;
-    struct kmenu_item it[KMENU_MAX];
+    int mode;                                 /* KMENU_MODE_CONTEXT or KMENU_MODE_CINNAMON */
+    int x, y, w, h;
+    int n, sel;
+    struct kmenu_item it[KMENU_MAX];          /* Context menu items */
+    char query[32];                           /* Cinnamon search query */
+    int query_len;
+    int filtered[CINNAMON_APP_COUNT];         /* Filtered app indices */
+    int filtered_n;
+    int action_hover;                         /* Hovered left action button index (0..3, or -1) */
     uint64_t t0;
 } kmenu;
 
 static bool kmenu_is_open(void) { return kmenu.open; }
+
+static inline char to_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+
+static bool str_contains_ci(const char *haystack, const char *needle)
+{
+    if (!needle || !*needle)
+        return true;
+    if (!haystack)
+        return false;
+    for (; *haystack; haystack++) {
+        const char *h = haystack, *n = needle;
+        while (*h && *n && to_lower(*h) == to_lower(*n)) {
+            h++;
+            n++;
+        }
+        if (!*n)
+            return true;
+    }
+    return false;
+}
+
+static void kmenu_filter(void)
+{
+    kmenu.filtered_n = 0;
+    if (kmenu.query_len == 0) {
+        for (int i = 0; i < CINNAMON_APP_COUNT; i++)
+            kmenu.filtered[kmenu.filtered_n++] = i;
+        return;
+    }
+    for (int i = 0; i < CINNAMON_APP_COUNT; i++) {
+        const char *t = T(cinnamon_apps[i].title);
+        const char *d = T(cinnamon_apps[i].desc);
+        if (str_contains_ci(t, kmenu.query) || str_contains_ci(d, kmenu.query)) {
+            kmenu.filtered[kmenu.filtered_n++] = i;
+        }
+    }
+}
+
 static int kmenu_item_h(int i) { return kmenu.it[i].sep ? KMENU_SEP_H : KMENU_ROW_H; }
 static struct rect kmenu_rect(void) { return (struct rect){ kmenu.x, kmenu.y, kmenu.w, kmenu.h }; }
 static struct rect kmenu_outer(void)
 {
-    return (struct rect){ kmenu.x - 34, kmenu.y - 30, kmenu.w + 68, kmenu.h + 72 };
+    return (struct rect){ kmenu.x - 24, kmenu.y - 20, kmenu.w + 48, kmenu.h + 50 };
 }
-static struct rect kmenu_row_rect(int i)
+
+static struct rect kmenu_action_rect(int i)
 {
-    int y = kmenu.y + KMENU_PAD;
-    for (int k = 0; k < i; k++)
-        y += kmenu_item_h(k);
-    return (struct rect){ kmenu.x + KMENU_PAD, y, kmenu.w - 2 * KMENU_PAD, kmenu_item_h(i) };
+    int y;
+    if (i == 0) y = kmenu.y + 14;                /* Terminal */
+    else if (i == 1) y = kmenu.y + 56;           /* Settings */
+    else if (i == 2) y = kmenu.y + kmenu.h - 86; /* Restart */
+    else y = kmenu.y + kmenu.h - 44;             /* Shutdown */
+    return (struct rect){ kmenu.x + 4, y, 36, 36 };
+}
+
+static struct rect kmenu_search_rect(void)
+{
+    return (struct rect){ kmenu.x + 50, kmenu.y + 10, kmenu.w - 58, CINNAMON_SEARCH_H };
+}
+
+static struct rect kmenu_row_rect(int k)
+{
+    if (kmenu.mode == KMENU_MODE_CONTEXT) {
+        int y = kmenu.y + KMENU_PAD;
+        for (int i = 0; i < k; i++)
+            y += kmenu_item_h(i);
+        return (struct rect){ kmenu.x + KMENU_PAD, y, kmenu.w - 2 * KMENU_PAD, kmenu_item_h(k) };
+    }
+    int y0 = kmenu.y + 10 + CINNAMON_SEARCH_H + 8;
+    return (struct rect){ kmenu.x + 50, y0 + k * CINNAMON_ROW_H, kmenu.w - 58, CINNAMON_ROW_H - 4 };
 }
 
 static void kmenu_close(void)
@@ -1559,6 +1671,7 @@ static void kmenu_close(void)
 
 static void kmenu_open(int x, int y, const struct kmenu_item *items, int n)
 {
+    kmenu.mode = KMENU_MODE_CONTEXT;
     n = MIN(n, KMENU_MAX);
     memcpy(kmenu.it, items, (size_t)n * sizeof items[0]);
     kmenu.n = n;
@@ -1575,10 +1688,62 @@ static void kmenu_open(int x, int y, const struct kmenu_item *items, int n)
     kmenu.x = clampi(x, rail_w() + 4, W - kmenu.w - 6);
     kmenu.y = (y + h > H - 6) ? MAX(6, y - h) : y;
     kmenu.sel = -1;
+    kmenu.action_hover = -1;
     kmenu.t0 = timer_ticks();
     kmenu.open = true;
     ui_snd(SND_MENU_OPEN);
     add_damage(kmenu_outer());
+}
+
+static void kmenu_open_cinnamon(void)
+{
+    kmenu.mode = KMENU_MODE_CINNAMON;
+    kmenu.w = CINNAMON_W;
+    kmenu.h = CINNAMON_H;
+    kmenu.x = rail_w() + 6;
+    kmenu.y = clampi(rail_mark_rect().y, 8, H - kmenu.h - 8);
+    kmenu.query[0] = 0;
+    kmenu.query_len = 0;
+    kmenu.action_hover = -1;
+    kmenu_filter();
+    kmenu.sel = kmenu.filtered_n > 0 ? 0 : -1;
+    kmenu.t0 = timer_ticks();
+    kmenu.open = true;
+    ui_snd(SND_MENU_OPEN);
+    add_damage(kmenu_outer());
+}
+
+static void kmenu_toggle(void)
+{
+    if (kmenu.open)
+        kmenu_close();
+    else
+        kmenu_open_cinnamon();
+}
+
+static void kmenu_activate_cinnamon(int sel)
+{
+    if (sel < 0 || sel >= kmenu.filtered_n)
+        return;
+    const struct cinnamon_app_def *app = &cinnamon_apps[kmenu.filtered[sel]];
+    kmenu_close();
+    ui_snd(SND_MENU_SELECT);
+    if (app->cmd)
+        launch_terminal_cmd(app->cmd);
+    else if (app->app_id >= 0)
+        gui_launch(app->app_id);
+}
+
+static void kmenu_action_activate(int action)
+{
+    kmenu_close();
+    ui_snd(SND_MENU_SELECT);
+    switch (action) {
+    case 0: gui_launch(APP_TERMINAL); break;
+    case 1: gui_launch(APP_SETTINGS); break;
+    case 2: power_action(0); break;       /* Restart */
+    case 3: power_action(1); break;       /* Shutdown */
+    }
 }
 
 static void kmenu_activate(int i)
@@ -1598,22 +1763,75 @@ static void kmenu_activate(int i)
 
 static void kmenu_key(int key)
 {
-    int step = 0;
+    if (kmenu.mode == KMENU_MODE_CONTEXT) {
+        int step = 0;
+        switch (key) {
+        case MENU_KEY_ESC:  kmenu_close(); return;
+        case MENU_KEY_ENTER: kmenu_activate(kmenu.sel); return;
+        case MENU_KEY_UP:   step = -1; break;
+        case MENU_KEY_DOWN: step = 1; break;
+        default: return;
+        }
+        int i = kmenu.sel;
+        for (int tries = 0; tries < kmenu.n; tries++) {
+            i = i < 0 ? (step > 0 ? 0 : kmenu.n - 1) : (i + step + kmenu.n) % kmenu.n;
+            if (!kmenu.it[i].sep)
+                break;
+        }
+        kmenu.sel = i;
+        add_damage(kmenu_outer());
+        return;
+    }
+
     switch (key) {
-    case MENU_KEY_ESC:  kmenu_close(); return;
-    case MENU_KEY_ENTER: kmenu_activate(kmenu.sel); return;
-    case MENU_KEY_UP:   step = -1; break;
-    case MENU_KEY_DOWN: step = 1; break;
-    default: return;
+    case MENU_KEY_ESC:
+        kmenu_close();
+        return;
+    case MENU_KEY_ENTER:
+        if (kmenu.sel >= 0 && kmenu.sel < kmenu.filtered_n)
+            kmenu_activate_cinnamon(kmenu.sel);
+        return;
+    case MENU_KEY_UP:
+        if (kmenu.filtered_n > 0) {
+            kmenu.sel = (kmenu.sel <= 0) ? kmenu.filtered_n - 1 : kmenu.sel - 1;
+            add_damage(kmenu_outer());
+        }
+        break;
+    case MENU_KEY_DOWN:
+        if (kmenu.filtered_n > 0) {
+            kmenu.sel = (kmenu.sel + 1 >= kmenu.filtered_n) ? 0 : kmenu.sel + 1;
+            add_damage(kmenu_outer());
+        }
+        break;
+    default:
+        break;
     }
-    int i = kmenu.sel;
-    for (int tries = 0; tries < kmenu.n; tries++) {
-        i = i < 0 ? (step > 0 ? 0 : kmenu.n - 1) : (i + step + kmenu.n) % kmenu.n;
-        if (!kmenu.it[i].sep)
-            break;
+}
+
+static void kmenu_char(uint32_t cp)
+{
+    if (!kmenu.open || kmenu.mode != KMENU_MODE_CINNAMON)
+        return;
+    if (cp == '\b' || cp == 0x7F) {
+        if (kmenu.query_len > 0) {
+            kmenu.query_len = utf8_prev(kmenu.query, kmenu.query_len);
+            kmenu.query[kmenu.query_len] = 0;
+            kmenu_filter();
+            kmenu.sel = kmenu.filtered_n > 0 ? 0 : -1;
+            add_damage(kmenu_outer());
+        }
+    } else if (cp >= 32 && cp != 0x7F) {
+        char b[4];
+        int n = utf8_encode(cp, b);
+        if (kmenu.query_len + n < (int)sizeof kmenu.query - 1) {
+            memcpy(kmenu.query + kmenu.query_len, b, (size_t)n);
+            kmenu.query_len += n;
+            kmenu.query[kmenu.query_len] = 0;
+            kmenu_filter();
+            kmenu.sel = kmenu.filtered_n > 0 ? 0 : -1;
+            add_damage(kmenu_outer());
+        }
     }
-    kmenu.sel = i;
-    add_damage(kmenu_outer());
 }
 
 static void open_desktop_menu(void)
@@ -1639,24 +1857,79 @@ static void draw_kmenu(struct surface *s)
     int a = e > 255 ? 255 : e;
     struct rect m = kmenu_rect();
     m.y += dy;
-    gfx_shadow(s, m.x, m.y + 4, m.w, m.h, 10, THEME_SHADOW_SIZE_POPOVER, a * THEME_SHADOW_ALPHA_POPOVER / 255);
-    gfx_rrect(s, m.x, m.y, m.w, m.h, 10, PANEL_BG, a * THEME_SURFACE_OVERLAY_A / 255);
+
+    if (kmenu.mode == KMENU_MODE_CONTEXT) {
+        gfx_shadow(s, m.x, m.y + 4, m.w, m.h, 10, THEME_SHADOW_SIZE_POPOVER, a * THEME_SHADOW_ALPHA_POPOVER / 255);
+        gfx_rrect(s, m.x, m.y, m.w, m.h, 10, PANEL_BG, a * THEME_SURFACE_OVERLAY_A / 255);
+        gfx_rrect_outline(s, m.x, m.y, m.w, m.h, 10, EDGE_PANEL, a);
+        for (int i = 0; i < kmenu.n; i++) {
+            struct rect r = kmenu_row_rect(i);
+            r.y += dy;
+            if (kmenu.it[i].sep) {
+                gfx_blend(s, r.x + 6, r.y + r.h / 2, r.w - 12, 1, EDGE_PANEL, a);
+                continue;
+            }
+            if (i == kmenu.sel)
+                gfx_rrect(s, r.x, r.y, r.w, r.h, 6, RAISED_BG, a);
+            gfx_image_tint(s, r.x + 10, r.y + (r.h - 20) / 2, &icons[kmenu.it[i].icon][ICON_32], i == kmenu.sel ? TEXT_HI : TEXT_DIM, a);
+            text_draw_a(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, &font_ui, T(kmenu.it[i].label), TEXT_HI, a);
+            if (kmenu.it[i].shortcut[0]) {
+                int sw = text_width(&font_ui, kmenu.it[i].shortcut);
+                text_draw_a(s, r.x + r.w - sw - 12, r.y + (r.h - font_ui.line_h) / 2, &font_ui, kmenu.it[i].shortcut, TEXT_FAINT, a);
+            }
+        }
+        return;
+    }
+
+    /* Linux Mint Cinnamon-style Start Menu */
+    gfx_shadow(s, m.x, m.y + 4, m.w, m.h, 12, THEME_SHADOW_SIZE_POPOVER, a * THEME_SHADOW_ALPHA_POPOVER / 255);
+    gfx_rrect(s, m.x, m.y, m.w, m.h, 10, PANEL_BG, a * 250 / 255);
     gfx_rrect_outline(s, m.x, m.y, m.w, m.h, 10, EDGE_PANEL, a);
-    for (int i = 0; i < kmenu.n; i++) {
-        struct rect r = kmenu_row_rect(i);
+
+    /* Left Action Column divider */
+    gfx_fill(s, m.x + CINNAMON_ACTION_W, m.y + 8, 1, m.h - 16, EDGE_PANEL);
+
+    /* Left Action Buttons */
+    for (int i = 0; i < 4; i++) {
+        struct rect ar = kmenu_action_rect(i);
+        ar.y += dy;
+        bool hv = (kmenu.action_hover == i);
+        if (hv)
+            gfx_rrect(s, ar.x, ar.y, ar.w, ar.h, 6, RAISED_BG, a);
+        uint32_t tint = (i == 3) ? (hv ? 0xF2706B : TEXT_DIM) :
+                        (i == 2) ? (hv ? ACCENT : TEXT_DIM) :
+                        (hv ? TEXT_HI : TEXT_DIM);
+        gfx_image_tint(s, ar.x + (ar.w - 20) / 2, ar.y + (ar.h - 20) / 2,
+                       &icons[cinnamon_actions[i].icon][ICON_32], tint, a);
+    }
+
+    /* Search Box */
+    struct rect sr = kmenu_search_rect();
+    sr.y += dy;
+    gfx_rrect(s, sr.x, sr.y, sr.w, sr.h, 6, 0x1E222B, a);
+    gfx_rrect_outline(s, sr.x, sr.y, sr.w, sr.h, 6, kmenu.query_len > 0 ? ACCENT : EDGE_PANEL, a);
+    gfx_image_tint(s, sr.x + 8, sr.y + (sr.h - 16) / 2, &icons[ICON_SEARCH][ICON_16], TEXT_DIM, a);
+    if (kmenu.query_len > 0) {
+        text_draw_a(s, sr.x + 28, sr.y + (sr.h - font_ui.line_h) / 2, &font_ui, kmenu.query, TEXT_HI, a);
+        int cw = text_width(&font_ui, kmenu.query);
+        gfx_fill(s, sr.x + 28 + cw + 1, sr.y + 6, 2, sr.h - 12, ACCENT);
+    } else {
+        text_draw_a(s, sr.x + 28, sr.y + (sr.h - font_ui.line_h) / 2, &font_ui, T("Type to search..."), TEXT_FAINT, a);
+    }
+
+    /* Application Rows */
+    for (int k = 0; k < kmenu.filtered_n; k++) {
+        struct rect r = kmenu_row_rect(k);
         r.y += dy;
-        if (kmenu.it[i].sep) {
-            gfx_blend(s, r.x + 6, r.y + r.h / 2, r.w - 12, 1, EDGE_PANEL, a);
-            continue;
-        }
-        if (i == kmenu.sel)
+        const struct cinnamon_app_def *app = &cinnamon_apps[kmenu.filtered[k]];
+        bool is_sel = (k == kmenu.sel);
+        if (is_sel) {
             gfx_rrect(s, r.x, r.y, r.w, r.h, 6, RAISED_BG, a);
-        gfx_image_tint(s, r.x + 10, r.y + (r.h - 20) / 2, &icons[kmenu.it[i].icon][ICON_32], i == kmenu.sel ? TEXT_HI : TEXT_DIM, a);
-        text_draw_a(s, r.x + 40, r.y + (r.h - font_ui.line_h) / 2, &font_ui, T(kmenu.it[i].label), TEXT_HI, a);
-        if (kmenu.it[i].shortcut[0]) {
-            int sw = text_width(&font_ui, kmenu.it[i].shortcut);
-            text_draw_a(s, r.x + r.w - sw - 12, r.y + (r.h - font_ui.line_h) / 2, &font_ui, kmenu.it[i].shortcut, TEXT_FAINT, a);
+            gfx_fill(s, r.x + 1, r.y + 6, 3, r.h - 12, ACCENT);
         }
+        gfx_image_tint(s, r.x + 10, r.y + (r.h - 24) / 2, &icons[app->icon][ICON_40], is_sel ? ACCENT : TEXT_HI, a);
+        text_draw_a(s, r.x + 44, r.y + 6, &font_ui_bold, T(app->title), is_sel ? TEXT_HI : 0xEDEDED, a);
+        text_draw_a(s, r.x + 44, r.y + 24, &font_ui, T(app->desc), is_sel ? 0xCBD5E1 : TEXT_DIM, a);
     }
 }
 
@@ -1985,15 +2258,16 @@ static void draw_lock_screen(struct surface *s, bool with_logo)
  *                         red trail + wind streaks for 1150 ms (breeze 0.39)
  * boot_chime.wav starts at t0, boot_whoosh.wav at the fly step (scripts/bootsound/render.py).
  * Pure black background, full logo core (maroon + white) centred, box = 160/300 of the screen height. */
-#define BOOT_NOTE_MS   451
-#define BOOT_POP_MS    400
-#define BOOT_FADE_AT   (3 * BOOT_NOTE_MS + 1200)
-#define BOOT_FADE_MS   700
-#define BOOT_FLY_AT    (3 * BOOT_NOTE_MS + 1800)
-#define BOOT_FLY_MS    900
-#define BOOT_BREEZE_MS 1150
+/* Accelerated boot splash animation: swift ~1000ms transition into interactive desktop */
+#define BOOT_NOTE_MS   100
+#define BOOT_POP_MS    120
+#define BOOT_FADE_AT   360
+#define BOOT_FADE_MS   180
+#define BOOT_FLY_AT    540
+#define BOOT_FLY_MS    460
+#define BOOT_BREEZE_MS 460
 #define BOOT_END       (BOOT_FLY_AT + BOOT_BREEZE_MS)
-#define BOOT_AUDIO_WAIT_MS 1500
+#define BOOT_AUDIO_WAIT_MS 250
 #define BOOT_NPART     10                     /* round(26 * 0.39) */
 #define Q16 65536
 
@@ -2402,12 +2676,12 @@ static void ensure_ws_snap(void)
  * 400ms"). */
 static void draw_rail_label(struct surface *s, int cy, const char *label)
 {
-    int tw = text_width(&font_ui, label);
-    struct rect r = { rail_w() + 8, cy - 12, tw + 20, 24 };
+    int tw = text_width(&font_ui_bold, label);
+    struct rect r = { rail_w() + 8, cy - 13, tw + 20, 26 };
     gfx_shadow(s, r.x, r.y + 2, r.w, r.h, ROW_RADIUS, 8, 90);
     gfx_rrect(s, r.x, r.y, r.w, r.h, ROW_RADIUS, PANEL_BG, 245);
     gfx_rrect_outline(s, r.x, r.y, r.w, r.h, ROW_RADIUS, EDGE_PANEL, 255);
-    text_draw(s, r.x + 10, r.y + (r.h - font_ui.line_h) / 2, &font_ui, label, TEXT_HI);
+    text_draw(s, r.x + 10, r.y + (r.h - font_ui_bold.line_h) / 2, &font_ui_bold, label, TEXT_HI);
 }
 
 /* The rail (docs/design/rail.md #2): left edge, full height, replaces the
@@ -2422,8 +2696,8 @@ static void draw_rail(struct surface *s)
 
     struct rect mr = rail_mark_rect();
     bool mark_hv = hot.kind == T_RAIL_MARK;
-    if (mark_hv || cmdbar_open)
-        gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, RAIL_ICON_R, RAISED_BG, cmdbar_open ? 220 : 140);
+    if (mark_hv || (kmenu.open && kmenu.mode == KMENU_MODE_CINNAMON))
+        gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, RAIL_ICON_R, RAISED_BG, (kmenu.open && kmenu.mode == KMENU_MODE_CINNAMON) ? 220 : 140);
     if (!boot_hide_logo)
         gfx_lumos_logo(s, (mr.x + mr.w / 2) * 8, (mr.y + mr.h / 2) * 8, RAIL_MARK * 8, LOGO_ICON_Q8, NULL, 0, 255);
 
@@ -2471,9 +2745,9 @@ static void draw_rail(struct surface *s)
     struct battery_info bat;
     power_battery_info(&bat);
 
-    int vy = bat.present ? sr.y + 6 : sr.y + 10;
+    int vy = bat.present ? sr.y + 8 : sr.y + 14;
 
-    /* 1. Silent responsive Wi-Fi status icon */
+    /* 1. Silent responsive Wi-Fi status icon (sharp, enlarged ICON_32) */
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     wifi_ctl(WIFI_STATUS, &wst, 1);
@@ -2496,7 +2770,7 @@ static void draw_rail(struct surface *s)
         wifi_icon = ICON_WIFI0;
         wifi_col = TEXT_FAINT;
     }
-    gfx_image_tint(s, rw / 2 - 20, vy, &icons[wifi_icon][ICON_16], wifi_col, 255);
+    gfx_image_tint(s, rw / 2 - 24, vy, &icons[wifi_icon][ICON_32], wifi_col, 255);
 
     /* 2. Responsive dynamic speaker icon */
     {
@@ -2504,32 +2778,32 @@ static void draw_rail(struct surface *s)
         audio_get_info(&ai);
         bool mute = audio_muted() || ai.state == AUDIO_S_NONE;
         int vol = mute ? 0 : audio_master();
-        int vx = rw / 2 + 4;
-        draw_speaker(s, vx, vy, vol, mute, icon_col);
+        int vx = rw / 2 + 3;
+        draw_speaker(s, vx, vy + 2, vol, mute, icon_col);
     }
 
-    /* 3. Responsive dynamic battery icon and percentage text */
+    /* 3. Responsive dynamic battery icon and percentage text (bolder, high contrast) */
     if (bat.present) {
-        int bat_w = 20;
+        int bat_w = 24;
         char pct_str[8];
         ksnprintf(pct_str, sizeof pct_str, "%d%%", bat.percent);
-        int txt_w = text_width(&font_jbm11, pct_str);
-        int total_w = bat_w + 3 + txt_w;
+        int txt_w = text_width(&font_ui_bold, pct_str);
+        int total_w = bat_w + 4 + txt_w;
         int bx = (rw - total_w) / 2;
         if (bx < 1) bx = 1;
-        int by = sr.y + 26;
+        int by = sr.y + 34;
         draw_battery(s, bx, by, bat.percent, bat.charging, icon_col);
-        text_draw_center(s, (struct rect){ bx + bat_w + 3, by - 2, txt_w, 14 },
-                         &font_jbm11, pct_str, bat.percent <= 20 ? 0xF2706B : (hv ? TEXT_HI : TEXT_DIM));
+        text_draw_center(s, (struct rect){ bx + bat_w + 4, by - 2, txt_w, font_ui_bold.line_h },
+                         &font_ui_bold, pct_str, bat.percent <= 20 ? 0xF2706B : (hv ? TEXT_HI : 0xE2E8F0));
     }
 
-    /* 4. Compact single-line clock (14:32) and date display (MM/DD/YYYY) */
+    /* 4. Single-line bold clock (14:32) and date display (MM/DD/YYYY) with high legibility */
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
     char timestr[16];
     ksnprintf(timestr, sizeof timestr, "%02u:%02u", tm.hour, tm.minute);
-    int ty = bat.present ? sr.y + 44 : sr.y + 38;
-    text_draw_center(s, (struct rect){ 0, ty, rw, font_jbm13.line_h }, &font_jbm13, timestr, TEXT);
+    int ty = bat.present ? sr.y + 56 : sr.y + 48;
+    text_draw_center(s, (struct rect){ 0, ty, rw, font_ui_bold.line_h }, &font_ui_bold, timestr, TEXT_HI);
 
     char datestr[32];
     int yr = tm.year;
@@ -2540,7 +2814,7 @@ static void draw_rail(struct surface *s)
     else
         ksnprintf(datestr, sizeof datestr, "%02u/%02u/%04u", tm.month, tm.day, yr);
 
-    if (text_width(&font_caps, datestr) > rw - 2) {
+    if (text_width(&font_ui, datestr) > rw - 4) {
         int y2 = yr % 100;
         if (date_format == DATE_FMT_DMY)
             ksnprintf(datestr, sizeof datestr, "%02u/%02u/%02u", tm.day, tm.month, y2);
@@ -2549,8 +2823,8 @@ static void draw_rail(struct surface *s)
         else
             ksnprintf(datestr, sizeof datestr, "%02u/%02u/%02u", tm.month, tm.day, y2);
     }
-    int dy = bat.present ? sr.y + 62 : sr.y + 60;
-    text_draw_center(s, (struct rect){ 0, dy, rw, font_caps.line_h }, &font_caps, datestr, TEXT_DIM);
+    int dy = bat.present ? sr.y + 82 : sr.y + 78;
+    text_draw_center(s, (struct rect){ 0, dy, rw, font_ui.line_h }, &font_ui, datestr, 0xCBD5E1);
 }
 
 /* The Status sheet (docs/design/rail.md #5): "slides out from the rail
@@ -2636,8 +2910,11 @@ static void slider_set_from_mouse(int index, int x)
             audio_set_mute(0);
         audio_set_master((v + 5) / 10);
         add_damage(rail_status_rect());
-    } else
-        brightness_level = v;
+    } else {
+        brightness_level = clampi(v, 200, 1000);
+        fb_set_brightness(brightness_level);
+        add_damage((struct rect){ 0, 0, W, H });
+    }
 }
 
 /* `value` is 0..1000 (kernel code has no SSE/FPU access, so no float). */
@@ -2666,49 +2943,50 @@ static void draw_speaker(struct surface *s, int x, int y, int vol, bool mute, ui
     bool is_mute = mute || vol <= 0;
     uint32_t cone_col = is_mute ? TEXT_FAINT : col;
 
-    /* 1. Speaker body: back rectangle 3x6 (x+1..x+3, y+5..y+10) */
-    gfx_fill(s, x + 1, y + 5, 3, 6, cone_col);
+    /* 1. Speaker body: back rectangle 4x8 (x+1..x+4, y+4..y+11) */
+    gfx_fill(s, x + 1, y + 4, 4, 8, cone_col);
 
-    /* 2. Speaker cone: flaring trapezoid from x+4 to x+7 (y+2..y+13) */
-    gfx_line_aa(s, x + 4, y + 5, x + 7, y + 2, cone_col, 255);
-    gfx_line_aa(s, x + 4, y + 10, x + 7, y + 13, cone_col, 255);
-    gfx_line_aa(s, x + 7, y + 2, x + 7, y + 13, cone_col, 255);
-    gfx_fill(s, x + 4, y + 5, 1, 6, cone_col);
+    /* 2. Speaker cone: flaring trapezoid from x+5 to x+9 (y+1..y+14) */
+    gfx_line_aa(s, x + 5, y + 4, x + 9, y + 1, cone_col, 255);
+    gfx_line_aa(s, x + 5, y + 11, x + 9, y + 14, cone_col, 255);
+    gfx_line_aa(s, x + 9, y + 1, x + 9, y + 14, cone_col, 255);
     gfx_fill(s, x + 5, y + 4, 1, 8, cone_col);
     gfx_fill(s, x + 6, y + 3, 1, 10, cone_col);
+    gfx_fill(s, x + 7, y + 2, 1, 12, cone_col);
+    gfx_fill(s, x + 8, y + 2, 1, 12, cone_col);
 
     if (is_mute) {
-        /* Clear slash in red accent (#F2706B) across speaker */
+        /* Clear prominent slash in red accent (#F2706B) across speaker */
         uint32_t red = 0xF2706B;
-        gfx_line_aa(s, x + 1, y + 14, x + 14, y + 1, red, 255);
-        gfx_line_aa(s, x + 2, y + 14, x + 15, y + 1, red, 255);
+        gfx_line_aa(s, x + 1, y + 15, x + 16, y + 1, red, 255);
+        gfx_line_aa(s, x + 2, y + 15, x + 17, y + 1, red, 255);
         return;
     }
 
     /* Sound wave arcs (1..3 arcs tinted with col) */
-    /* Arc 1 (1-33%): inner arc at x+9..x+10 */
+    /* Arc 1 (1-33%): inner arc at x+12..x+13 */
     if (vol >= 1) {
-        gfx_line_aa(s, x + 9, y + 5, x + 10, y + 7, col, 255);
-        gfx_line_aa(s, x + 10, y + 8, x + 9, y + 10, col, 255);
+        gfx_line_aa(s, x + 12, y + 5, x + 13, y + 8, col, 255);
+        gfx_line_aa(s, x + 13, y + 8, x + 12, y + 11, col, 255);
     }
 
-    /* Arc 2 (34-66%): middle arc at x+11..x+12 */
+    /* Arc 2 (34-66%): middle arc at x+15..x+16 */
     if (vol >= 34) {
-        gfx_line_aa(s, x + 11, y + 3, x + 12, y + 6, col, 255);
-        gfx_line_aa(s, x + 12, y + 6, x + 12, y + 9, col, 255);
-        gfx_line_aa(s, x + 12, y + 9, x + 11, y + 12, col, 255);
+        gfx_line_aa(s, x + 15, y + 3, x + 16, y + 7, col, 255);
+        gfx_line_aa(s, x + 16, y + 7, x + 16, y + 9, col, 255);
+        gfx_line_aa(s, x + 16, y + 9, x + 15, y + 13, col, 255);
     }
 
-    /* Arc 3 (67-100%): outer arc at x+13..x+15 */
+    /* Arc 3 (67-100%): outer arc at x+18..x+20 */
     if (vol >= 67) {
-        gfx_line_aa(s, x + 13, y + 1, x + 15, y + 5, col, 255);
-        gfx_line_aa(s, x + 15, y + 5, x + 15, y + 10, col, 255);
-        gfx_line_aa(s, x + 15, y + 10, x + 13, y + 14, col, 255);
+        gfx_line_aa(s, x + 18, y + 1, x + 20, y + 6, col, 255);
+        gfx_line_aa(s, x + 20, y + 6, x + 20, y + 10, col, 255);
+        gfx_line_aa(s, x + 20, y + 10, x + 18, y + 15, col, 255);
     }
 }
 
-/* Responsive dynamic battery icon (WP-315):
- * 18x10 px battery outline with rounded corners and a 2x4 px terminal nub on the right.
+/* Responsive dynamic battery icon (enlarged 22x12 capsule with 2x6 nub):
+ * 22x12 px outline with rounded corners and a 2x6 px terminal nub on the right.
  * Internal fill bar proportional to percent (0..100%).
  * Color: Red (#F2706B) when percent <= 20, Green/Amber (#4ADE80 or ACCENT) when > 20.
  * If charging == true, draw an amber/white lightning bolt in the center of the battery! */
@@ -2717,24 +2995,24 @@ void draw_battery(struct surface *s, int x, int y, int percent, bool charging, u
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
 
-    /* 18x10 px outline with rounded corners */
-    gfx_rrect_outline(s, x, y, 18, 10, 2, col, 255);
+    /* 22x12 px outline with rounded corners */
+    gfx_rrect_outline(s, x, y, 22, 12, 3, col, 255);
 
-    /* 2x4 px terminal nub on the right */
-    gfx_fill(s, x + 18, y + 3, 2, 4, col);
+    /* 2x6 px terminal nub on the right */
+    gfx_fill(s, x + 22, y + 3, 2, 6, col);
 
-    /* Internal fill bar: inner box is 14x6 (x+2, y+2) */
-    int fill_w = (percent * 14) / 100;
+    /* Internal fill bar: inner box is 18x8 (x+2, y+2) */
+    int fill_w = (percent * 18) / 100;
     uint32_t fill_col = percent <= 20 ? 0xF2706B : 0x4ADE80;
     if (fill_w > 0)
-        gfx_fill(s, x + 2, y + 2, fill_w, 6, fill_col);
+        gfx_fill(s, x + 2, y + 2, fill_w, 8, fill_col);
 
     /* If charging == true, draw an amber/white lightning bolt in the center */
     if (charging) {
         uint32_t bolt_col = 0xFBBF24; /* Amber */
-        gfx_line_aa(s, x + 10, y + 1, x + 7, y + 5, bolt_col, 255);
-        gfx_line_aa(s, x + 7, y + 5, x + 11, y + 5, 0xFFFFFF, 255);
-        gfx_line_aa(s, x + 11, y + 5, x + 8, y + 8, bolt_col, 255);
+        gfx_line_aa(s, x + 12, y + 1, x + 9, y + 6, bolt_col, 255);
+        gfx_line_aa(s, x + 9, y + 6, x + 13, y + 6, 0xFFFFFF, 255);
+        gfx_line_aa(s, x + 13, y + 6, x + 10, y + 10, bolt_col, 255);
     }
 }
 
@@ -3015,7 +3293,7 @@ static void draw_cmdbar(struct surface *s)
         if (blink_on)
             gfx_fill(s, c.x + 37 + tw, ty + 1, 1, font_ui.line_h - 1, TEXT_HI);
     } else {
-        text_draw(s, c.x + 36, ty, &font_ui, T("Ask LumOS or run anything..."), TEXT_FAINT);
+        text_draw(s, c.x + 36, ty, &font_ui, T("Search Monis..."), TEXT_FAINT);
     }
     for (int k = 0; k < nresults; k++) {
         struct rect r = cmdbar_row_rect(k);
@@ -3136,9 +3414,22 @@ static struct target hit_test(int x, int y)
 {
     struct target t = { T_NONE, -1, 0, 0, { 0, 0, 0, 0 } };
     if (kmenu.open && rect_contains(kmenu_rect(), x, y)) {
-        for (int i = 0; i < kmenu.n; i++)
-            if (!kmenu.it[i].sep && rect_contains(kmenu_row_rect(i), x, y))
-                return (struct target){ T_MENU_ITEM, i, 0, 0, kmenu_row_rect(i) };
+        if (kmenu.mode == KMENU_MODE_CINNAMON) {
+            for (int i = 0; i < 4; i++) {
+                if (rect_contains(kmenu_action_rect(i), x, y))
+                    return (struct target){ T_MENU_ACTION, i, 0, 0, kmenu_action_rect(i) };
+            }
+            if (rect_contains(kmenu_search_rect(), x, y))
+                return (struct target){ T_MENU_SEARCH, 0, 0, 0, kmenu_search_rect() };
+            for (int k = 0; k < kmenu.filtered_n; k++) {
+                if (rect_contains(kmenu_row_rect(k), x, y))
+                    return (struct target){ T_MENU_ITEM, k, 0, 0, kmenu_row_rect(k) };
+            }
+        } else {
+            for (int i = 0; i < kmenu.n; i++)
+                if (!kmenu.it[i].sep && rect_contains(kmenu_row_rect(i), x, y))
+                    return (struct target){ T_MENU_ITEM, i, 0, 0, kmenu_row_rect(i) };
+        }
         return (struct target){ T_MENU, -1, 0, 0, kmenu_rect() };
     }
     if (cmdbar_open) {
@@ -3221,7 +3512,7 @@ static bool hover_visual(struct target t)
 {
     return t.kind == T_ICON || t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS ||
            t.kind == T_RAIL_STATUS || t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER ||
-           t.kind == T_STATUS_TILE || t.kind == T_MENU_ITEM ||
+           t.kind == T_STATUS_TILE || t.kind == T_MENU_ITEM || t.kind == T_MENU_ACTION ||
            (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
 }
 
@@ -3241,11 +3532,11 @@ static int shape_for(struct target t)
             return w->presented ? w->cursor : CURSOR_WAIT;
         return CURSOR_TEXT;
     }
-    if (t.kind == T_CMDBAR)
+    if (t.kind == T_CMDBAR || t.kind == T_MENU_SEARCH)
         return CURSOR_TEXT;
     if (t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS || t.kind == T_RAIL_STATUS ||
         t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER || t.kind == T_STATUS_TILE ||
-        t.kind == T_STATUS_SLIDER || t.kind == T_MENU_ITEM ||
+        t.kind == T_STATUS_SLIDER || t.kind == T_MENU_ITEM || t.kind == T_MENU_ACTION ||
         (t.kind == T_WIN && (t.part == P_CLOSE || t.part == P_MAX || t.part == P_MIN)))
         return CURSOR_HAND;
     return CURSOR_ARROW;
@@ -3271,6 +3562,13 @@ static void update_hover(void)
         hot = t;
         if (t.kind == T_MENU_ITEM && kmenu.sel != t.index) {
             kmenu.sel = t.index;
+            kmenu.action_hover = -1;
+            add_damage(kmenu_outer());
+        } else if (t.kind == T_MENU_ACTION && kmenu.action_hover != t.index) {
+            kmenu.action_hover = t.index;
+            add_damage(kmenu_outer());
+        } else if (kmenu.open && t.kind != T_MENU_ACTION && kmenu.action_hover >= 0) {
+            kmenu.action_hover = -1;
             add_damage(kmenu_outer());
         }
         if (t.kind == T_RAIL_APP) {
@@ -3299,10 +3597,18 @@ static void click(void)
     if (alttab_open)
         return;
     if (kmenu.open) {
-        if (t.kind == T_MENU_ITEM)
-            kmenu_activate(t.index);
-        else if (t.kind != T_MENU)
+        if (t.kind == T_MENU_ITEM) {
+            if (kmenu.mode == KMENU_MODE_CINNAMON)
+                kmenu_activate_cinnamon(t.index);
+            else
+                kmenu_activate(t.index);
+        } else if (t.kind == T_MENU_ACTION) {
+            kmenu_action_activate(t.index);
+        } else if (t.kind == T_MENU_SEARCH) {
+            /* search box clicked */
+        } else if (t.kind != T_MENU) {
             kmenu_close();
+        }
         return;
     }
     if (cmdbar_open && t.kind != T_CMDBAR && t.kind != T_CMDBAR_ROW) {
@@ -3319,7 +3625,7 @@ static void click(void)
     }
     switch (t.kind) {
     case T_RAIL_MARK:
-        set_cmdbar(!cmdbar_open);
+        kmenu_toggle();
         break;
     case T_RAIL_STATUS:
         set_status(!status_open);
@@ -3742,6 +4048,7 @@ void gui_init(void)
     if (!back)
         return;
     fb_bench();                          /* WP-242: the back buffer still holds the boot frame, so this is invisible */
+    fb_set_brightness(brightness_level);
     W = back->w;
     H = back->h;
     wallpaper = kmalloc((size_t)W * H * 4);

@@ -16,6 +16,8 @@ bool pat_init_cpu(void);                     /* IA32_PAT: PA1 = write-combining;
 void fb_bench(void);                         /* boot: framebuffer throughput + MTRR WC fallback */
 extern bool fb_tune_old;
 void fb_blit(struct rect r);                 /* back buffer -> screen */
+void fb_set_brightness(int b);               /* 200..1000 display brightness scaling */
+int fb_get_brightness(void);
 void fb_fill_front(int x, int y, int w, int h, uint32_t rgb);
 void fb_glyph_front(int x, int y, uint8_t ch, uint32_t fg, uint32_t bg);
 int fb_set_resolution(int new_w, int new_h); /* WP-305: runtime display resolution switch */

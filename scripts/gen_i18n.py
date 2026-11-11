@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LumOS i18n table generator (WP-291).
+"""Monis i18n table generator (WP-291).
 
 usage: gen_i18n.py gen   TR.tsv OUT.c          generate the lookup table
        gen_i18n.py check TR.tsv ROOT...        list T("...")/N_("...") keys without an entry
@@ -139,7 +139,9 @@ def check(tsv, roots):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 4 and sys.argv[1] == "gen":
+    if len(sys.argv) == 1:
+        gen("scripts/i18n/tr.tsv", "build/gen/i18n_tab.c")
+    elif len(sys.argv) >= 4 and sys.argv[1] == "gen":
         gen(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 4 and sys.argv[1] == "check":
         sys.exit(check(sys.argv[2], sys.argv[3:]))

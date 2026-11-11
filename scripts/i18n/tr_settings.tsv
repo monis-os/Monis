@@ -1,7 +1,7 @@
 # Settings app
 %llu MB	%llu MB
 Wi-Fi (%s)	Wi-Fi (%s)
-LumOS	LumOS
+Monis	Monis
 System	Sistem
 Display	Görüntü
 Sound	Ses
@@ -14,8 +14,8 @@ About	Hakkında
 Storage	Depolama
 No USB storage found. Changes are kept in memory only.	USB depolama bulunamadı. Değişiklikler yalnızca bellekte tutulur.
 USB drive	USB sürücü
-LumOS partition ready	LumOS bölümü hazır
-No LumOS partition	LumOS bölümü yok
+Monis partition ready	Monis bölümü hazır
+No Monis partition	Monis bölümü yok
 %llu MB used of %llu MB   |   %u files saved	%llu MB / %llu MB kullanılıyor   |   %u dosya kaydedildi
 You have unsaved changes	Kaydedilmemiş değişiklikleriniz var
 All changes are saved	Tüm değişiklikler kaydedildi
@@ -42,7 +42,7 @@ Warmer colours in the evening. Coming soon.	Akşamları daha sıcak renkler. Yak
 Output device	Çıkış aygıtı
 No audio device was found	Ses aygıtı bulunamadı
 Volume	Ses düzeyi
-Master volume for everything LumOS plays	LumOS'un çaldığı her şey için ana ses düzeyi
+Master volume for everything Monis plays	Monis'in çaldığı her şey için ana ses düzeyi
 Mute	Sessiz
 Silence all sound output	Tüm ses çıkışını kapat
 System sounds	Sistem sesleri
@@ -101,13 +101,13 @@ Open a context menu	Bağlam menüsü aç
 Keyboard shortcuts	Klavye kısayolları
 Everything is reachable without a mouse	Her şeye fare olmadan ulaşılabilir
 Version %s	Sürüm %s
-LumOS version	LumOS sürümü
+Monis version	Monis sürümü
 Kernel build	Çekirdek derlemesi
 Processors	İşlemciler
 %u online	%u etkin
 Hardware	Donanım
 Devices found on the PCI bus	PCI veriyolunda bulunan aygıtlar
-See the devices LumOS found at boot	LumOS'un açılışta bulduğu aygıtları görün
+See the devices Monis found at boot	Monis'in açılışta bulduğu aygıtları görün
 Hide	Gizle
 Show devices	Aygıtları göster
 No device list available.	Aygıt listesi yok.
@@ -117,3 +117,7 @@ Turkish F	Türkçe F
 QWERTY, the standard US layout	QWERTY, standart ABD düzeni
 The standard Turkish layout with AltGr characters	AltGr karakterli standart Türkçe düzen
 The Turkish F layout	Türkçe F düzeni
+DATE FORMAT	TARİH BİÇİMİ
+Month / Day / Year (US)	Ay / Gün / Yıl (ABD)
+Day / Month / Year (Europe, World)	Gün / Ay / Yıl (Avrupa, Dünya)
+Year - Month - Day (ISO 8601)	Yıl - Ay - Gün (ISO 8601)

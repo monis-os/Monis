@@ -1559,7 +1559,7 @@ void wifi_init(void)
         return;
     }
     if (wl->dev.vendor != 0x168C || wl->dev.device != 0x002B) {
-        diag_fail("wifi: found %04x:%04x %s, no LumOS driver for this chip", wl->dev.vendor,
+        diag_fail("wifi: found %04x:%04x %s, no Monis driver for this chip", wl->dev.vendor,
                   wl->dev.device, vendor_name(wl->dev.vendor));
         return;
     }

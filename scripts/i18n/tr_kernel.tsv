@@ -26,12 +26,22 @@ DISPLAY	EKRAN
 Lock	Kilitle
 Restart	Yeniden başlat
 Shut down	Kapat
-Ask LumOS or run anything...	LumOS'a sorun ya da bir şey çalıştırın...
+Search Monis...	Monis'te ara...
 mute	sessiz
-LumOS ran into a problem and had to stop.	LumOS bir sorunla karşılaştı ve durmak zorunda kaldı.
+Monis ran into a problem and had to stop.	Monis bir sorunla karşılaştı ve durmak zorunda kaldı.
 Stop code 0x%02lX	Durdurma kodu 0x%02lX
 Error code 0x%lX	Hata kodu 0x%lX
 Press R to restart	Yeniden başlatmak için R'ye basın
 Press D for details	Ayrıntılar için D'ye basın
 Press D to go back, R to restart.	Geri dönmek için D'ye, yeniden başlatmak için R'ye basın.
 Firefox is already running or starting, please wait	Firefox zaten çalışıyor veya açılıyor
+Command Shell	Komut Kabuğu
+Text Editor	Metin Düzenleyici
+Notes and documents	Notlar ve belgeler
+Basic & scientific math	Temel ve bilimsel matematik
+Wireless Display Cast	Kablosuz Ekran Yayını
+Screen cast over Wi-Fi	Wi-Fi üzerinden ekran yayını
+File Browser	Dosya Yöneticisi
+Manage files & folders	Dosya ve klasörleri yönetin
+Solitaire, Mines & 2048	Solitaire, Mayın Tarlası ve 2048
+Type to search...	Aramak için yazın...

@@ -74,9 +74,10 @@ int pci_find_class(uint8_t cls, uint8_t sub, uint8_t prog_if, struct pci_dev *ou
     for (int bus = 0; bus < 256; bus++) {
         for (int slot = 0; slot < 32; slot++) {
             struct pci_dev d = { (uint8_t)bus, (uint8_t)slot, 0, 0, 0, 0, 0, 0, NULL };
-            if (pci_read16(&d, 0x00) == 0xFFFF)
+            bool f0 = pci_read16(&d, 0x00) != 0xFFFF;
+            if (!f0 && bus != 0 && slot != 0x14)
                 continue;
-            int nfunc = (pci_read8(&d, 0x0E) & 0x80) ? 8 : 1;
+            int nfunc = (bus == 0 || slot == 0x14 || (f0 && (pci_read8(&d, 0x0E) & 0x80))) ? 8 : 1;
             for (int f = 0; f < nfunc; f++) {
                 d.func = (uint8_t)f;
                 uint16_t vendor = pci_read16(&d, 0x00);
@@ -225,15 +226,17 @@ void pci_scan(void)
     /* Port scan of every bus 0..255. A bridge's secondary bus is covered because every bus number is visited,
      * not only those the bridges announce (firmware may leave a bridge unconfigured). Functions 1..7 are
      * probed even when function 0 is absent, but only on buses where something already answered: the Wi-Fi
-     * function of an Intel PCH (CNVi, 00:14.3) can stay visible while function 0 of the device is fused off. */
+     * function of an Intel PCH (CNVi, 00:14.3) can stay visible while function 0 of the device is fused off.
+     * Moreover, on Bus 0 (and specifically slot 0x14), some firmware fails to set the multi-function bit in
+     * header type (0x0E) on function 0 (e.g. xHCI); always probe all 8 functions. */
     for (int bus = 0; bus < 256; bus++) {
         bool busy = false;
         for (int slot = 0; slot < 32; slot++) {
             struct pci_dev d = { (uint8_t)bus, (uint8_t)slot, 0, 0, 0, 0, 0, 0, NULL };
             bool f0 = pci_read16(&d, 0x00) != 0xFFFF;
-            if (!f0 && !busy)
+            if (!f0 && !busy && bus != 0 && slot != 0x14)
                 continue;
-            int nfunc = f0 ? ((pci_read8(&d, 0x0E) & 0x80) ? 8 : 1) : 8;   /* function 0 absent: try them all */
+            int nfunc = (bus == 0 || slot == 0x14) ? 8 : (f0 ? ((pci_read8(&d, 0x0E) & 0x80) ? 8 : 1) : 8);
             for (int f = 0; f < nfunc; f++) {
                 d.func = (uint8_t)f;
                 if (pci_read16(&d, 0x00) == 0xFFFF)

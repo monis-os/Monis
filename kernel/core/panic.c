@@ -97,7 +97,7 @@ static void details_clear(void)
         outb(0x3D4, 0x0A);
         outb(0x3D5, 0x20);                /* hide the cursor */
     }
-    screen_text(0, 31, "LUMOS KERNEL PANIC", 0x70);
+    screen_text(0, 31, "MONIS KERNEL PANIC", 0x70);
 }
 
 static void pline(uint8_t a, const char *fmt, ...)
@@ -276,7 +276,7 @@ static void main_view(struct regs *r, bool egg)
     errl[0] = 0;
     if (r && r->int_no != 3)
         ksnprintf(errl, sizeof errl, T("Error code 0x%lX"), (unsigned long)r->err);
-    const char *sentence = T("LumOS ran into a problem and had to stop.");
+    const char *sentence = T("Monis ran into a problem and had to stop.");
 
     if (!fb_present()) {                              /* VGA text mode */
         volatile uint16_t *vga = (volatile uint16_t *)(HHDM_BASE + 0xB8000);
@@ -364,7 +364,7 @@ static NORETURN void panic_screen(struct regs *r, const char *msg)
     smp_panic_stop();                  /* WP-244: NMI the other CPUs; their NMI stub halts them */
 
     /* the full dump goes to the serial port and the kernel log first, as it always did */
-    serial_write("\n*** LUMOS KERNEL PANIC ***\n", 28);
+    serial_write("\n*** MONIS KERNEL PANIC ***\n", 28);
     to_screen = false;
     to_serial = true;
     dump(r, msg);
