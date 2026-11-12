@@ -1561,10 +1561,17 @@ int iwl_ctl(int op, void *arg, size_t count)
     if (op == WIFI_STATUS) {
         struct wifi_status *s = arg;
         memset(s, 0, sizeof *s);
-        s->state = WIFI_S_IDLE;
-        strlcpy(s->chip, "Intel Wi-Fi 6 AX201", sizeof s->chip);
-        strlcpy(s->message, "Intel AX201 Ready", sizeof s->message);
-        s->rssi = 100;
+        s->state = g.running ? WIFI_S_IDLE : WIFI_S_NONE;
+        ksnprintf(s->chip, sizeof s->chip, "Intel %s", g.name ? g.name : "AX201");
+        if (g.running)
+            ksnprintf(s->message, sizeof s->message, "Firmware running (Stage A: no scanning yet)");
+        else if (g.failed)
+            ksnprintf(s->message, sizeof s->message, "Failed at step %s: %s", g.step, g.err[0] ? g.err : "error");
+        else if (g.seen)
+            ksnprintf(s->message, sizeof s->message, "Stopped at step %s", g.step);
+        else
+            ksnprintf(s->message, sizeof s->message, "No Intel Wi-Fi card detected");
+        s->rssi = g.running ? 100 : 0;
         ksnprintf(s->counters, sizeof s->counters,
                   "AX201: %s%s%s\n"
                   "hw rev %08x, rf id %08x, pci %04x:%04x rev %02x\n"

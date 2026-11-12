@@ -7,8 +7,13 @@
 #include "fs.h"
 #include "lib.h"
 
-static struct battery_info s_bat = { .present = true, .charging = true, .percent = 90 };
+static struct battery_info s_bat = { .present = false, .charging = true, .percent = 100 };
 static bool s_bat_initialized = false;
+static uint8_t s_ec_status = 0;
+static int s_ec_ibf_err = 0;
+static int s_ec_obf_err = 0;
+static int s_raw_ac = -1;
+static int s_raw_pct = -1;
 
 /* Standard ACPI Embedded Controller (EC) protocol on I/O ports 0x62 (Data) and 0x66 (Command/Status) */
 #define EC_DAT_PORT 0x62
@@ -23,16 +28,27 @@ static inline uint8_t ec_status(void)
     return inb(EC_CMD_PORT);
 }
 
+static inline void ec_flush(void)
+{
+    for (int i = 0; i < 1000 && (inb(EC_CMD_PORT) & EC_FLAG_OBF); i++) {
+        inb(EC_DAT_PORT);
+        io_wait();
+    }
+}
+
 static int ec_wait_ibf(void)
 {
     for (int i = 0; i < 50000; i++) {
         uint8_t st = inb(EC_CMD_PORT);
-        if (st == 0xFF)
+        if (st == 0xFF) {
+            s_ec_ibf_err = -2;
             return -1;
+        }
         if ((st & EC_FLAG_IBF) == 0)
             return 0;
         io_wait();
     }
+    s_ec_ibf_err = -1;
     return -1;
 }
 
@@ -40,17 +56,21 @@ static int ec_wait_obf(void)
 {
     for (int i = 0; i < 50000; i++) {
         uint8_t st = inb(EC_CMD_PORT);
-        if (st == 0xFF)
+        if (st == 0xFF) {
+            s_ec_obf_err = -2;
             return -1;
+        }
         if ((st & EC_FLAG_OBF) != 0)
             return 0;
         io_wait();
     }
+    s_ec_obf_err = -1;
     return -1;
 }
 
 static int ec_read(uint8_t addr)
 {
+    ec_flush();
     if (ec_wait_ibf() < 0)
         return -1;
     outb(EC_CMD_PORT, EC_CMD_RD);
@@ -76,6 +96,7 @@ static int ec_read16(uint8_t addr)
 static void ec_battery_poll(void)
 {
     uint8_t st = ec_status();
+    s_ec_status = st;
     if (st == 0xFF) {
         /* No EC (e.g. QEMU without laptop EC, or desktop machine): report desktop AC power */
         s_bat.present = false;
@@ -87,6 +108,7 @@ static void ec_battery_poll(void)
     /* AC adapter presence check:
      * On Tongfang/Uniwill/Clevo, offset 0xD0 (bit 0), offset 0x10 (bit 0/1), offset 0x60 (bit 0/1) */
     int ac_val = ec_read(0xD0);
+    s_raw_ac = ac_val;
     bool ac_plugged = false;
     if (ac_val >= 0 && ac_val != 0xFF) {
         ac_plugged = (ac_val & 0x01) != 0;
@@ -110,6 +132,7 @@ static void ec_battery_poll(void)
      * Alternatively, read Relative Capacity (RCAP at offset ~0xB0) and Full Capacity (FCAP at offset ~0xB2). */
     int pct = -1;
     int d2 = ec_read(0xD2);
+    s_raw_pct = d2;
     if (d2 > 0 && d2 <= 100) {
         pct = d2;
     } else {
@@ -135,23 +158,33 @@ static void ec_battery_poll(void)
         s_bat.percent = pct;
         s_bat.charging = ac_plugged;
     } else {
-        s_bat.present = true;
+        /* EC read failed or battery not present */
+        s_bat.present = false;
         s_bat.charging = ac_plugged;
-        if (s_bat.percent <= 0 || s_bat.percent > 100)
-            s_bat.percent = 100;
+        s_bat.percent = 100;
     }
 }
 
 static void publish_proc_battery(void)
 {
-    char buf[128];
+    char buf[256];
     int n = ksnprintf(buf, sizeof buf,
                       "present: %d\n"
                       "charging: %d\n"
-                      "percent: %d\n",
+                      "percent: %d\n"
+                      "ec_status: 0x%02x\n"
+                      "ibf_err: %d\n"
+                      "obf_err: %d\n"
+                      "raw_ac: %d\n"
+                      "raw_pct: %d\n",
                       s_bat.present ? 1 : 0,
                       s_bat.charging ? 1 : 0,
-                      s_bat.percent);
+                      s_bat.percent,
+                      s_ec_status,
+                      s_ec_ibf_err,
+                      s_ec_obf_err,
+                      s_raw_ac,
+                      s_raw_pct);
     vfs_write_file("/proc/battery", buf, (size_t)n);
 }
 

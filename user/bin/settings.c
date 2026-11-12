@@ -14,6 +14,7 @@
 #include <monis/wallpaper.h>
 #include <monis/tz.h>
 #include <monis/i18n.h>
+#include <errno.h>
 
 #define SETTINGS_PATH "/home/.settings"
 #define WIFI_SAVED_PATH "/home/.wifi"
@@ -548,8 +549,11 @@ static void page_network(struct cc *c)
     struct rect r = card(c, 68, wtitle, line, connected ? 250 : 130);
     struct rect b = ctrl(r, 110, 34);
     b.y = r.y + (r.h - 34) / 2;
-    if (ui_button(ui, 500, b, scanning ? T("Scanning...") : T("Scan"), !connected) && !scanning)
-        wifi(WIFI_SCAN, NULL, 0);
+    if (ui_button(ui, 500, b, scanning ? T("Scanning...") : T("Scan"), !connected) && !scanning) {
+        if (wifi(WIFI_SCAN, NULL, 0) < 0 && errno == ENOSYS) {
+            win_notify(NULL, T("Wi-Fi"), T("Intel AX201: scanning (Stage B) not implemented in Monis yet"));
+        }
+    }
     if (connected) {
         struct rect d = { b.x - 10 - 120, b.y, 120, 34 };
         if (ui_button(ui, 501, d, T("Disconnect"), false)) {
