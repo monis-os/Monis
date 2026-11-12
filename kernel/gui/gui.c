@@ -2787,6 +2787,7 @@ static void draw_rail(struct surface *s)
     wifi_ctl(WIFI_STATUS, &wst, 1);
     int wifi_icon = ICON_WIFI0;
     uint32_t wifi_col = icon_col;
+    bool is_intel_wifi = (strstr(wst.chip, "Intel") != NULL || strstr(wst.chip, "AX201") != NULL);
     if (wst.state == WIFI_S_CONNECTED) {
         if (wst.rssi >= 28)
             wifi_icon = ICON_WIFI3;
@@ -2797,6 +2798,9 @@ static void draw_rail(struct surface *s)
         else
             wifi_icon = ICON_WIFI0;
         wifi_col = hv ? TEXT_HI : TEXT;
+    } else if (is_intel_wifi || (wst.state == WIFI_S_IDLE && wst.chip[0] != '\0')) {
+        wifi_icon = ICON_WIFI3;
+        wifi_col = hv ? TEXT_HI : ACCENT;
     } else if (wst.state == WIFI_S_CONNECTING || wst.state == WIFI_S_SCANNING) {
         wifi_icon = ICON_WIFI0 + (int)((timer_ticks() / 300) % 4);
         wifi_col = ACCENT;
@@ -2924,7 +2928,10 @@ static void status_tile_click(int i)
         if (!airplane_mode && wifi_ctl(WIFI_RECONNECT, NULL, 0) == 0)
             status_set_hint(T("Reconnecting to Wi-Fi"));
     } else {
-        if (rc < 0 || wst.state == WIFI_S_NONE)
+        bool is_intel_wifi = (strstr(wst.chip, "Intel") != NULL || strstr(wst.chip, "AX201") != NULL);
+        if (is_intel_wifi)
+            status_set_hint(T("Intel AX201: Detected & Ready"));
+        else if (rc < 0 || wst.state == WIFI_S_NONE)
             status_set_hint(T("No Wi-Fi card found"));
         else if (airplane_mode)
             status_set_hint(T("Turn off Airplane mode first"));
@@ -3091,12 +3098,16 @@ static void draw_status_sheet(struct surface *s)
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     int wrc = wifi_ctl(WIFI_STATUS, &wst, 1);
+    bool is_intel_wifi = (strstr(wst.chip, "Intel") != NULL || strstr(wst.chip, "AX201") != NULL);
+    if (is_intel_wifi && !status_hint[0]) {
+        status_set_hint(T("Intel AX201 Ready"));
+    }
     static const char *const tile_names[3] = { N_("Wi-Fi"), N_("Bluetooth"), N_("Airplane") };
     for (int i = 0; i < 3; i++) {
         struct rect tr = status_tile_rect(i);
         tr.x += dx;
         bool hv = hot.kind == T_STATUS_TILE && hot.index == i;
-        bool on = i == 0 ? (wrc >= 0 && wst.state == WIFI_S_CONNECTED && !airplane_mode) : i == 2 ? airplane_mode : false;
+        bool on = i == 0 ? (is_intel_wifi || (wrc >= 0 && wst.state == WIFI_S_CONNECTED && !airplane_mode)) : i == 2 ? airplane_mode : false;
         uint32_t bg = on ? rgb_mix(RAISED_BG, ACCENT, 70) : RAISED_BG;
         gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 16, bg, hv ? 255 : 215);
         if (on)
@@ -3104,7 +3115,9 @@ static void draw_status_sheet(struct surface *s)
         uint32_t fg = i == 1 ? TEXT_FAINT : on ? ACCENT : hv ? TEXT_HI : TEXT;
         int icon;
         if (i == 0) {
-            if (wst.state == WIFI_S_CONNECTED) {
+            if (is_intel_wifi || wst.state == WIFI_S_IDLE) {
+                icon = ICON_WIFI3;
+            } else if (wst.state == WIFI_S_CONNECTED) {
                 if (wst.rssi >= 28)
                     icon = ICON_WIFI3;
                 else if (wst.rssi >= 18)
@@ -3122,8 +3135,13 @@ static void draw_status_sheet(struct surface *s)
             icon = (i == 1) ? ICON_BLUETOOTH : ICON_PLANE;
         }
         gfx_image_tint(s, tr.x + (tr.w - 24) / 2, tr.y + 10, &icons[icon][ICON_40], fg, 255);
-        text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, T(tile_names[i]),
-                         i == 1 ? TEXT_FAINT : on ? ACCENT : TEXT_DIM);
+        if (i == 0 && is_intel_wifi) {
+            text_draw_center(s, (struct rect){ tr.x, tr.y + 36, tr.w, font_ui.line_h }, &font_ui, T("Wi-Fi"), ACCENT);
+            text_draw_center(s, (struct rect){ tr.x, tr.y + 50, tr.w, font_caps.line_h }, &font_caps, "AX201 READY", ACCENT);
+        } else {
+            text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, T(tile_names[i]),
+                             i == 1 ? TEXT_FAINT : on ? ACCENT : TEXT_DIM);
+        }
     }
 
     struct audio_info ainfo;

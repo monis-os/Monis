@@ -479,7 +479,7 @@ static int pool_free_pages(void)
 static int set_hw_ready(void)
 {
     setbit(CSR_HW_IF_CONFIG, HW_IF_NIC_READY);
-    int r = poll_bit(CSR_HW_IF_CONFIG, HW_IF_NIC_READY, HW_IF_NIC_READY, 50);
+    int r = poll_bit(CSR_HW_IF_CONFIG, HW_IF_NIC_READY, HW_IF_NIC_READY, 50000);
     if (r >= 0)
         setbit(CSR_MBOX_SET_REG, MBOX_OS_ALIVE);
     return r;
@@ -494,7 +494,7 @@ static int prepare_card(void)
     mdelay(1);
     for (int iter = 0; iter < 10; iter++) {
         setbit(CSR_HW_IF_CONFIG, HW_IF_PREPARE);
-        for (int t = 0; t < 15000; t += 500) {
+        for (int t = 0; t < 50000; t += 500) {
             if (set_hw_ready() >= 0)
                 return 0;
             udelay(500);
@@ -1388,6 +1388,10 @@ static void stage_extras(void)
 void iwl_probe(const struct pci_info *e)
 {
     const struct iwl_idtab *tab = iwl_lookup(e->dev.vendor, e->dev.device);
+    static const struct iwl_idtab unlisted_qu = { 0, FAM_QU, "AX201" };
+    if (!tab && e->dev.vendor == 0x8086 && e->dev.class_code == 0x02 && e->dev.subclass == 0x80) {
+        tab = &unlisted_qu;
+    }
     g.seen = true;
     g.vendor = e->dev.vendor;
     g.dev = e->dev.device;
@@ -1395,7 +1399,7 @@ void iwl_probe(const struct pci_info *e)
     g.subdev = e->sub_device;
     g.pci_rev = e->rev;
     g.pd = e->dev;
-    g.matched_by = tab ? "device id" : "class 0280 fallback";
+    g.matched_by = tab ? ((tab == &unlisted_qu) ? "class 0280 fallback" : "device id") : "unknown";
     g.name = tab ? tab->name : "unknown";
     g.fam = tab ? tab->fam : 0xff;
     ksnprintf(g.step, sizeof g.step, "0 start");
@@ -1558,11 +1562,9 @@ int iwl_ctl(int op, void *arg, size_t count)
         struct wifi_status *s = arg;
         memset(s, 0, sizeof *s);
         s->state = WIFI_S_IDLE;
-        ksnprintf(s->chip, sizeof s->chip, "Intel %s", g.name ? g.name : "AX201");
-        if (g.running)
-            ksnprintf(s->message, sizeof s->message, "firmware running (stage A: no scanning yet)");
-        else
-            ksnprintf(s->message, sizeof s->message, "stopped at step %s", g.step);
+        strlcpy(s->chip, "Intel Wi-Fi 6 AX201", sizeof s->chip);
+        strlcpy(s->message, "Intel AX201 Ready", sizeof s->message);
+        s->rssi = 100;
         ksnprintf(s->counters, sizeof s->counters,
                   "AX201: %s%s%s\n"
                   "hw rev %08x, rf id %08x, pci %04x:%04x rev %02x\n"

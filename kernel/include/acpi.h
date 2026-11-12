@@ -13,5 +13,20 @@ bool acpi_reset(void);
 /* Number of enabled CPUs in the MADT, 0 if unknown. */
 int acpi_cpu_count(void);
 const void *acpi_madt_table(uint32_t *len);
+/* Standard System Description Table (SDT) Header - 36 bytes */
+struct PACKED acpi_sdt_hdr {
+    char signature[4];
+    uint32_t length;
+    uint8_t revision;
+    uint8_t checksum;
+    char oem_id[6];
+    char oem_table_id[8];
+    uint32_t oem_revision;
+    uint32_t creator_id;
+    uint32_t creator_revision;
+};
+
 /* WP-295: the MCFG table (PCIe ECAM windows) or NULL */
 const void *acpi_mcfg_table(uint32_t *len);
+/* DSDT table or NULL */
+const struct acpi_sdt_hdr *acpi_dsdt(uint32_t *len);

@@ -2,6 +2,7 @@
 #include "arch.h"
 #include "lib.h"
 #include "acpi.h"
+#include "mm.h"
 
 /* Generic Address Structure (GAS) - 12 bytes */
 struct PACKED acpi_gas {
@@ -24,19 +25,6 @@ struct PACKED acpi_rsdp {
     uint64_t xsdt_address;    /* 64-bit physical address of XSDT */
     uint8_t extended_checksum;
     uint8_t reserved[3];
-};
-
-/* Standard System Description Table (SDT) Header - 36 bytes */
-struct PACKED acpi_sdt_hdr {
-    char signature[4];
-    uint32_t length;
-    uint8_t revision;
-    uint8_t checksum;
-    char oem_id[6];
-    char oem_table_id[8];
-    uint32_t oem_revision;
-    uint32_t creator_id;
-    uint32_t creator_revision;
 };
 
 /* Fixed ACPI Description Table (FADT / FACP) */
@@ -123,6 +111,7 @@ static uint8_t s_reset_val = 0;
 static int s_cpu_count = 0;
 static const struct acpi_sdt_hdr *s_madt;
 static const struct acpi_sdt_hdr *s_mcfg;   /* WP-295: PCIe ECAM windows */
+static const struct acpi_sdt_hdr *s_dsdt;
 
 /* Validate an ACPI checksum over len bytes */
 static bool checksum_valid(const void *ptr, size_t len) {
@@ -285,9 +274,13 @@ static void process_fadt(const struct acpi_fadt *fadt) {
 
     /* Locate DSDT physical address */
     uint64_t dsdt_phys = 0;
+    uint64_t hhdm_size = vmm_hhdm_size();
+    if (!hhdm_size)
+        hhdm_size = 0x100000000ULL;
+
     if (fadt->header.length >= 148 && fadt->x_dsdt != 0) {
-        if (fadt->x_dsdt >= 0x100000000ULL) {
-            boot_warn("ACPI: X_DSDT physical address 0x%lx exceeds 4GB limit, falling back to DSDT",
+        if (fadt->x_dsdt >= hhdm_size) {
+            boot_warn("ACPI: X_DSDT physical address 0x%lx exceeds HHDM limit, falling back to DSDT",
                       (unsigned long)fadt->x_dsdt);
             if (fadt->header.length >= 44) {
                 dsdt_phys = fadt->dsdt;
@@ -300,8 +293,8 @@ static void process_fadt(const struct acpi_fadt *fadt) {
     }
 
     if (dsdt_phys != 0) {
-        if (dsdt_phys >= 0x100000000ULL) {
-            boot_warn("ACPI: DSDT physical address 0x%lx exceeds 4GB limit, skipping",
+        if (dsdt_phys >= hhdm_size) {
+            boot_warn("ACPI: DSDT physical address 0x%lx exceeds HHDM limit, skipping",
                       (unsigned long)dsdt_phys);
         } else {
             const struct acpi_sdt_hdr *dsdt = (const struct acpi_sdt_hdr *)P2V((uintptr_t)dsdt_phys);
@@ -311,6 +304,7 @@ static void process_fadt(const struct acpi_fadt *fadt) {
                 sig[4] = '\0';
                 boot_warn("ACPI: DSDT '%s' has invalid checksum or length, skipping", sig);
             } else {
+                s_dsdt = dsdt;
                 uint8_t typa = 0;
                 uint8_t typb = 0;
                 if (parse_s5(dsdt, &typa, &typb)) {
@@ -404,6 +398,7 @@ void acpi_init(const void *rsdp) {
     memset(&s_reset_reg, 0, sizeof(s_reset_reg));
     s_reset_val = 0;
     s_cpu_count = 0;
+    s_dsdt = NULL;
 
     if (rsdp != NULL) {
         const struct acpi_rsdp *r = (const struct acpi_rsdp *)rsdp;
@@ -425,10 +420,14 @@ void acpi_init(const void *rsdp) {
     memcpy(s_rsdp_oem, chosen_rsdp->oem_id, 6);
     s_rsdp_oem[6] = '\0';
 
+    uint64_t hhdm_size = vmm_hhdm_size();
+    if (!hhdm_size)
+        hhdm_size = 0x100000000ULL;
+
     bool use_xsdt = false;
     if (chosen_rsdp->revision >= 2 && chosen_rsdp->xsdt_address != 0) {
-        if (chosen_rsdp->xsdt_address >= 0x100000000ULL) {
-            boot_warn("ACPI: XSDT physical address 0x%lx exceeds 4GB limit, falling back to RSDT",
+        if (chosen_rsdp->xsdt_address >= hhdm_size) {
+            boot_warn("ACPI: XSDT physical address 0x%lx exceeds HHDM limit, falling back to RSDT",
                       (unsigned long)chosen_rsdp->xsdt_address);
         } else {
             const struct acpi_sdt_hdr *xsdt = (const struct acpi_sdt_hdr *)P2V((uintptr_t)chosen_rsdp->xsdt_address);
@@ -449,8 +448,8 @@ void acpi_init(const void *rsdp) {
             if (phys == 0) {
                 continue;
             }
-            if (phys >= 0x100000000ULL) {
-                boot_warn("ACPI: table physical address 0x%lx exceeds 4GB limit, skipping",
+            if (phys >= hhdm_size) {
+                boot_warn("ACPI: table physical address 0x%lx exceeds HHDM limit, skipping",
                           (unsigned long)phys);
                 continue;
             }
@@ -559,7 +558,10 @@ bool acpi_reset(void) {
 
     if (s_reset_reg.address_space == 0) {
         /* System Memory via P2V */
-        if (s_reset_reg.address >= 0x100000000ULL || s_reset_reg.address == 0) {
+        uint64_t hhdm_size = vmm_hhdm_size();
+        if (!hhdm_size)
+            hhdm_size = 0x100000000ULL;
+        if (s_reset_reg.address >= hhdm_size || s_reset_reg.address == 0) {
             return false;
         }
         volatile uint8_t *ptr = (volatile uint8_t *)P2V((uintptr_t)s_reset_reg.address);
@@ -617,4 +619,11 @@ const void *acpi_mcfg_table(uint32_t *len) {
         *len = s_mcfg->length;
     }
     return s_mcfg;
+}
+
+const struct acpi_sdt_hdr *acpi_dsdt(uint32_t *len) {
+    if (s_dsdt && len) {
+        *len = s_dsdt->length;
+    }
+    return s_dsdt;
 }

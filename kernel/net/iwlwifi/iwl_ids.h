@@ -52,8 +52,8 @@ static const struct iwl_idtab iwl_ids[] = {
     { 0x2725, FAM_AX210, "AX210" },
     { 0x2729, FAM_AX210, "AX211" },        /* Ma */
     { 0x272b, FAM_AX210, "AX211" },        /* Gl */
-    { 0x51f0, FAM_AX210, "AX211" },        /* So long latency */
-    { 0x51f1, FAM_AX210, "AX211" },
+    { 0x51f0, FAM_QU,    "AX201" },        /* So long latency / AX201 */
+    { 0x51f1, FAM_QU,    "AX201" },
     { 0x54f0, FAM_AX210, "AX211" },
     { 0x7a70, FAM_AX210, "AX211" },
     { 0x7af0, FAM_AX210, "AX211" },

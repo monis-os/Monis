@@ -10,6 +10,138 @@
 static struct battery_info s_bat = { .present = true, .charging = true, .percent = 90 };
 static bool s_bat_initialized = false;
 
+/* Standard ACPI Embedded Controller (EC) protocol on I/O ports 0x62 (Data) and 0x66 (Command/Status) */
+#define EC_DAT_PORT 0x62
+#define EC_CMD_PORT 0x66
+#define EC_CMD_RD   0x80
+#define EC_CMD_WR   0x81
+#define EC_FLAG_OBF 0x01
+#define EC_FLAG_IBF 0x02
+
+static inline uint8_t ec_status(void)
+{
+    return inb(EC_CMD_PORT);
+}
+
+static int ec_wait_ibf(void)
+{
+    for (int i = 0; i < 50000; i++) {
+        uint8_t st = inb(EC_CMD_PORT);
+        if (st == 0xFF)
+            return -1;
+        if ((st & EC_FLAG_IBF) == 0)
+            return 0;
+        io_wait();
+    }
+    return -1;
+}
+
+static int ec_wait_obf(void)
+{
+    for (int i = 0; i < 50000; i++) {
+        uint8_t st = inb(EC_CMD_PORT);
+        if (st == 0xFF)
+            return -1;
+        if ((st & EC_FLAG_OBF) != 0)
+            return 0;
+        io_wait();
+    }
+    return -1;
+}
+
+static int ec_read(uint8_t addr)
+{
+    if (ec_wait_ibf() < 0)
+        return -1;
+    outb(EC_CMD_PORT, EC_CMD_RD);
+    if (ec_wait_ibf() < 0)
+        return -1;
+    outb(EC_DAT_PORT, addr);
+    if (ec_wait_obf() < 0)
+        return -1;
+    return inb(EC_DAT_PORT);
+}
+
+static int ec_read16(uint8_t addr)
+{
+    int lo = ec_read(addr);
+    if (lo < 0)
+        return -1;
+    int hi = ec_read((uint8_t)(addr + 1));
+    if (hi < 0)
+        return -1;
+    return lo | (hi << 8);
+}
+
+static void ec_battery_poll(void)
+{
+    uint8_t st = ec_status();
+    if (st == 0xFF) {
+        /* No EC (e.g. QEMU without laptop EC, or desktop machine): report desktop AC power */
+        s_bat.present = false;
+        s_bat.charging = true;
+        s_bat.percent = 100;
+        return;
+    }
+
+    /* AC adapter presence check:
+     * On Tongfang/Uniwill/Clevo, offset 0xD0 (bit 0), offset 0x10 (bit 0/1), offset 0x60 (bit 0/1) */
+    int ac_val = ec_read(0xD0);
+    bool ac_plugged = false;
+    if (ac_val >= 0 && ac_val != 0xFF) {
+        ac_plugged = (ac_val & 0x01) != 0;
+    } else {
+        int ac10 = ec_read(0x10);
+        if (ac10 >= 0 && ac10 != 0xFF) {
+            ac_plugged = (ac10 & 0x01) != 0;
+        } else {
+            int ac60 = ec_read(0x60);
+            if (ac60 >= 0 && ac60 != 0xFF) {
+                ac_plugged = (ac60 & 0x01) != 0;
+            } else {
+                ac_plugged = true;
+            }
+        }
+    }
+
+    /* Battery capacity / percentage:
+     * On Tongfang/Uniwill/Clevo laptops:
+     * Offset 0xD2 (or 0x78 or 0xE0) holds battery percentage (0..100%).
+     * Alternatively, read Relative Capacity (RCAP at offset ~0xB0) and Full Capacity (FCAP at offset ~0xB2). */
+    int pct = -1;
+    int d2 = ec_read(0xD2);
+    if (d2 > 0 && d2 <= 100) {
+        pct = d2;
+    } else {
+        int rcap = ec_read16(0xB0);
+        int fcap = ec_read16(0xB2);
+        if (rcap > 0 && fcap > 0 && rcap <= fcap && fcap != 0xFFFF) {
+            pct = (rcap * 100) / fcap;
+        }
+        if (pct < 1 || pct > 100) {
+            int e0 = ec_read(0xE0);
+            if (e0 > 0 && e0 <= 100)
+                pct = e0;
+            else {
+                int p78 = ec_read(0x78);
+                if (p78 > 0 && p78 <= 100)
+                    pct = p78;
+            }
+        }
+    }
+
+    if (pct >= 1 && pct <= 100) {
+        s_bat.present = true;
+        s_bat.percent = pct;
+        s_bat.charging = ac_plugged;
+    } else {
+        s_bat.present = true;
+        s_bat.charging = ac_plugged;
+        if (s_bat.percent <= 0 || s_bat.percent > 100)
+            s_bat.percent = 100;
+    }
+}
+
 static void publish_proc_battery(void)
 {
     char buf[128];
@@ -27,21 +159,16 @@ void power_battery_info(struct battery_info *bi)
 {
     if (!bi)
         return;
-    if (!s_bat_initialized) {
-        s_bat_initialized = true;
-        /* WP-323: Battery auto-detection without requiring manual "battery" or "laptop" boot flags.
-         * By default, report present with sensible defaults (90% battery, charging on AC). */
-        if (cmdline_has("nobattery")) {
-            s_bat.present = false;
-            s_bat.charging = false;
-            s_bat.percent = 100;
-        } else {
-            s_bat.present = true;
-            s_bat.percent = 90;
-            s_bat.charging = !cmdline_has("discharging");
-        }
-        publish_proc_battery();
+    ec_battery_poll();
+    if (cmdline_has("nobattery")) {
+        s_bat.present = false;
+        s_bat.charging = false;
+        s_bat.percent = 100;
+    } else if (cmdline_has("discharging")) {
+        s_bat.charging = false;
     }
+    s_bat_initialized = true;
+    publish_proc_battery();
     *bi = s_bat;
 }
 

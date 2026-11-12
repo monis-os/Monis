@@ -68,18 +68,24 @@ void pci_write8(const struct pci_dev *d, uint8_t off, uint8_t v)
     outb((uint16_t)(0xCFC + (off & 3)), v);
 }
 
+static volatile uint8_t *s_ecam_buses[256];
+
 int pci_find_class(uint8_t cls, uint8_t sub, uint8_t prog_if, struct pci_dev *out, int max)
 {
+    pci_scan();
     int n = 0;
     for (int bus = 0; bus < 256; bus++) {
         for (int slot = 0; slot < 32; slot++) {
-            struct pci_dev d = { (uint8_t)bus, (uint8_t)slot, 0, 0, 0, 0, 0, 0, NULL };
+            struct pci_dev d = { (uint8_t)bus, (uint8_t)slot, 0, 0, 0, 0, 0, 0,
+                                 s_ecam_buses[bus] ? (s_ecam_buses[bus] + ((uint32_t)slot << 15)) : NULL };
             bool f0 = pci_read16(&d, 0x00) != 0xFFFF;
             if (!f0 && bus != 0 && slot != 0x14)
                 continue;
             int nfunc = (bus == 0 || slot == 0x14 || (f0 && (pci_read8(&d, 0x0E) & 0x80))) ? 8 : 1;
             for (int f = 0; f < nfunc; f++) {
                 d.func = (uint8_t)f;
+                if (s_ecam_buses[bus])
+                    d.ecam = s_ecam_buses[bus] + ((uint32_t)slot << 15) + ((uint32_t)f << 12);
                 uint16_t vendor = pci_read16(&d, 0x00);
                 if (vendor == 0xFFFF)
                     continue;
@@ -97,6 +103,13 @@ int pci_find_class(uint8_t cls, uint8_t sub, uint8_t prog_if, struct pci_dev *ou
     return n;
 }
 
+#define MAX_PCI 192
+static struct pci_info table[MAX_PCI];
+static int ntable;
+static bool scanned;
+
+static uint32_t s_dyn_bar0_alloc = 0xFE000000u;
+
 uint64_t pci_bar(const struct pci_dev *d, int index)
 {
     uint8_t off = (uint8_t)(0x10 + index * 4);
@@ -106,6 +119,35 @@ uint64_t pci_bar(const struct pci_dev *d, int index)
     uint64_t addr = lo & ~0xFull;
     if (((lo >> 1) & 3) == 2)
         addr |= (uint64_t)pci_read32(d, (uint8_t)(off + 4)) << 32;
+
+    if (index == 0 && addr == 0) {
+        uint64_t sz = pci_bar_size(d, 0);
+        if (sz > 0) {
+            uint32_t align = (uint32_t)sz;
+            if (align < 4096)
+                align = 4096;
+            s_dyn_bar0_alloc = (s_dyn_bar0_alloc + align - 1) & ~(align - 1);
+            uint32_t assigned = s_dyn_bar0_alloc;
+            s_dyn_bar0_alloc += align;
+
+            pci_write32(d, off, assigned);
+            if (((lo >> 1) & 3) == 2) {
+                pci_write32(d, (uint8_t)(off + 4), 0);
+            }
+            uint16_t cmd = pci_read16(d, 0x04);
+            pci_write16(d, 0x04, (uint16_t)(cmd | 0x0002)); /* enable PCI_COMMAND_MEMORY (bit 1) */
+            addr = assigned;
+
+            for (int i = 0; i < ntable; i++) {
+                if (table[i].dev.bus == d->bus && table[i].dev.slot == d->slot && table[i].dev.func == d->func) {
+                    table[i].bar[0] = assigned;
+                    break;
+                }
+            }
+            kprintf("pci: assigned dynamic BAR0 %02x:%02x.%x -> %#lx (size %#lx)\n",
+                    d->bus, d->slot, d->func, (unsigned long)assigned, (unsigned long)sz);
+        }
+    }
     return addr;
 }
 
@@ -145,11 +187,6 @@ void pci_enable_dma(const struct pci_dev *d)
 
 /* ---- hardware report ---- */
 
-#define MAX_PCI 192
-static struct pci_info table[MAX_PCI];
-static int ntable;
-static bool scanned;
-
 const char *pci_class_name(uint8_t cls, uint8_t sub)
 {
     switch (cls) {
@@ -186,25 +223,28 @@ static void add_function(const struct pci_dev *d, bool via_ecam)
     struct pci_info *e = &table[ntable++];
     memset(e, 0, sizeof *e);
     e->dev = *d;
-    e->dev.vendor = pci_read16(d, 0x00);
-    e->dev.device = pci_read16(d, 0x02);
+    if (!e->dev.ecam && s_ecam_buses[d->bus]) {
+        e->dev.ecam = s_ecam_buses[d->bus] + ((uint32_t)d->slot << 15) + ((uint32_t)d->func << 12);
+    }
+    e->dev.vendor = pci_read16(&e->dev, 0x00);
+    e->dev.device = pci_read16(&e->dev, 0x02);
     e->dev.class_code = (uint8_t)(cc >> 24);
     e->dev.subclass = (uint8_t)(cc >> 16);
     e->dev.prog_if = (uint8_t)(cc >> 8);
     e->rev = (uint8_t)cc;
     e->via_ecam = via_ecam;
-    e->hdr_type = pci_read8(d, 0x0E) & 0x7F;
+    e->hdr_type = pci_read8(&e->dev, 0x0E) & 0x7F;
     if (e->hdr_type == 0) {                              /* endpoint: has subsystem ids and six BARs */
-        uint32_t sub = pci_read32(d, 0x2C);
+        uint32_t sub = pci_read32(&e->dev, 0x2C);
         e->sub_vendor = (uint16_t)sub;
         e->sub_device = (uint16_t)(sub >> 16);
         for (int i = 0; i < 6; i++)
-            e->bar[i] = pci_read32(d, (uint8_t)(0x10 + 4 * i));
+            e->bar[i] = pci_read32(&e->dev, (uint8_t)(0x10 + 4 * i));
     } else if (e->hdr_type == 1) {                       /* PCI-PCI bridge: two BARs, bus numbers */
-        e->bar[0] = pci_read32(d, 0x10);
-        e->bar[1] = pci_read32(d, 0x14);
-        e->sec_bus = pci_read8(d, 0x19);
-        e->sub_bus = pci_read8(d, 0x1A);
+        e->bar[0] = pci_read32(&e->dev, 0x10);
+        e->bar[1] = pci_read32(&e->dev, 0x14);
+        e->sec_bus = pci_read8(&e->dev, 0x19);
+        e->sub_bus = pci_read8(&e->dev, 0x1A);
     }
 }
 
@@ -218,11 +258,59 @@ static bool seen_bdf(int bus, int slot, int func)
 
 static void apply_pcifake(void);
 
+/* ECAM pass (WP-295): the MCFG table lists memory windows where the whole 4 KiB config space of every
+ * function is mapped. Used at the start of pci_scan, or on demand, to catch all devices including
+ * functions that only the ECAM window answers for (such as CNVi 00:14.3). */
+int pci_scan_ecam(void)
+{
+    if (ecam_done)
+        return 0;
+    ecam_done = true;
+    uint32_t len = 0;
+    const uint8_t *m = acpi_mcfg_table(&len);
+    if (!m || len < 60)
+        return 0;
+    int added = 0;
+    for (uint32_t off = 44; off + 16 <= len; off += 16) {
+        uint64_t base = *(const uint64_t *)(m + off);
+        uint16_t seg = *(const uint16_t *)(m + off + 8);
+        int b0 = m[off + 10], b1 = m[off + 11];
+        if (seg != 0 || !base)
+            continue;
+        if (b1 > b0 + 31)
+            b1 = b0 + 31;
+        for (int bus = b0; bus <= b1; bus++) {
+            volatile uint8_t *w = s_ecam_buses[bus];
+            if (!w) {
+                w = mmio_map(base + ((uint64_t)bus << 20), 1u << 20);
+                if (!w)
+                    break;
+                s_ecam_buses[bus] = w;
+            }
+            for (int slot = 0; slot < 32; slot++)
+                for (int f = 0; f < 8; f++) {
+                    volatile uint8_t *cfg = w + ((uint32_t)slot << 15) + ((uint32_t)f << 12);
+                    uint16_t vid = *(volatile uint16_t *)cfg;
+                    if (vid == 0xFFFF || vid == 0 || seen_bdf(bus, slot, f))
+                        continue;
+                    struct pci_dev d = { (uint8_t)bus, (uint8_t)slot, (uint8_t)f, 0, 0, 0, 0, 0, cfg };
+                    add_function(&d, true);
+                    added++;
+                }
+        }
+    }
+    return added;
+}
+
 void pci_scan(void)
 {
     if (scanned)
         return;
     scanned = true;
+
+    /* Run ECAM pass first so devices (and dev.ecam pointers) are available early */
+    pci_scan_ecam();
+
     /* Port scan of every bus 0..255. A bridge's secondary bus is covered because every bus number is visited,
      * not only those the bridges announce (firmware may leave a bridge unconfigured). Functions 1..7 are
      * probed even when function 0 is absent, but only on buses where something already answered: the Wi-Fi
@@ -233,12 +321,20 @@ void pci_scan(void)
         bool busy = false;
         for (int slot = 0; slot < 32; slot++) {
             struct pci_dev d = { (uint8_t)bus, (uint8_t)slot, 0, 0, 0, 0, 0, 0, NULL };
+            if (s_ecam_buses[bus])
+                d.ecam = s_ecam_buses[bus] + ((uint32_t)slot << 15);
             bool f0 = pci_read16(&d, 0x00) != 0xFFFF;
             if (!f0 && !busy && bus != 0 && slot != 0x14)
                 continue;
             int nfunc = (bus == 0 || slot == 0x14) ? 8 : (f0 ? ((pci_read8(&d, 0x0E) & 0x80) ? 8 : 1) : 8);
             for (int f = 0; f < nfunc; f++) {
+                if (seen_bdf(bus, slot, f)) {
+                    busy = true;
+                    continue;
+                }
                 d.func = (uint8_t)f;
+                if (s_ecam_buses[bus])
+                    d.ecam = s_ecam_buses[bus] + ((uint32_t)slot << 15) + ((uint32_t)f << 12);
                 if (pci_read16(&d, 0x00) == 0xFFFF)
                     continue;
                 busy = true;
@@ -292,47 +388,7 @@ static void apply_pcifake(void)
     kprintf("pci: pcifake %02x:%02x.%x not found\n", bus, slot, func);
 }
 
-/* ECAM pass (WP-295): the MCFG table lists memory windows where the whole 4 KiB config space of every
- * function is mapped. Used when the port scan did not find the Wi-Fi card, or on demand, to catch a
- * function that only the ECAM window answers for. Bounded to 32 buses per window: every bus is one 1 MiB
- * mapping. MCFG entries start at offset 44: { u64 base, u16 segment, u8 start bus, u8 end bus, u32 rsvd }. */
-int pci_scan_ecam(void)
-{
-    pci_scan();
-    if (ecam_done)
-        return 0;
-    ecam_done = true;
-    uint32_t len = 0;
-    const uint8_t *m = acpi_mcfg_table(&len);
-    if (!m || len < 60)
-        return 0;
-    int added = 0;
-    for (uint32_t off = 44; off + 16 <= len; off += 16) {
-        uint64_t base = *(const uint64_t *)(m + off);
-        uint16_t seg = *(const uint16_t *)(m + off + 8);
-        int b0 = m[off + 10], b1 = m[off + 11];
-        if (seg != 0 || !base)
-            continue;
-        if (b1 > b0 + 31)
-            b1 = b0 + 31;
-        for (int bus = b0; bus <= b1; bus++) {
-            volatile uint8_t *w = mmio_map(base + ((uint64_t)bus << 20), 1u << 20);
-            if (!w)
-                break;
-            for (int slot = 0; slot < 32; slot++)
-                for (int f = 0; f < 8; f++) {
-                    volatile uint8_t *cfg = w + ((uint32_t)slot << 15) + ((uint32_t)f << 12);
-                    uint16_t vid = *(volatile uint16_t *)cfg;
-                    if (vid == 0xFFFF || vid == 0 || seen_bdf(bus, slot, f))
-                        continue;
-                    struct pci_dev d = { (uint8_t)bus, (uint8_t)slot, (uint8_t)f, 0, 0, 0, 0, 0, cfg };
-                    add_function(&d, true);
-                    added++;
-                }
-        }
-    }
-    return added;
-}
+
 
 int pci_count(void) { pci_scan(); return ntable; }
 
