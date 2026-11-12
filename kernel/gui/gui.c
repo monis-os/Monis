@@ -3157,8 +3157,10 @@ static void draw_status_sheet(struct surface *s)
     char bat_msg[64];
     if (bat.present) {
         ksnprintf(bat_msg, sizeof bat_msg, T("Battery: %d%% (%s)"), bat.percent, bat.charging ? T("Charging") : T("On battery"));
+    } else if (bat.charging) {
+        ksnprintf(bat_msg, sizeof bat_msg, T("Power: AC Connected"));
     } else {
-        ksnprintf(bat_msg, sizeof bat_msg, T("Battery: 100%% (AC power)"));
+        ksnprintf(bat_msg, sizeof bat_msg, T("Power: On Battery"));
     }
     uint32_t bcol = (bat.present && bat.percent <= 20) ? 0xF2706B : TEXT;
     text_draw(s, br.x + 40, br.y + (br.h - font_ui.line_h) / 2, &font_ui, bat_msg, bcol);

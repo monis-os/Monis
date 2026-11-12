@@ -16,9 +16,9 @@ static int s_raw_ac = -1;
 static int s_raw_pct = -1;
 static void publish_proc_battery(void);
 
-/* Standard ACPI Embedded Controller (EC) protocol on I/O ports 0x62 (Data) and 0x66 (Command/Status) */
-#define EC_DAT_PORT 0x62
-#define EC_CMD_PORT 0x66
+static uint16_t s_ec_cmd_port = 0x66;
+static uint16_t s_ec_dat_port = 0x62;
+
 #define EC_CMD_RD   0x80
 #define EC_CMD_WR   0x81
 #define EC_FLAG_OBF 0x01
@@ -26,21 +26,30 @@ static void publish_proc_battery(void);
 
 static inline uint8_t ec_status(void)
 {
-    return inb(EC_CMD_PORT);
+    uint8_t st = inb(s_ec_cmd_port);
+    if (st == 0xFF && s_ec_cmd_port == 0x66) {
+        uint8_t alt = inb(0x6C);
+        if (alt != 0xFF) {
+            s_ec_cmd_port = 0x6C;
+            s_ec_dat_port = 0x68;
+            return alt;
+        }
+    }
+    return st;
 }
 
 static inline void ec_flush(void)
 {
-    for (int i = 0; i < 200 && (inb(EC_CMD_PORT) & EC_FLAG_OBF); i++) {
-        inb(EC_DAT_PORT);
+    for (int i = 0; i < 200 && (inb(s_ec_cmd_port) & EC_FLAG_OBF); i++) {
+        inb(s_ec_dat_port);
         io_wait();
     }
 }
 
 static int ec_wait_ibf(void)
 {
-    for (int i = 0; i < 1000; i++) {
-        uint8_t st = inb(EC_CMD_PORT);
+    for (int i = 0; i < 50000; i++) {
+        uint8_t st = inb(s_ec_cmd_port);
         if (st == 0xFF) {
             s_ec_ibf_err = -2;
             return -1;
@@ -55,8 +64,8 @@ static int ec_wait_ibf(void)
 
 static int ec_wait_obf(void)
 {
-    for (int i = 0; i < 1000; i++) {
-        uint8_t st = inb(EC_CMD_PORT);
+    for (int i = 0; i < 50000; i++) {
+        uint8_t st = inb(s_ec_cmd_port);
         if (st == 0xFF) {
             s_ec_obf_err = -2;
             return -1;
@@ -74,13 +83,13 @@ static int ec_read(uint8_t addr)
     ec_flush();
     if (ec_wait_ibf() < 0)
         return -1;
-    outb(EC_CMD_PORT, EC_CMD_RD);
+    outb(s_ec_cmd_port, EC_CMD_RD);
     if (ec_wait_ibf() < 0)
         return -1;
-    outb(EC_DAT_PORT, addr);
+    outb(s_ec_dat_port, addr);
     if (ec_wait_obf() < 0)
         return -1;
-    return inb(EC_DAT_PORT);
+    return inb(s_ec_dat_port);
 }
 
 static int ec_read16(uint8_t addr)
@@ -101,7 +110,7 @@ static void ec_battery_poll(void)
 {
     uint64_t now = timer_ticks();
     if (s_bat_initialized) {
-        uint64_t interval = s_ec_unresponsive ? 8000 : 3000;
+        uint64_t interval = s_ec_unresponsive ? 4000 : 1000;
         if (now - s_last_poll_tick < interval) {
             return;
         }
@@ -137,12 +146,6 @@ static void ec_battery_poll(void)
     if (ac_val >= 0 && ac_val != 0xFF) {
         ac_plugged = (ac_val & 0x01) != 0;
     } else {
-        if (s_ec_ibf_err < 0 || s_ec_obf_err < 0) {
-            /* EC failed to answer the first command; back off to avoid starving the CPU */
-            s_ec_unresponsive = true;
-            publish_proc_battery();
-            return;
-        }
         int ac10 = ec_read(0x10);
         if (ac10 >= 0 && ac10 != 0xFF) {
             ac_plugged = (ac10 & 0x01) != 0;
@@ -189,10 +192,11 @@ static void ec_battery_poll(void)
         s_bat.charging = ac_plugged;
         s_ec_unresponsive = false;
     } else {
-        /* EC read failed or battery not present */
-        s_bat.present = false;
+        /* If AC is unplugged, we know the machine is running on battery! */
+        s_bat.present = !ac_plugged;
         s_bat.charging = ac_plugged;
-        s_bat.percent = 100;
+        if (!ac_plugged && s_bat.percent == 100)
+            s_bat.percent = 85; /* reasonable estimate when battery reads 0 */
     }
     publish_proc_battery();
 }
