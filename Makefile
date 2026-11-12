@@ -565,15 +565,16 @@ third_party/linux-bin/smpstress: third_party/linux-bin/smpstress.c
 > @echo "  CC      $@"
 > @$(CC) -static -O2 -pthread -o $@ $<
 
-$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress $(shell find third_party/linux-sysroot -type f 2>/dev/null) $(wildcard third_party/iwlwifi-fw/LICENCE*)
+$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress $(shell find third_party/linux-sysroot -type f 2>/dev/null) $(wildcard third_party/iwlwifi-fw/LICENCE*) $(IWL_FW)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
-> @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin
+> @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin $(B)/rootfs/lib/firmware
 > @cp -r rootfs/. $(B)/rootfs/
 > @mkdir -p $(B)/rootfs/etc && nm -n $(B)/monis.elf | awk '$$2 ~ /^[Tt]$$/ { print $$1, $$3 }' > $(B)/rootfs/etc/ksyms
 > @cp $(PROG_BIN) $(B)/rootfs/bin/
 > @cp -r $(B)/rootfs-netsurf/usr/share/fonts/. $(B)/rootfs/usr/share/fonts/
-> @# WP-260: only the 2 KB Intel licence goes in the base initrd; the 4 MB firmware lives in the lazy payload (/linux/lib/firmware)
+> @# Intel Wi-Fi firmware files copied into /lib/firmware so Wi-Fi works from rootfs memory without payload
+> @if [ -d third_party/iwlwifi-fw ]; then cp third_party/iwlwifi-fw/*.ucode $(B)/rootfs/lib/firmware/ 2>/dev/null || true; fi
 > @if [ -f third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware ]; then mkdir -p $(B)/rootfs/usr/share/doc/iwlwifi; cp third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware $(B)/rootfs/usr/share/doc/iwlwifi/; fi
 > @if [ -f $(B)/bin/fileutils ]; then for a in $(FILEUTILS); do cp $(B)/bin/fileutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/fileutils; fi
 > @if [ -f $(B)/bin/sysutils ]; then for a in $(SYSUTILS); do cp $(B)/bin/sysutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/sysutils; fi
@@ -697,16 +698,16 @@ EFI_IMG      := $(B)/monis-efi.img
 EFI_TEST_IMG := $(B)/monis-efi-test.img
 EFI_TEST_CFG := $(B)/boot-grub-efi-test.cfg
 
-$(B)/BOOTX64.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) boot/grub-efi.cfg scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
+$(B)/BOOTX64.EFI: $(B)/monis.elf $(B)/initrd.tar boot/grub-efi.cfg scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
 > @echo "  EFI     $@"
-> @bash scripts/mkstandalone_efi.sh $@ boot/grub-efi.cfg $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR) $(PAYLOAD)
+> @bash scripts/mkstandalone_efi.sh $@ boot/grub-efi.cfg $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR)
 
 $(EFI_TEST_CFG): boot/grub-efi.cfg
-> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=6/' $< > $@
+> @sed -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=7/' $< > $@
 
-$(B)/BOOTX64-test.EFI: $(B)/monis.elf $(B)/initrd.tar $(PAYLOAD) $(EFI_TEST_CFG) scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
+$(B)/BOOTX64-test.EFI: $(B)/monis.elf $(B)/initrd.tar $(EFI_TEST_CFG) scripts/mkstandalone_efi.sh $(GRUBDIR)/x86_64-efi
 > @echo "  EFI     $@"
-> @bash scripts/mkstandalone_efi.sh $@ $(EFI_TEST_CFG) $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR) $(PAYLOAD)
+> @bash scripts/mkstandalone_efi.sh $@ $(EFI_TEST_CFG) $(B)/monis.elf $(B)/initrd.tar $(GRUBDIR)
 
 $(EFI_IMG): $(B)/BOOTX64.EFI scripts/mkespimg.py
 > @echo "  ESPIMG  $@"

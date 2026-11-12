@@ -242,8 +242,11 @@ static bool status_closing;
 static uint64_t status_close_t0;
 /* Status sheet slider values, 0..1000 (kernel code has no SSE/FPU access,
  * so these are fixed-point rather than float). */
-static int brightness_level = 800;             /* Display brightness slider (200..1000) */
+static int brightness_level = 800;             /* Display brightness slider (150..1000) */
 static int date_format = DATE_FMT_MDY;         /* Global / settings date format (WP-315) */
+static bool shutdown_dialog_active = false;
+static uint64_t shutdown_dialog_t0 = 0;
+static int shutdown_target_action = 1;         /* 0 restart, 1 shutdown */
 
 /* ---- toasts (docs/design/rail.md #5) ---- */
 #define MAX_TOASTS   4
@@ -271,7 +274,7 @@ static bool kmenu_is_open(void);
 static void kmenu_toggle(void);
 static void kmenu_char(uint32_t cp);
 static bool alttab_is_open(void);
-bool gui_menu_open(void) { return kmenu_is_open() || cmdbar_open || alttab_is_open(); }
+bool gui_menu_open(void) { return shutdown_dialog_active || kmenu_is_open() || cmdbar_open || alttab_is_open(); }
 
 static void add_damage(struct rect r)
 {
@@ -1347,7 +1350,7 @@ static void power_wait_sound(uint64_t t0)
         hlt();
 }
 
-static void power_action(int which)
+static void power_action_execute(int which)
 {
     audio_sound(SND_SHUTDOWN);                  /* WP-293: starts now, plays while the files are saved */
     uint64_t snd_t0 = timer_ticks();
@@ -1365,6 +1368,32 @@ static void power_action(int which)
     cli();
     for (;;)
         hlt();
+}
+
+static struct rect shutdown_dialog_rect(void)
+{
+    int dw = 380, dh = 180;
+    return (struct rect){ (W - dw) / 2, (H - dh) / 2, dw, dh };
+}
+
+static struct rect shutdown_abort_btn_rect(void)
+{
+    struct rect dr = shutdown_dialog_rect();
+    int bw = 120, bh = 36;
+    return (struct rect){ dr.x + (dr.w - bw) / 2, dr.y + dr.h - bh - 24, bw, bh };
+}
+
+static void kmenu_close(void);
+
+static void power_action(int which)
+{
+    shutdown_dialog_active = true;
+    shutdown_dialog_t0 = timer_ticks();
+    shutdown_target_action = which;
+    set_status(false);
+    if (kmenu_is_open())
+        kmenu_close();
+    add_damage((struct rect){ 0, 0, W, H });
 }
 
 static void launch_terminal_cmd(const char *cmd)
@@ -1462,6 +1491,13 @@ static void alttab_close(bool commit);
 static void kmenu_key(int key);
 void gui_menu_key(int key)
 {
+    if (shutdown_dialog_active) {
+        if (key == MENU_KEY_ESC || key == 27) {
+            shutdown_dialog_active = false;
+            add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
     if (alttab_is_open()) {
         switch (key) {
         case MENU_KEY_LEFT: case MENU_KEY_UP:    gui_alttab(-1); break;
@@ -2258,16 +2294,16 @@ static void draw_lock_screen(struct surface *s, bool with_logo)
  *                         red trail + wind streaks for 1150 ms (breeze 0.39)
  * boot_chime.wav starts at t0, boot_whoosh.wav at the fly step (scripts/bootsound/render.py).
  * Pure black background, full logo core (maroon + white) centred, box = 160/300 of the screen height. */
-/* Accelerated boot splash animation: swift ~1000ms transition into interactive desktop */
-#define BOOT_NOTE_MS   100
-#define BOOT_POP_MS    120
-#define BOOT_FADE_AT   360
-#define BOOT_FADE_MS   180
-#define BOOT_FLY_AT    540
-#define BOOT_FLY_MS    460
-#define BOOT_BREEZE_MS 460
+/* Restored audio-synced boot animation */
+#define BOOT_NOTE_MS   451
+#define BOOT_POP_MS    400
+#define BOOT_FADE_AT   (3 * BOOT_NOTE_MS + 1200)
+#define BOOT_FADE_MS   700
+#define BOOT_FLY_AT    (3 * BOOT_NOTE_MS + 1800)
+#define BOOT_FLY_MS    900
+#define BOOT_BREEZE_MS 1150
 #define BOOT_END       (BOOT_FLY_AT + BOOT_BREEZE_MS)
-#define BOOT_AUDIO_WAIT_MS 250
+#define BOOT_AUDIO_WAIT_MS 1500
 #define BOOT_NPART     10                     /* round(26 * 0.39) */
 #define Q16 65536
 
@@ -2745,9 +2781,7 @@ static void draw_rail(struct surface *s)
     struct battery_info bat;
     power_battery_info(&bat);
 
-    int vy = bat.present ? sr.y + 8 : sr.y + 14;
-
-    /* 1. Silent responsive Wi-Fi status icon (sharp, enlarged ICON_32) */
+    /* 1. Silent responsive Wi-Fi status icon */
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     wifi_ctl(WIFI_STATUS, &wst, 1);
@@ -2770,40 +2804,16 @@ static void draw_rail(struct surface *s)
         wifi_icon = ICON_WIFI0;
         wifi_col = TEXT_FAINT;
     }
-    gfx_image_tint(s, rw / 2 - 24, vy, &icons[wifi_icon][ICON_32], wifi_col, 255);
 
-    /* 2. Responsive dynamic speaker icon */
-    {
-        struct audio_info ai;
-        audio_get_info(&ai);
-        bool mute = audio_muted() || ai.state == AUDIO_S_NONE;
-        int vol = mute ? 0 : audio_master();
-        int vx = rw / 2 + 3;
-        draw_speaker(s, vx, vy + 2, vol, mute, icon_col);
-    }
+    struct audio_info ai;
+    audio_get_info(&ai);
+    bool mute = audio_muted() || ai.state == AUDIO_S_NONE;
+    int vol = mute ? 0 : audio_master();
 
-    /* 3. Responsive dynamic battery icon and percentage text (bolder, high contrast) */
-    if (bat.present) {
-        int bat_w = 24;
-        char pct_str[8];
-        ksnprintf(pct_str, sizeof pct_str, "%d%%", bat.percent);
-        int txt_w = text_width(&font_ui_bold, pct_str);
-        int total_w = bat_w + 4 + txt_w;
-        int bx = (rw - total_w) / 2;
-        if (bx < 1) bx = 1;
-        int by = sr.y + 34;
-        draw_battery(s, bx, by, bat.percent, bat.charging, icon_col);
-        text_draw_center(s, (struct rect){ bx + bat_w + 4, by - 2, txt_w, font_ui_bold.line_h },
-                         &font_ui_bold, pct_str, bat.percent <= 20 ? 0xF2706B : (hv ? TEXT_HI : 0xE2E8F0));
-    }
-
-    /* 4. Single-line bold clock (14:32) and date display (MM/DD/YYYY) with high legibility */
     struct rtc_time tm;
     rtc_to_time(rtc_local_now(), &tm);
     char timestr[16];
     ksnprintf(timestr, sizeof timestr, "%02u:%02u", tm.hour, tm.minute);
-    int ty = bat.present ? sr.y + 56 : sr.y + 48;
-    text_draw_center(s, (struct rect){ 0, ty, rw, font_ui_bold.line_h }, &font_ui_bold, timestr, TEXT_HI);
 
     char datestr[32];
     int yr = tm.year;
@@ -2823,8 +2833,33 @@ static void draw_rail(struct surface *s)
         else
             ksnprintf(datestr, sizeof datestr, "%02u/%02u/%02u", tm.month, tm.day, y2);
     }
-    int dy = bat.present ? sr.y + 82 : sr.y + 78;
-    text_draw_center(s, (struct rect){ 0, dy, rw, font_ui.line_h }, &font_ui, datestr, 0xCBD5E1);
+
+    if (bat.present) {
+        /* sr.y + 6: Wi-Fi (left, 16px) + Speaker (right, 16px) in a neat row */
+        gfx_image_tint(s, rw / 2 - 19, sr.y + 6, &icons[wifi_icon][ICON_16], wifi_col, 255);
+        draw_speaker(s, rw / 2 + 3, sr.y + 6, vol, mute, icon_col);
+
+        /* sr.y + 28: Centered battery capsule (24x12 px outline, rounded corners, nub on right) */
+        int bx = (rw - 24) / 2;
+        draw_battery(s, bx, sr.y + 28, bat.percent, bat.charging, icon_col);
+
+        /* sr.y + 44: Centered bold battery percentage text: e.g. "90%", colored green (0x4ADE80) or red (0xF2706B if <= 20%) */
+        char pct_str[8];
+        ksnprintf(pct_str, sizeof pct_str, "%d%%", bat.percent);
+        uint32_t pct_col = bat.percent <= 20 ? 0xF2706B : 0x4ADE80;
+        text_draw_center(s, (struct rect){ 0, sr.y + 44, rw, font_ui_bold.line_h }, &font_ui_bold, pct_str, pct_col);
+
+        /* sr.y + 66: Centered bold time: "14:32" in font_ui_bold */
+        text_draw_center(s, (struct rect){ 0, sr.y + 66, rw, font_ui_bold.line_h }, &font_ui_bold, timestr, TEXT_HI);
+
+        /* sr.y + 88: Centered date: "12/11/2026" in font_ui */
+        text_draw_center(s, (struct rect){ 0, sr.y + 88, rw, font_ui.line_h }, &font_ui, datestr, 0xCBD5E1);
+    } else {
+        gfx_image_tint(s, rw / 2 - 19, sr.y + 14, &icons[wifi_icon][ICON_16], wifi_col, 255);
+        draw_speaker(s, rw / 2 + 3, sr.y + 14, vol, mute, icon_col);
+        text_draw_center(s, (struct rect){ 0, sr.y + 48, rw, font_ui_bold.line_h }, &font_ui_bold, timestr, TEXT_HI);
+        text_draw_center(s, (struct rect){ 0, sr.y + 78, rw, font_ui.line_h }, &font_ui, datestr, 0xCBD5E1);
+    }
 }
 
 /* The Status sheet (docs/design/rail.md #5): "slides out from the rail
@@ -2834,7 +2869,7 @@ static void draw_rail(struct surface *s)
 #define STATUS_PAD  16
 static struct rect status_sheet_rect(void)
 {
-    int h = 306;                                 /* WP-273: follows the content (tiles, 2 sliders, 3 buttons) */
+    int h = 338;                                 /* Follows the content (tiles, 2 sliders, battery row, 3 buttons) */
     int y = H - RAIL_STATUS_H - h - 8;
     if (y < 8)
         y = 8;
@@ -2852,7 +2887,8 @@ static struct rect status_tile_rect(int i)       /* three 92x66 tiles, gap 6 */
 }
 static struct rect status_sound_slider(void) { return status_row(115, 18); }
 static struct rect status_disp_slider(void)  { return status_row(165, 18); }
-static struct rect status_power_row(int i)   { return status_row(198 + i * 34, 28); }
+static struct rect status_battery_row(void)  { return status_row(195, 24); }
+static struct rect status_power_row(int i)   { return status_row(226 + i * 34, 28); }
 
 static bool airplane_mode;                       /* in memory only: Wi-Fi radio switched off */
 static char status_hint[56];                     /* a short note above the sheet ("Not supported yet") */
@@ -2911,9 +2947,10 @@ static void slider_set_from_mouse(int index, int x)
         audio_set_master((v + 5) / 10);
         add_damage(rail_status_rect());
     } else {
-        brightness_level = clampi(v, 200, 1000);
+        brightness_level = clampi(v, 150, 1000);
         fb_set_brightness(brightness_level);
         add_damage((struct rect){ 0, 0, W, H });
+        fb_blit((struct rect){ 0, 0, W, H });
     }
 }
 
@@ -3101,6 +3138,23 @@ static void draw_status_sheet(struct surface *s)
     struct rect dr = status_disp_slider();
     dr.x += dx;
     draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
+
+    struct battery_info bat;
+    power_battery_info(&bat);
+    struct rect br = status_battery_row();
+    br.x += dx;
+    gfx_rrect(s, br.x, br.y, br.w, br.h, 12, RAISED_BG, 180);
+    int bpct = bat.present ? bat.percent : 100;
+    bool bchg = bat.present ? bat.charging : true;
+    draw_battery(s, br.x + 10, br.y + (br.h - 12) / 2, bpct, bchg, TEXT);
+    char bat_msg[64];
+    if (bat.present) {
+        ksnprintf(bat_msg, sizeof bat_msg, T("Battery: %d%% (%s)"), bat.percent, bat.charging ? T("Charging") : T("On battery"));
+    } else {
+        ksnprintf(bat_msg, sizeof bat_msg, T("Battery: 100%% (AC power)"));
+    }
+    uint32_t bcol = (bat.present && bat.percent <= 20) ? 0xF2706B : TEXT;
+    text_draw(s, br.x + 40, br.y + (br.h - font_ui.line_h) / 2, &font_ui, bat_msg, bcol);
 
     static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
     static const char *const power_labels[3] = { N_("Lock"), N_("Restart"), N_("Shut down") };
@@ -3333,6 +3387,34 @@ static struct rect cursor_rect(void)
     return (struct rect){ mx - c->hx, my - c->hy, c->w, c->h };
 }
 
+static void draw_shutdown_dialog(struct surface *s)
+{
+    struct rect dr = shutdown_dialog_rect();
+    gfx_shadow(s, dr.x, dr.y + 4, dr.w, dr.h, 14, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
+    gfx_rrect(s, dr.x, dr.y, dr.w, dr.h, 14, THEME_SURFACE_OVERLAY, 240);
+    gfx_rrect_outline(s, dr.x, dr.y, dr.w, dr.h, 14, THEME_LINE, 200);
+
+    const char *title = shutdown_target_action == 0 ? T("Restarting Monis...") : T("Shutting down Monis...");
+    int tw = text_width(&font_ui_bold, title);
+    text_draw(s, dr.x + (dr.w - tw) / 2, dr.y + 28, &font_ui_bold, title, TEXT_HI);
+
+    int remaining = 4 - (int)((timer_ticks() - shutdown_dialog_t0) / 1000);
+    if (remaining < 1)
+        remaining = 1;
+    char msg[64];
+    ksnprintf(msg, sizeof msg, shutdown_target_action == 0 ? T("Restarting in %d seconds...") : T("Shutting down in %d seconds..."), remaining);
+    int mw = text_width(&font_ui, msg);
+    text_draw(s, dr.x + (dr.w - mw) / 2, dr.y + 68, &font_ui, msg, TEXT_DIM);
+
+    struct rect br = shutdown_abort_btn_rect();
+    bool hover = (hot.kind == T_MENU_ACTION && hot.index == 999) || (mx >= br.x && mx < br.x + br.w && my >= br.y && my < br.y + br.h);
+    gfx_rrect(s, br.x, br.y, br.w, br.h, CTRL_RADIUS, hover ? ACCENT : RAISED_BG, hover ? 255 : 220);
+    gfx_rrect_outline(s, br.x, br.y, br.w, br.h, CTRL_RADIUS, hover ? ACCENT : THEME_LINE, 220);
+    const char *btn_text = T("Abort");
+    int bw = text_width(&font_ui_bold, btn_text);
+    text_draw(s, br.x + (br.w - bw) / 2, br.y + (br.h - font_ui_bold.line_h) / 2, &font_ui_bold, btn_text, hover ? ACCENT_INK : TEXT_HI);
+}
+
 static void compose_inner(struct rect r)
 {
     back->clip = r;
@@ -3395,6 +3477,8 @@ static void compose_inner(struct rect r)
     draw_osd(back);
     draw_kmenu(back);
     draw_alttab(back);
+    if (shutdown_dialog_active)
+        draw_shutdown_dialog(back);
     struct rect cr = cursor_rect();
     gfx_image(back, cr.x, cr.y, cursor_img(), 255);
     back->clip = (struct rect){ 0, 0, W, H };
@@ -3413,6 +3497,12 @@ static void compose(struct rect r)
 static struct target hit_test(int x, int y)
 {
     struct target t = { T_NONE, -1, 0, 0, { 0, 0, 0, 0 } };
+    if (shutdown_dialog_active) {
+        struct rect br = shutdown_abort_btn_rect();
+        if (rect_contains(br, x, y))
+            return (struct target){ T_MENU_ACTION, 999, 0, 0, br };
+        return (struct target){ T_MENU_ACTION, 998, 0, 0, shutdown_dialog_rect() };
+    }
     if (kmenu.open && rect_contains(kmenu_rect(), x, y)) {
         if (kmenu.mode == KMENU_MODE_CINNAMON) {
             for (int i = 0; i < 4; i++) {
@@ -3588,6 +3678,11 @@ static void update_hover(void)
 
 static void click(void)
 {
+    if (shutdown_dialog_active) {
+        shutdown_dialog_active = false;
+        add_damage((struct rect){ 0, 0, W, H });
+        return;
+    }
     struct target t = hit_test(mx, my);
     uint64_t now = timer_ticks();
     bool dbl = same_target(t, last_click) && now - last_click_tick < DBLCLICK_MS;
@@ -3838,7 +3933,8 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         }
     } else if (slider_drag >= 0 && down) {
         slider_set_from_mouse(slider_drag, mx);
-        add_damage(status_sheet_rect());
+        if (slider_drag == 0)
+            add_damage(status_sheet_rect());
     } else if (drag_mode == DRAG_RESIZE && down) {
         struct rect r = drag_start;
         int ddx = mx - drag_mx, ddy = my - drag_my;
@@ -3912,6 +4008,16 @@ void gui_tick(void)
             add_damage(cmdbar_rect());
     }
     bool animating = false;
+    if (shutdown_dialog_active) {
+        if (now - shutdown_dialog_t0 >= 4000) {
+            shutdown_dialog_active = false;
+            power_action_execute(shutdown_target_action);
+            return;
+        } else {
+            animating = true;
+            add_damage(shutdown_dialog_rect());
+        }
+    }
     if (cursor_shape == CURSOR_WAIT) {
         animating = true;
         add_damage(cursor_rect());

@@ -920,7 +920,7 @@ static int stage_pci(const struct pci_info *e)
         ilog("PCI power state D%u", pmcsr & 3);
         if (pmcsr & 3) {
             pci_write16(p, pm + 4, pmcsr & ~3);
-            mdelay(10);
+            mdelay(20);
         }
     }
     pci_write8(p, 0x41, 0);                            /* PCI_CFG_RETRY_TIMEOUT: the hardware wants it 0 */
@@ -939,6 +939,7 @@ static int stage_pci(const struct pci_info *e)
         fail("mmio_map(%#lx, %#lx) failed", (unsigned long)bar, (unsigned long)size);
         return -1;
     }
+    wr(CSR_UCODE_GP1_CLR, UCODE_SW_BIT_RFKILL);
     ilog("registers mapped at %p", (void *)g.regs);
     note("BAR0 %#lx size %#lx", (unsigned long)bar, (unsigned long)size);
     return 0;
@@ -1038,7 +1039,7 @@ static int stage_firmware(void)
             continue;
         strlcpy(g.fwfile, names[order[i]], sizeof g.fwfile);
         ilog("firmware file %s, %lu bytes%s", path, (unsigned long)fwlen, i > 0 ? " (NOT the first choice)" : "");
-        note("%s, %lu bytes", g.fwfile, (unsigned long)fwlen);
+        note("firmware loaded: %s (%lu bytes)", g.fwfile, (unsigned long)fwlen);
     }
     g.fw_err = err;
     if (!fwbuf) {

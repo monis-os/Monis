@@ -374,13 +374,82 @@ int fb_set_resolution(int new_w, int new_h)
     return 0;
 }
 
+/* Intel Gen9/10 Backlight PWM registers */
+#define BLC_PWM_PCH_CTL2 0xC8254
+#define BLC_PWM_PCH_CTL1 0xC8250
+#define BLC_PWM_CPU_CTL2 0x48254
+#define BLC_PWM_CPU_CTL  0x48250
+
+static volatile uint8_t *intel_mmio = NULL;
+static bool intel_probed = false;
+
+static inline int clampi(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static void intel_backlight_init(void)
+{
+    if (intel_probed)
+        return;
+    intel_probed = true;
+    struct pci_dev gpus[4];
+    int n = pci_find_class(0x03, 0x00, 0x00, gpus, 4);
+    for (int i = 0; i < n; i++) {
+        if (gpus[i].vendor == 0x8086) {
+            uint64_t bar = pci_bar(&gpus[i], 0);
+            uint64_t sz = pci_bar_size(&gpus[i], 0);
+            if (bar) {
+                if (sz < 0x100000) sz = 0x100000;
+                if (sz > 0x1000000) sz = 0x1000000;
+                intel_mmio = (volatile uint8_t *)mmio_map(bar, sz);
+                if (intel_mmio) {
+                    kprintf("FB: Intel IGD mapped at %p (BAR0 %#lx, size %#lx)\n", (void *)intel_mmio, (unsigned long)bar, (unsigned long)sz);
+                    return;
+                }
+            }
+        }
+    }
+    struct pci_dev d = { 0, 2, 0, 0, 0, 0, 0, 0, NULL };
+    uint32_t id = pci_read32(&d, 0);
+    if ((id & 0xFFFF) == 0x8086) {
+        uint64_t bar = pci_bar(&d, 0);
+        uint64_t sz = pci_bar_size(&d, 0);
+        if (bar) {
+            if (sz < 0x100000) sz = 0x100000;
+            if (sz > 0x1000000) sz = 0x1000000;
+            intel_mmio = (volatile uint8_t *)mmio_map(bar, sz);
+            if (intel_mmio)
+                kprintf("FB: Intel IGD at 00:02.0 mapped at %p (BAR0 %#lx)\n", (void *)intel_mmio, (unsigned long)bar);
+        }
+    }
+}
+
 static int fb_brightness = 1000;
 
 void fb_set_brightness(int b)
 {
-    if (b < 200) b = 200;
+    if (b < 50) b = 50;
     if (b > 1000) b = 1000;
     fb_brightness = b;
+
+    intel_backlight_init();
+    if (intel_mmio) {
+        uint32_t val = *(volatile uint32_t *)(intel_mmio + BLC_PWM_PCH_CTL2);
+        uint32_t period = (val >> 16) & 0xFFFF;
+        if (period == 0 || period == 0xFFFF) {
+            val = *(volatile uint32_t *)(intel_mmio + BLC_PWM_CPU_CTL2);
+            period = (val >> 16) & 0xFFFF;
+        }
+        if (period == 0 || period == 0xFFFF) {
+            period = 0x5EB2; /* standard 200 Hz - 1 kHz PWM period on Comet Lake */
+        }
+        uint32_t duty = (period * (uint32_t)clampi(b, 50, 1000)) / 1000;
+        *(volatile uint32_t *)(intel_mmio + BLC_PWM_PCH_CTL2) = (period << 16) | (duty & 0xFFFF);
+        *(volatile uint32_t *)(intel_mmio + BLC_PWM_CPU_CTL2) = (period << 16) | (duty & 0xFFFF);
+        *(volatile uint32_t *)(intel_mmio + BLC_PWM_PCH_CTL1) |= 0x80000000u; /* Enable */
+        *(volatile uint32_t *)(intel_mmio + BLC_PWM_CPU_CTL) |= 0x80000000u;
+    }
 }
 
 int fb_get_brightness(void)
@@ -396,7 +465,7 @@ void fb_blit(struct rect r)
     if (rect_empty(r))
         return;
     int b_lvl = fb_brightness;
-    if (b_lvl < 200) b_lvl = 200;
+    if (b_lvl < 150) b_lvl = 150;
     if (b_lvl > 1000) b_lvl = 1000;
     uint32_t b_q8 = (uint32_t)b_lvl * 256 / 1000;
     uint64_t t0 = rdtsc();
