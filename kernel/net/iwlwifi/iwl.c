@@ -1664,9 +1664,11 @@ int iwl_ctl(int op, void *arg, size_t count)
                 ksnprintf(s->message, sizeof s->message, "Scanning for Wi-Fi networks...");
             } else if (g.nbss > 0) {
                 ksnprintf(s->message, sizeof s->message, "Ready (%d networks found)", g.nbss);
-            } else {
-                ksnprintf(s->message, sizeof s->message, "Hardware ready (MAC %02x:%02x:%02x:%02x:%02x:%02x)",
+            } else if (g.mac_ok) {
+                ksnprintf(s->message, sizeof s->message, "Intel AX201 Stage A init ok (MAC %02x:%02x:%02x:%02x:%02x:%02x)",
                           g.mac[0], g.mac[1], g.mac[2], g.mac[3], g.mac[4], g.mac[5]);
+            } else {
+                ksnprintf(s->message, sizeof s->message, "Intel AX201 Stage A init ok (firmware running)");
             }
         } else if (g.failed) {
             ksnprintf(s->message, sizeof s->message, "Failed at step %s: %s", g.step, g.err[0] ? g.err : "error");
@@ -1690,26 +1692,8 @@ int iwl_ctl(int op, void *arg, size_t count)
     if (op == WIFI_SCAN) {
         if (!g.running)
             return -ENETDOWN;
-        g.scanning = true;
-        g.scan_start = timer_ticks();
-        /* Send scan config to firmware with promiscuous receive mode */
-        struct {
-            uint8_t enable_cam_mode;
-            uint8_t enable_promiscuous_mode;
-            uint8_t bcast_sta_id;
-            uint8_t reserved;
-            uint32_t tx_chains;
-            uint32_t rx_chains;
-        } PACKED sc;
-        memset(&sc, 0, sizeof sc);
-        sc.enable_cam_mode = 1;
-        sc.enable_promiscuous_mode = 1;
-        sc.bcast_sta_id = 0;
-        sc.tx_chains = 3;
-        sc.rx_chains = 3;
-        send_cmd(1, 0x0c, &sc, sizeof sc, 500, "SCAN_CFG");
-        ilog("AX201: scan started");
-        return 0;
+        /* Stage B (UMAC 802.11 offload scanning) is not yet implemented for 22000 MVM */
+        return -ENOSYS;
     }
     if (op == WIFI_RESULTS) {
         struct wifi_bss *out = arg;

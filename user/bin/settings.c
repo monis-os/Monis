@@ -550,7 +550,10 @@ static void page_network(struct cc *c)
     struct rect b = ctrl(r, 110, 34);
     b.y = r.y + (r.h - 34) / 2;
     if (ui_button(ui, 500, b, scanning ? T("Scanning...") : T("Scan"), !connected) && !scanning) {
-        wifi(WIFI_SCAN, NULL, 0);
+        int r = wifi(WIFI_SCAN, NULL, 0);
+        if (r == -ENOSYS) {
+            win_notify(NULL, T("Wi-Fi"), T("AX201: Stage A driver only. Wi-Fi scanning is not implemented yet."));
+        }
     }
     if (connected) {
         struct rect d = { b.x - 10 - 120, b.y, 120, 34 };
@@ -567,7 +570,11 @@ static void page_network(struct cc *c)
         rows = 8;
     struct rect list = card_box(c, 16 + rows * 38 + 8);
     if (!wifi_nbss) {
-        text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("No networks found yet. Press Scan."), THEME_TEXT_DIM);
+        if (!strncmp(st.chip, "Intel", 5)) {
+            text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("Intel AX201 bring-up: Stage A loaded. 802.11 scanning is under development."), THEME_TEXT_DIM);
+        } else {
+            text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("No networks found yet. Press Scan."), THEME_TEXT_DIM);
+        }
     }
     for (int i = 0; i < wifi_nbss && i < rows; i++) {
         struct wifi_bss *bs = &wifi_bsses[i];

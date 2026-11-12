@@ -7,7 +7,7 @@
 #include "fs.h"
 #include "lib.h"
 
-static struct battery_info s_bat = { .present = false, .charging = true, .percent = 100 };
+static struct battery_info s_bat = { .present = false, .charging = false, .percent = -1 };
 static bool s_bat_initialized = false;
 static uint8_t s_ec_status = 0;
 static int s_ec_ibf_err = 0;
@@ -121,11 +121,11 @@ static void ec_battery_poll(void)
     uint8_t st = ec_status();
     s_ec_status = st;
     if (st == 0xFF) {
-        /* No EC (e.g. QEMU without laptop EC, or desktop machine): report desktop AC power */
+        /* No EC communication on port (reads 0xFF floating bus) */
         s_bat.present = false;
-        s_bat.charging = true;
-        s_bat.percent = 100;
-        s_ec_unresponsive = false;
+        s_bat.charging = false;
+        s_bat.percent = -1;
+        s_ec_unresponsive = true;
         publish_proc_battery();
         return;
     }
@@ -154,7 +154,7 @@ static void ec_battery_poll(void)
             if (ac60 >= 0 && ac60 != 0xFF) {
                 ac_plugged = (ac60 & 0x01) != 0;
             } else {
-                ac_plugged = true;
+                ac_plugged = false;
             }
         }
     }
@@ -192,11 +192,10 @@ static void ec_battery_poll(void)
         s_bat.charging = ac_plugged;
         s_ec_unresponsive = false;
     } else {
-        /* If AC is unplugged, we know the machine is running on battery! */
-        s_bat.present = !ac_plugged;
+        /* Raw reading failed or battery percentage register not populated */
+        s_bat.present = false;
+        s_bat.percent = -1;
         s_bat.charging = ac_plugged;
-        if (!ac_plugged && s_bat.percent == 100)
-            s_bat.percent = 85; /* reasonable estimate when battery reads 0 */
     }
     publish_proc_battery();
 }

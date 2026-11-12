@@ -3151,16 +3151,18 @@ static void draw_status_sheet(struct surface *s)
     struct rect br = status_battery_row();
     br.x += dx;
     gfx_rrect(s, br.x, br.y, br.w, br.h, 12, RAISED_BG, 180);
-    int bpct = bat.present ? bat.percent : 100;
-    bool bchg = bat.present ? bat.charging : true;
+    int bpct = (bat.present && bat.percent >= 0) ? bat.percent : 0;
+    bool bchg = bat.present ? bat.charging : false;
     draw_battery(s, br.x + 10, br.y + (br.h - 12) / 2, bpct, bchg, TEXT);
     char bat_msg[64];
-    if (bat.present) {
+    if (bat.present && bat.percent >= 0) {
         ksnprintf(bat_msg, sizeof bat_msg, T("Battery: %d%% (%s)"), bat.percent, bat.charging ? T("Charging") : T("On battery"));
-    } else if (bat.charging) {
+    } else if (bat.present && bat.charging) {
         ksnprintf(bat_msg, sizeof bat_msg, T("Power: AC Connected"));
-    } else {
+    } else if (bat.present) {
         ksnprintf(bat_msg, sizeof bat_msg, T("Power: On Battery"));
+    } else {
+        ksnprintf(bat_msg, sizeof bat_msg, T("Battery: Not detected (EC 0x66)"));
     }
     uint32_t bcol = (bat.present && bat.percent <= 20) ? 0xF2706B : TEXT;
     text_draw(s, br.x + 40, br.y + (br.h - font_ui.line_h) / 2, &font_ui, bat_msg, bcol);
