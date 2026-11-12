@@ -495,6 +495,10 @@ void acpi_init(const void *rsdp) {
         s_acpi_available = true;
     }
 
+    if (s_acpi_available) {
+        acpi_enable_mode();
+    }
+
     boot_ok("ACPI rev %d (%s): %d CPU(s), S5 %s, reset reg %s",
             (int)s_rsdp_rev, s_rsdp_oem, s_cpu_count,
             s_s5_supported ? "ok" : "missing",
@@ -505,15 +509,12 @@ bool acpi_available(void) {
     return s_acpi_available;
 }
 
-bool acpi_poweroff(void) {
-    if (!s_acpi_available || !s_s5_supported || s_pm1a_cnt_blk == 0) {
+bool acpi_enable_mode(void) {
+    if (!s_acpi_available || s_pm1a_cnt_blk == 0) {
         return false;
     }
-
-    /* Check SCI_EN (bit 0 of PM1a_CNT) */
     uint16_t pm1a = inw((uint16_t)s_pm1a_cnt_blk);
     if ((pm1a & 1) == 0) {
-        /* Enable ACPI mode when SCI_EN is clear and SMI_CMD / ACPI_ENABLE are nonzero */
         if (s_smi_cmd != 0 && s_acpi_enable != 0) {
             outb((uint16_t)s_smi_cmd, s_acpi_enable);
             int timeout = 30000;
@@ -522,11 +523,25 @@ bool acpi_poweroff(void) {
                 timeout--;
             }
             if ((inw((uint16_t)s_pm1a_cnt_blk) & 1) == 0) {
+                boot_warn("ACPI: failed to switch into ACPI mode (SCI_EN clear)");
                 return false;
             }
-        } else {
-            return false;
+            boot_ok("ACPI: transitioned hardware to ACPI mode (SCI_EN active)");
+            return true;
         }
+        return false;
+    }
+    return true;
+}
+
+bool acpi_poweroff(void) {
+    if (!s_acpi_available || !s_s5_supported || s_pm1a_cnt_blk == 0) {
+        return false;
+    }
+
+    /* Ensure ACPI mode is enabled */
+    if (!acpi_enable_mode()) {
+        return false;
     }
 
     /* Like Linux: keep the other PM1 control bits (SCI_EN etc.), program SLP_TYP

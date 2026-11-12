@@ -6,6 +6,8 @@
  * the EBDA and the BIOS area 0xE0000-0xFFFFF. Never panics; logs one line. */
 void acpi_init(const void *rsdp);
 bool acpi_available(void);
+/* Switch hardware from SMI/legacy mode to ACPI mode (SCI_EN active). */
+bool acpi_enable_mode(void);
 /* Enter S5 (soft off). Returns false if unsupported or the machine is still running. */
 bool acpi_poweroff(void);
 /* Reset via the FADT reset register (ACPI 2.0+). Returns false if unsupported. */

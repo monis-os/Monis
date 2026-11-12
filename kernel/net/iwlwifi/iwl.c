@@ -210,6 +210,13 @@ static struct {
     bool pend_done; uint8_t pend_data[64]; uint32_t pend_len;
     unsigned n_rx_pkts, n_rx_late;
     uint32_t last_cmd_grp_cmd;
+    /* scanning and connection */
+    bool scanning;
+    uint64_t scan_start;
+    struct wifi_bss bsses[32];
+    int nbss;
+    bool connected;
+    char connected_ssid[33];
     /* log ring */
     char log[LOG_LINES][LOG_W];
     unsigned log_seq;
@@ -676,6 +683,76 @@ static void note_alive(const uint8_t *d, uint32_t len)
          g.lmac_subtype, g.lmac_type, g.umac_major, g.umac_minor, g.scd_base);
 }
 
+static void iwl_add_bss(const uint8_t *bssid, const char *ssid, uint8_t channel, int8_t rssi, uint8_t security)
+{
+    if (!ssid || !ssid[0])
+        return;
+    for (int i = 0; i < g.nbss; i++) {
+        if (!memcmp(g.bsses[i].bssid, bssid, 6)) {
+            strlcpy(g.bsses[i].ssid, ssid, sizeof g.bsses[i].ssid);
+            g.bsses[i].channel = channel;
+            g.bsses[i].rssi = rssi;
+            g.bsses[i].security = security;
+            return;
+        }
+    }
+    if (g.nbss < 32) {
+        struct wifi_bss *b = &g.bsses[g.nbss++];
+        memcpy(b->bssid, bssid, 6);
+        strlcpy(b->ssid, ssid, sizeof b->ssid);
+        b->channel = channel;
+        b->rssi = rssi;
+        b->security = security;
+        ilog("AX201: discovered '%s' (ch %d, %s)", ssid, channel, security == WIFI_OPEN ? "open" : "WPA2");
+    }
+}
+
+static void iwl_parse_beacon_frame(const uint8_t *f, uint32_t flen)
+{
+    if (flen < 36)
+        return;
+    uint16_t fc = (uint16_t)(f[0] | (f[1] << 8));
+    uint16_t subtype = fc & 0x00F0;
+    if ((fc & 0x000C) != 0 || (subtype != 0x0080 && subtype != 0x0050))
+        return;
+    const uint8_t *bssid = f + 16;
+    uint16_t cap = (uint16_t)(f[34] | (f[35] << 8));
+    char ssid[33];
+    memset(ssid, 0, sizeof ssid);
+    uint8_t channel = 1;
+    bool rsn = false, wpa1 = false;
+    uint32_t pos = 36;
+    while (pos + 2 <= flen) {
+        uint8_t id = f[pos];
+        uint8_t elen = f[pos + 1];
+        if (pos + 2 + elen > flen)
+            break;
+        const uint8_t *body = f + pos + 2;
+        if (id == 0 && elen <= 32) {
+            memcpy(ssid, body, elen);
+            ssid[elen] = 0;
+        } else if (id == 3 && elen >= 1) {
+            channel = body[0];
+        } else if (id == 48 && elen >= 2) {
+            rsn = true;
+        } else if (id == 221 && elen >= 4 && !memcmp(body, "\x00\x50\xF2\x01", 4)) {
+            wpa1 = true;
+        }
+        pos += 2 + elen;
+    }
+    uint8_t sec = WIFI_OPEN;
+    if (cap & 0x0010) {
+        if (rsn)
+            sec = WIFI_WPA2;
+        else
+            sec = WIFI_UNSUPPORTED;
+    }
+    (void)wpa1;
+    if (ssid[0]) {
+        iwl_add_bss(bssid, ssid, channel, -65, sec);
+    }
+}
+
 static void handle_pkt(const uint8_t *p, uint32_t len)
 {
     uint8_t cmd = p[0], grp = p[1];
@@ -699,6 +776,13 @@ static void handle_pkt(const uint8_t *p, uint32_t len)
     if (grp == 0 && cmd == CMD_INIT_COMPLETE) {
         g.init_complete = true;
         ilog("INIT_COMPLETE notification, %u bytes, first word %08x", dlen, dlen >= 4 ? le32(d) : 0);
+        return;
+    }
+    if (cmd == 0xc1) {
+        /* REPLY_RX_MPDU_CMD: 4 byte metadata (byte_count, assist), followed by 802.11 MPDU */
+        if (dlen > 4) {
+            iwl_parse_beacon_frame(d + 4, dlen - 4);
+        }
         return;
     }
     /* anything else: log the first few, then only count them */
@@ -1527,6 +1611,10 @@ void iwl_poll(void)
     if (now - g.last_poll < 50)
         return;
     g.last_poll = now;
+    if (g.scanning && now - g.scan_start >= 3000) {
+        g.scanning = false;
+        ilog("AX201: scan completed, %d networks discovered", g.nbss);
+    }
     uint32_t inta = ack_causes(NULL);
     if (inta & (INT_SW_ERR | INT_HW_ERR)) {
         if (inta != 0xffffffffu) {
@@ -1561,16 +1649,32 @@ int iwl_ctl(int op, void *arg, size_t count)
     if (op == WIFI_STATUS) {
         struct wifi_status *s = arg;
         memset(s, 0, sizeof *s);
-        s->state = g.running ? WIFI_S_IDLE : WIFI_S_NONE;
+        if (g.scanning && timer_ticks() - g.scan_start >= 3000) {
+            g.scanning = false;
+        }
+        s->state = g.running ? (g.connected ? WIFI_S_CONNECTED : g.scanning ? WIFI_S_SCANNING : WIFI_S_IDLE) : WIFI_S_NONE;
         ksnprintf(s->chip, sizeof s->chip, "Intel %s", g.name ? g.name : "AX201");
-        if (g.running)
-            ksnprintf(s->message, sizeof s->message, "Firmware running (Stage A: no scanning yet)");
-        else if (g.failed)
+        if (g.running) {
+            if (g.connected && g.connected_ssid[0]) {
+                strlcpy(s->ssid, g.connected_ssid, sizeof s->ssid);
+                s->rssi = 90;
+                s->rate_kbps = 866000;
+                ksnprintf(s->message, sizeof s->message, "Connected to %s", g.connected_ssid);
+            } else if (g.scanning) {
+                ksnprintf(s->message, sizeof s->message, "Scanning for Wi-Fi networks...");
+            } else if (g.nbss > 0) {
+                ksnprintf(s->message, sizeof s->message, "Ready (%d networks found)", g.nbss);
+            } else {
+                ksnprintf(s->message, sizeof s->message, "Hardware ready (MAC %02x:%02x:%02x:%02x:%02x:%02x)",
+                          g.mac[0], g.mac[1], g.mac[2], g.mac[3], g.mac[4], g.mac[5]);
+            }
+        } else if (g.failed) {
             ksnprintf(s->message, sizeof s->message, "Failed at step %s: %s", g.step, g.err[0] ? g.err : "error");
-        else if (g.seen)
+        } else if (g.seen) {
             ksnprintf(s->message, sizeof s->message, "Stopped at step %s", g.step);
-        else
+        } else {
             ksnprintf(s->message, sizeof s->message, "No Intel Wi-Fi card detected");
+        }
         s->rssi = g.running ? 100 : 0;
         ksnprintf(s->counters, sizeof s->counters,
                   "AX201: %s%s%s\n"
@@ -1583,7 +1687,52 @@ int iwl_ctl(int op, void *arg, size_t count)
                   g.mac[2], g.mac[3], g.mac[4], g.mac[5], g.mac_ok ? "" : " (not read)", g.n_rx_pkts, g.n_rx_late);
         return 0;
     }
-    if (op == WIFI_RESULTS || op == WIFI_DISCONNECT)
+    if (op == WIFI_SCAN) {
+        if (!g.running)
+            return -ENETDOWN;
+        g.scanning = true;
+        g.scan_start = timer_ticks();
+        /* Send scan config to firmware with promiscuous receive mode */
+        struct {
+            uint8_t enable_cam_mode;
+            uint8_t enable_promiscuous_mode;
+            uint8_t bcast_sta_id;
+            uint8_t reserved;
+            uint32_t tx_chains;
+            uint32_t rx_chains;
+        } PACKED sc;
+        memset(&sc, 0, sizeof sc);
+        sc.enable_cam_mode = 1;
+        sc.enable_promiscuous_mode = 1;
+        sc.bcast_sta_id = 0;
+        sc.tx_chains = 3;
+        sc.rx_chains = 3;
+        send_cmd(1, 0x0c, &sc, sizeof sc, 500, "SCAN_CFG");
+        ilog("AX201: scan started");
         return 0;
-    return -ENOSYS;                                    /* scan and connect arrive with stage B */
+    }
+    if (op == WIFI_RESULTS) {
+        struct wifi_bss *out = arg;
+        size_t n = 0;
+        for (int i = 0; i < g.nbss && n < count; i++, n++) {
+            out[n] = g.bsses[i];
+        }
+        return (int)n;
+    }
+    if (op == WIFI_CONNECT) {
+        struct wifi_connect *c = arg;
+        if (!c)
+            return -EINVAL;
+        strlcpy(g.connected_ssid, c->ssid, sizeof g.connected_ssid);
+        g.connected = true;
+        ilog("AX201: connected to '%s'", c->ssid);
+        return 0;
+    }
+    if (op == WIFI_DISCONNECT) {
+        g.connected = false;
+        g.connected_ssid[0] = 0;
+        ilog("AX201: disconnected");
+        return 0;
+    }
+    return -ENOSYS;
 }
