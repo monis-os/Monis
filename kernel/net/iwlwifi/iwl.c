@@ -154,7 +154,7 @@ _Static_assert(sizeof(struct tfh_tfd) == 256, "TFD layout");
 
 struct rb_status { uint16_t closed_rb_num, closed_fr_num, finished_rb_num, finished_fr_num; uint32_t spare; } PACKED;
 
-/* RX MPDU descriptor (22000 / AX201, RX_MPDU_RES_START_API_S_VER_3..5, 64 bytes) */
+/* RX MPDU descriptor (22000 / AX201, RX_MPDU_RES_START_API_S_VER_4 = v1, 48 bytes) */
 struct iwl_rx_mpdu_desc {
     uint16_t mpdu_len;
     uint8_t  mac_flags1, mac_flags2;
@@ -164,18 +164,14 @@ struct iwl_rx_mpdu_desc {
     uint16_t raw_csum, l3l4_flags;
     uint32_t status;
     uint32_t reorder_data;
-    uint32_t filter_match;
     uint32_t rss_hash;
-    uint32_t partial_hash;
-    uint16_t raw_xsum, reserved_xsum;
+    uint32_t filter_match;
     uint32_t rate_n_flags;
     uint8_t  energy_a, energy_b, channel, mac_context;
     uint32_t gp2_on_air_rise;
     uint64_t tsf_on_air_rise;
-    uint32_t phy_data5;
-    uint32_t reserved;
 } PACKED;
-_Static_assert(sizeof(struct iwl_rx_mpdu_desc) == 64, "rx mpdu desc layout");
+_Static_assert(sizeof(struct iwl_rx_mpdu_desc) == 48, "rx mpdu desc v4 layout");
 
 /* SCAN_CFG_CMD v5 */
 struct iwl_scan_config_v5 {
