@@ -2019,10 +2019,11 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
         te.action = 1; /* ADD */
         te.id = 0;     /* TE_BSS_STA_AGGRESSIVE_ASSOC */
         te.max_delay = 512;
+        te.interval = 1; /* FW requires non-zero interval even for repeat=1 */
         te.duration = 2000;
         te.repeat = 1;
-        te.max_frags = 1;
-        te.policy = 1; /* TE_INDEPENDENT */
+        te.max_frags = 0;  /* TE_V2_FRAG_NONE */
+        te.policy = 0x0803; /* HOST_EVENT_START | HOST_EVENT_END | START_IMMEDIATELY */
         send_cmd(1, 0x29, &te, sizeof te, 1000, "TIME_EVENT");
     }
     return 0;
