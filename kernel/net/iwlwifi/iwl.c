@@ -895,6 +895,13 @@ static void handle_pkt(const uint8_t *p, uint32_t len)
              dlen >= 10 ? d[9] : 0xff, dlen >= 11 ? d[10] : 0xff, dlen >= 9 ? d[8] : 0xff, g.n_rx_pkts);
         return;
     }
+    if (grp == 0 && cmd == 0x1c && g.running) {
+        static int tx_rsp_cnt;
+        if (++tx_rsp_cnt <= 8)
+            ilog("TX_CMD rsp #%d: seq=%04x dlen=%u w0=%08x w1=%08x", tx_rsp_cnt, seq, dlen,
+                 dlen >= 4 ? le32(d) : 0, dlen >= 8 ? le32(d + 4) : 0);
+        return;
+    }
     /* anything else: log the first few, then only count them */
     if (g.running) {
         g.n_rx_late++;
@@ -1941,10 +1948,13 @@ static int iwl_ensure_txq(void)
     int rc = send_cmd(0x05, 0x17, &qcfg, sizeof qcfg, 1000, "SCD_QUEUE_CFG");
     if (rc != 0)
         return rc;
-    g.txq_id = g.pend_len >= 2 ? le16(g.pend_data) : 1;
-    g.tx_wr = 0;
+    uint16_t qid = g.pend_len >= 2 ? le16(g.pend_data) : 1;
+    uint16_t qflags = g.pend_len >= 4 ? le16(g.pend_data + 2) : 0;
+    uint16_t qwr = g.pend_len >= 6 ? le16(g.pend_data + 4) : 0;
+    g.txq_id = qid;
+    g.tx_wr = qwr & 15u;
     g.txq_ready = true;
-    ilog("AX201: allocated Gen2 TX queue %u", g.txq_id);
+    ilog("AX201: allocated Gen2 TX queue %u (len=%u flags=%04x wr=%u)", g.txq_id, g.pend_len, qflags, g.tx_wr);
     return 0;
 }
 
@@ -2053,23 +2063,44 @@ int iwl_tx_frame(const void *mpdu, size_t len)
         return -EMSGSIZE;
     unsigned idx = g.tx_wr & 15;
     uint8_t *buf = g.tx_buf[idx];
-    struct iwl_tx_cmd_gen2_hdr *tx = (struct iwl_tx_cmd_gen2_hdr *)buf;
+    buf[0] = 0x1c; /* TX_CMD */
+    buf[1] = 0x00; /* legacy group 0 */
+    buf[2] = (uint8_t)idx;
+    buf[3] = (uint8_t)g.txq_id;
+    struct iwl_tx_cmd_gen2_hdr *tx = (struct iwl_tx_cmd_gen2_hdr *)(buf + 4);
     memset(tx, 0, sizeof *tx);
     tx->len = (uint16_t)len;
     tx->flags = (1u << 0) | (1u << 1); /* CMD_RATE | ENCRYPT_DIS (SW CCMP in wifi.c) */
-    tx->rate_n_flags = 0x0000000du;    /* 6 Mbps OFDM (valid on 2.4 & 5 GHz) */
-    memcpy(buf + sizeof *tx, mpdu, len);
+    tx->rate_n_flags = 0x0000410du;    /* 6 Mbps legacy OFDM on Ant A */
+    memcpy(buf + 4 + sizeof *tx, mpdu, len);
 
+    /* Gen2 TFD: TB0 = 20B (4B cmd_hdr + 16B tx_cmd_gen2), TB1 = 4B rate_n_flags + 802.11 hdr, TB2 = payload */
     struct tfh_tfd *t = &g.tx_tfd[idx];
     memset(t, 0, sizeof *t);
-    t->num_tbs = 2;
-    t->tbs[0].len = sizeof *tx;
+    t->tbs[0].len = 20;
     t->tbs[0].addr = g.tx_buf_phys[idx];
-    t->tbs[1].len = (uint16_t)len;
-    t->tbs[1].addr = g.tx_buf_phys[idx] + sizeof *tx;
+    t->tbs[1].addr = g.tx_buf_phys[idx] + 20;
+    if (len > 24) {
+        t->num_tbs = 3;
+        t->tbs[1].len = 4 + 24;
+        t->tbs[2].len = (uint16_t)(len - 24);
+        t->tbs[2].addr = g.tx_buf_phys[idx] + 48;
+    } else {
+        t->num_tbs = 2;
+        t->tbs[1].len = (uint16_t)(4 + len);
+    }
+    uint16_t bc = (uint16_t)((len + 3u) / 4u);
+    ((uint16_t *)g.tx_bc)[idx] = bc;
     g.tx_wr = (g.tx_wr + 1) & 15;
     __asm__ volatile("" ::: "memory");
     wr(HBUS_TARG_WRPTR, ((uint32_t)g.txq_id << 16) | g.tx_wr);
+
+    static int tx_log_cnt;
+    if (++tx_log_cnt <= 4) {
+        const uint8_t *m = (const uint8_t *)mpdu;
+        ilog("TX_FRAME #%d: q=%u idx=%u->%u len=%zu bc=%u fc=%02x%02x", tx_log_cnt, g.txq_id, idx, g.tx_wr, len,
+             bc, len >= 2 ? m[1] : 0, len >= 1 ? m[0] : 0);
+    }
     return 0;
 }
 
