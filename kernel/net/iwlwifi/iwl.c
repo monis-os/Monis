@@ -286,7 +286,7 @@ static struct {
     /* command queue */
     struct tfh_tfd *tfd; uint64_t tfd_phys;
     uint8_t *first_tb; uint64_t first_tb_phys;
-    uint8_t *cmdbuf; uint64_t cmdbuf_phys;
+    uint8_t *cmdbuf[CMDQ_N]; uint64_t cmdbuf_phys[CMDQ_N];
     unsigned q_wr;
     /* notification state */
     bool alive_ntf, init_complete, alive_irq;
@@ -1010,7 +1010,7 @@ static int send_cmd(uint8_t grp, uint8_t cmd, const void *data, uint32_t len, ui
         return -EINVAL;
     }
     unsigned idx = g.q_wr;
-    uint8_t *cb = g.cmdbuf + (size_t)idx * CMD_SLOT;
+    uint8_t *cb = g.cmdbuf[idx];
     uint16_t seq = (uint16_t)idx;                      /* queue 0: QUEUE_TO_SEQ(0) | INDEX_TO_SEQ(idx) */
     memset(cb, 0, CMD_SLOT);
     cb[0] = cmd;
@@ -1033,7 +1033,7 @@ static int send_cmd(uint8_t grp, uint8_t cmd, const void *data, uint32_t len, ui
     t->num_tbs = 1;
     if (total > 20) {
         t->tbs[1].len = (uint16_t)(total - 20);
-        t->tbs[1].addr = g.cmdbuf_phys + (uint64_t)idx * CMD_SLOT + 20;
+        t->tbs[1].addr = g.cmdbuf_phys[idx] + 20;
         t->num_tbs = 2;
     }
     g.pend_seq = seq;
@@ -1349,7 +1349,7 @@ static int alloc_rings(void)
     for (int i = 0; i < im->nsec; i++)
         if (im->sec[i].offset != IWL_SEC_SEP_CPU && im->sec[i].offset != IWL_SEC_SEP_PAGING)
             fwpages += (int)((im->sec[i].len + 4095) / 4096);
-    int need = fwpages + RX_NBUF + 3 + 1 + 2 + 1 + 4;
+    int need = fwpages + RX_NBUF + 3 + 1 + 2 + 1 + CMDQ_N;
     if (pool_fill(need) < 0) {
         fail("out of DMA memory: needed %d pages below 4 GiB, have %d", need, g.pool_n);
         return -1;
@@ -1362,11 +1362,17 @@ static int alloc_rings(void)
     g.rbs_phys = pool_take(1);
     g.tfd_phys = pool_take(2);
     g.first_tb_phys = pool_take(1);
-    g.cmdbuf_phys = pool_take(4);
-    if (!g.ci_phys || !g.free_bd_phys || !g.used_bd_phys || !g.rbs_phys || !g.tfd_phys || !g.first_tb_phys ||
-        !g.cmdbuf_phys) {
+    if (!g.ci_phys || !g.free_bd_phys || !g.used_bd_phys || !g.rbs_phys || !g.tfd_phys || !g.first_tb_phys) {
         fail("DMA pool is too fragmented for the rings (%d free pages)", pool_free_pages());
         return -1;
+    }
+    for (int i = 0; i < CMDQ_N; i++) {
+        g.cmdbuf_phys[i] = pool_take(1);
+        if (!g.cmdbuf_phys[i]) {
+            fail("DMA pool ran out while allocating command buffer %d", i);
+            return -1;
+        }
+        g.cmdbuf[i] = P2V(g.cmdbuf_phys[i]);
     }
     g.ci = P2V(g.ci_phys);
     g.free_bd = P2V(g.free_bd_phys);
@@ -1374,7 +1380,6 @@ static int alloc_rings(void)
     g.rbs = P2V(g.rbs_phys);
     g.tfd = P2V(g.tfd_phys);
     g.first_tb = P2V(g.first_tb_phys);
-    g.cmdbuf = P2V(g.cmdbuf_phys);
     for (int i = 0; i < RX_NBUF; i++) {
         g.rb_phys[i] = pool_take(1);
         if (!g.rb_phys[i]) {

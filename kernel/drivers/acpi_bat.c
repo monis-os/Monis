@@ -9,10 +9,10 @@
 #include "lib.h"
 #endif
 
-#define AML_MAX_REGIONS 32
-#define AML_MAX_FIELDS  512
-#define AML_MAX_METHODS 256
-#define AML_MAX_NAMES   256
+#define AML_MAX_REGIONS 256
+#define AML_MAX_FIELDS  4096
+#define AML_MAX_METHODS 2048
+#define AML_MAX_NAMES   2048
 #define AML_MAX_DEPTH   8
 #define AML_MAX_STEPS   4096
 #define AML_MAX_PKG     16
@@ -359,19 +359,19 @@ static void scan_aml_block(const uint8_t *p, const uint8_t *end, const char *sco
     while (p < end) {
         uint8_t op = *p;
         if (op == 0x10) { /* ScopeOp */
+            const uint8_t *save = p;
             p++;
             const uint8_t *bend = read_pkg_len(&p, end, NULL);
-            if (!bend)
-                return;
+            if (!bend) { p = save + 1; continue; }
             char ns[64];
             if (parse_namestring(&p, bend, scope, ns, sizeof ns, NULL))
                 scan_aml_block(p, bend, ns);
             p = bend;
         } else if (op == 0x14) { /* MethodOp */
+            const uint8_t *save = p;
             p++;
             const uint8_t *bend = read_pkg_len(&p, end, NULL);
-            if (!bend)
-                return;
+            if (!bend) { p = save + 1; continue; }
             char mp[64];
             if (parse_namestring(&p, bend, scope, mp, sizeof mp, NULL) && p < bend) {
                 uint8_t flags = *p++;
@@ -384,14 +384,31 @@ static void scan_aml_block(const uint8_t *p, const uint8_t *end, const char *sco
                 }
             }
             p = bend;
+        } else if (op == 0x15) { /* ExternalOp */
+            p++;
+            char dummy[64];
+            if (parse_namestring(&p, end, scope, dummy, sizeof dummy, NULL) && p + 2 <= end)
+                p += 2;
+        } else if (op == 0x11 || op == 0x12 || op == 0x13) { /* Buffer / Package / VarPackage */
+            const uint8_t *save = p;
+            p++;
+            const uint8_t *bend = read_pkg_len(&p, end, NULL);
+            p = bend ? bend : (save + 1);
         } else if (op == 0x08) { /* NameOp */
             p++;
             char np[64];
             if (!parse_namestring(&p, end, scope, np, sizeof np, NULL))
-                return;
+                continue;
             struct aml_val v;
-            if (!parse_simple_data(&p, end, &v))
-                return;
+            if (!parse_simple_data(&p, end, &v)) {
+                if (p < end && (*p == 0x11 || *p == 0x12 || *p == 0x13)) {
+                    p++;
+                    const uint8_t *bend = read_pkg_len(&p, end, NULL);
+                    if (bend)
+                        p = bend;
+                }
+                continue;
+            }
             if (s_nnames < AML_MAX_NAMES) {
                 struct aml_name *nm = &s_names[s_nnames++];
                 strlcpy(nm->path, np, sizeof nm->path);
@@ -408,10 +425,10 @@ static void scan_aml_block(const uint8_t *p, const uint8_t *end, const char *sco
             uint8_t eop = p[1];
             if (eop == 0x82 || eop == 0x83 || eop == 0x84 || eop == 0x85) {
                 /* DeviceOp, ProcessorOp, PowerResOp, ThermalZoneOp */
+                const uint8_t *save = p;
                 p += 2;
                 const uint8_t *bend = read_pkg_len(&p, end, NULL);
-                if (!bend)
-                    return;
+                if (!bend) { p = save + 2; continue; }
                 char ns[64];
                 if (parse_namestring(&p, bend, scope, ns, sizeof ns, NULL)) {
                     if (eop == 0x83 && p + 6 <= bend)
@@ -425,11 +442,17 @@ static void scan_aml_block(const uint8_t *p, const uint8_t *end, const char *sco
                 p += 2;
                 char rp[64];
                 if (!parse_namestring(&p, end, scope, rp, sizeof rp, NULL) || p >= end)
-                    return;
+                    continue;
                 uint8_t space = *p++;
-                struct aml_val off_v, len_v;
-                if (!parse_simple_data(&p, end, &off_v) || !parse_simple_data(&p, end, &len_v))
-                    return;
+                struct aml_val off_v = {0}, len_v = {0};
+                if (!parse_simple_data(&p, end, &off_v)) {
+                    char dummy[64];
+                    parse_namestring(&p, end, scope, dummy, sizeof dummy, NULL);
+                }
+                if (!parse_simple_data(&p, end, &len_v)) {
+                    char dummy[64];
+                    parse_namestring(&p, end, scope, dummy, sizeof dummy, NULL);
+                }
                 if (s_nregions < AML_MAX_REGIONS) {
                     struct aml_region *r = &s_regions[s_nregions++];
                     strlcpy(r->path, rp, sizeof r->path);
@@ -438,10 +461,10 @@ static void scan_aml_block(const uint8_t *p, const uint8_t *end, const char *sco
                     r->len = len_v.i;
                 }
             } else if (eop == 0x81) { /* FieldOp */
+                const uint8_t *save = p;
                 p += 2;
                 const uint8_t *bend = read_pkg_len(&p, end, NULL);
-                if (!bend)
-                    return;
+                if (!bend) { p = save + 2; continue; }
                 char rp[64];
                 bool single = false;
                 if (parse_namestring(&p, bend, scope, rp, sizeof rp, &single) && p < bend) {
@@ -494,16 +517,15 @@ static void scan_aml_block(const uint8_t *p, const uint8_t *end, const char *sco
                 }
                 p = bend;
             } else if (eop == 0x86 || eop == 0x87) { /* IndexFieldOp / BankFieldOp */
+                const uint8_t *save = p;
                 p += 2;
                 const uint8_t *bend = read_pkg_len(&p, end, NULL);
-                if (!bend)
-                    return;
-                p = bend;
+                p = bend ? bend : (save + 2);
             } else if (eop == 0x01 || eop == 0x02) { /* MutexOp / EventOp */
                 p += 2;
                 char dummy[64];
                 if (!parse_namestring(&p, end, scope, dummy, sizeof dummy, NULL))
-                    return;
+                    continue;
                 if (eop == 0x01 && p < end)
                     p++;
             } else {
@@ -514,7 +536,7 @@ static void scan_aml_block(const uint8_t *p, const uint8_t *end, const char *sco
             char a[64], b[64];
             if (!parse_namestring(&p, end, scope, a, sizeof a, NULL) ||
                 !parse_namestring(&p, end, scope, b, sizeof b, NULL))
-                return;
+                continue;
         } else {
             /* Unknown top-level byte: advance 1 byte safely */
             p++;
@@ -548,6 +570,14 @@ void acpi_bat_init(const void *dsdt, uint32_t dsdt_len,
             scan_aml_block(b + 36, b + ssdt_lens[i], "\\");
         }
     }
+    for (int i = 0; i < s_nnames; i++) {
+        const char *p = s_names[i].path;
+        size_t l = strlen(p);
+        if ((l == 5 && strcmp(p, "\\ECON") == 0) || (l >= 5 && strcmp(p + l - 5, ".ECON") == 0)) {
+            s_names[i].val.kind = VAL_INT;
+            s_names[i].val.i = 1;
+        }
+    }
     s_ready = (s_ac_scope[0] != 0 || s_bat_scope[0] != 0);
 }
 
@@ -576,6 +606,15 @@ static uint64_t read_field(int fidx)
         nbytes = 8;
 
     uint64_t raw = 0;
+    if (r->space == 0) {
+        size_t fl = strlen(f->path);
+        const char *seg = (fl >= 5) ? f->path + fl - 5 : "";
+        if (strcmp(seg, ".ECON") == 0 || strcmp(f->path, "\\ECON") == 0 ||
+            strcmp(seg, ".ECFL") == 0 || strcmp(f->path, "\\ECFL") == 0 ||
+            strcmp(seg, ".BAEX") == 0 || strcmp(f->path, "\\BAEX") == 0)
+            return 1;
+        return 0;
+    }
     if (r->space == 3 && s_ops.ec_read) { /* EmbeddedControl */
         for (uint32_t i = 0; i < nbytes; i++) {
             int v = s_ops.ec_read((uint8_t)(start_byte + i));
@@ -603,14 +642,9 @@ static bool eval_method(int midx, const struct aml_val *args, int nargs, int dep
     if (midx < 0 || midx >= s_nmethods || depth >= AML_MAX_DEPTH)
         return false;
     const struct aml_method *m = &s_methods[midx];
-    /* Derive scope of the method by popping the method's own 4-char name */
-    char mscope[64];
-    strlcpy(mscope, m->path, sizeof mscope);
-    pop_seg(mscope);
-
     struct eval_ctx ctx;
     memset(&ctx, 0, sizeof ctx);
-    ctx.scope = mscope;
+    ctx.scope = m->path;
     ctx.depth = depth;
     for (int i = 0; i < nargs && i < 7; i++)
         ctx.args[i] = args[i];
@@ -643,13 +677,23 @@ static void store_target(struct eval_ctx *ctx, const uint8_t **pp, const uint8_t
         *pp = p + 1;
         return;
     }
+    if (op == 0x5B && p + 1 < end && p[1] == 0x31) { /* DebugObj */
+        *pp = p + 2;
+        return;
+    }
     if (op == 0x88 && p + 1 < end) { /* IndexOp(target, idx, dest) */
         p++;
+        const uint8_t *tp = p;
+        char tnp[64];
+        bool tsingle = false;
+        int nidx = -1;
+        if (parse_namestring(&tp, end, ctx->scope, tnp, sizeof tnp, &tsingle))
+            nidx = lookup_any(ctx->scope, tnp, tsingle, find_name_exact);
         struct aml_val target, idx, dummy;
         memset(&dummy, 0, sizeof dummy);
         if (eval_term(ctx, &p, end, &target) && eval_term(ctx, &p, end, &idx)) {
-            if (target.kind == VAL_PKG && idx.i < AML_MAX_PKG)
-                target.pkg_int[idx.i] = val_int(v);
+            if (nidx >= 0 && s_names[nidx].val.kind == VAL_PKG && idx.i < AML_MAX_PKG)
+                s_names[nidx].val.pkg_int[idx.i] = val_int(v);
             store_target(ctx, &p, end, &dummy);
         }
         *pp = p;
