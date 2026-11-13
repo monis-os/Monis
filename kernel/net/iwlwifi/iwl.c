@@ -891,11 +891,12 @@ static void handle_pkt(const uint8_t *p, uint32_t len)
         }
         return;
     }
-    if (grp == 1 && cmd == 0x0f) {
-        /* SCAN_COMPLETE_UMAC */
+    if ((grp == 0 || grp == 1) && cmd == 0x0f) {
+        /* SCAN_COMPLETE_UMAC (16 bytes: uid(4), last_sched(4), last_iter(1), status(1), ebs_status(1), ...) */
         g.scanning = false;
         g.scan_done = true;
-        ilog("UMAC scan complete: %d networks found", g.nbss);
+        ilog("UMAC scan complete: %d networks found (status=%u ebs=%u iter=%u pkts=%u)", g.nbss,
+             dlen >= 10 ? d[9] : 0xff, dlen >= 11 ? d[10] : 0xff, dlen >= 9 ? d[8] : 0xff, g.n_rx_pkts);
         return;
     }
     /* anything else: log the first few, then only count them */
@@ -1784,7 +1785,7 @@ int iwl_start_scan(void)
     memset(&req, 0, sizeof req);
     req.uid = 1;
     req.ooc_priority = 2; /* IWL_SCAN_PRIORITY_EXT_6 */
-    req.gen_flags = (1u << 1) | (1u << 6) | (1u << 7); /* PASS_ALL | USE_ALL_RX_CHAINS | ADAPTIVE_DWELL */
+    req.gen_flags = (1u << 1) | (1u << 6) | (1u << 7) | (1u << 11); /* PASS_ALL | USE_ALL_RX_CHAINS | ADAPTIVE_DWELL | FORCE_PASSIVE */
     req.active_dwell[0] = 20;
     req.active_dwell[1] = 20;
     req.adwell_default_2g = 10;
@@ -1974,7 +1975,7 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
         memcpy(mac.bssid_addr, bssid, 6);
     mac.cck_rates = 0x0f;
     mac.ofdm_rates = 0xff;
-    mac.filter_flags = 0x04; /* MAC_FILTER_IN_BEACON */
+    mac.filter_flags = 0x46; /* MAC_FILTER_IN_BEACON (0x40) | ACCEPT_GRP (0x04) | CONTROL_AND_MGMT (0x02) */
     for (int i = 0; i < 4; i++) {
         mac.ac[i].cw_min = 15;
         mac.ac[i].cw_max = 1023;
