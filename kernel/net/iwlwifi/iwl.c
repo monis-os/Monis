@@ -978,10 +978,11 @@ static void dump_error_tables(const char *why)
              t[2], t[3]);
         ilog("%s: lmac blink2 %08x ilink1 %08x ilink2 %08x data1 %08x data2 %08x", why, t[4], t[5], t[6], t[7], t[8]);
     }
-    if (g.umac_err_tbl >= 0x400000 && g.umac_err_tbl < 0x600000) {
-        read_mem(g.umac_err_tbl, t, 8);
+    if (g.umac_err_tbl >= 0x400000 && g.umac_err_tbl < 0x2000000) {
+        read_mem(g.umac_err_tbl, t, 10);
         ilog("%s: umac error table %08x: valid %08x id %08x blink1 %08x blink2 %08x", why, g.umac_err_tbl, t[0],
              t[1], t[2], t[3]);
+        ilog("%s: umac umac_data1 %08x data2 %08x data3 %08x", why, t[5], t[6], t[7]);
     }
 }
 
@@ -1590,9 +1591,36 @@ static void stage_extras(void)
     /* TX_ANT_CONFIGURATION_CMD (GRP_LEGACY 0x01, cmd 0x98) */
     uint32_t tx_ant = g.tx_chains ? g.tx_chains : 3;
     send_cmd(1, 0x98, &tx_ant, sizeof tx_ant, 1000, "TX_ANT_CFG");
+    /* DQA_ENABLE_CMD (DATA_PATH_GROUP 0x05, cmd 0x0c): cmd_queue = 0 */
+    uint32_t dqa_cmd_q = 0;
+    send_cmd(0x05, 0x0c, &dqa_cmd_q, sizeof dqa_cmd_q, 1000, "DQA_ENABLE");
+    /* ADD_STA for auxiliary station (required for scanning when ADD_STA < v15) */
+    {
+        struct {
+            uint8_t  add_modify, awake_acs;
+            uint16_t tid_disable_tx;
+            uint32_t mac_id_n_color;
+            uint8_t  addr[6]; uint16_t res2;
+            uint8_t  sta_id, modify_mask; uint16_t res3;
+            uint32_t station_flags, station_flags_msk;
+            uint8_t  add_ba_tid, rem_ba_tid; uint16_t add_ba_ssn, sleep_tx_count;
+            uint8_t  sleep_state_flags, station_type;
+            uint16_t assoc_id, beamform_flags;
+            uint32_t tfd_queue_msk;
+            uint16_t rx_ba_window;
+            uint8_t  sp_length, uapsd_acs;
+        } PACKED aux_sta;
+        memset(&aux_sta, 0, sizeof aux_sta);
+        aux_sta.sta_id = 1;
+        aux_sta.mac_id_n_color = 4; /* MAC_INDEX_AUX */
+        aux_sta.station_type = 4;   /* IWL_STA_AUX_ACTIVITY */
+        aux_sta.tid_disable_tx = 0xffff;
+        send_cmd(1, 0x18, &aux_sta, sizeof aux_sta, 1000, "ADD_AUX_STA");
+    }
     /* SCAN_CFG_CMD (GRP_LEGACY 0x01, cmd 0x0c, v5) */
     struct iwl_scan_config_v5 scfg;
     memset(&scfg, 0, sizeof scfg);
+    scfg.bcast_sta_id = 1;
     scfg.tx_chains = g.tx_chains ? g.tx_chains : 3;
     scfg.rx_chains = g.rx_chains ? g.rx_chains : 3;
     send_cmd(1, 0x0c, &scfg, sizeof scfg, 1000, "SCAN_CFG");
@@ -1795,14 +1823,16 @@ int iwl_start_scan(void)
     static const uint8_t ch5[] = { 36, 40, 44, 48, 149, 153, 157, 161, 165 };
     uint8_t nch = 0;
     for (uint8_t ch = 1; ch <= 11; ch++) {
-        req.chan_cfg[nch].flags = 0; /* band 0 = 2.4 GHz */
+        req.chan_cfg[nch].flags = 0;
         req.chan_cfg[nch].channel_num = ch;
+        req.chan_cfg[nch].psd_20 = 0; /* v2.band = 0 (2.4 GHz) for SCAN_REQ_UMAC v15 (< 17) */
         req.chan_cfg[nch].iter_count = 1;
         nch++;
     }
     for (size_t i = 0; i < ARRAY_SIZE(ch5); i++) {
-        req.chan_cfg[nch].flags = (1u << 30); /* band 1 = 5 GHz */
+        req.chan_cfg[nch].flags = 0;
         req.chan_cfg[nch].channel_num = ch5[i];
+        req.chan_cfg[nch].psd_20 = 1; /* v2.band = 1 (5 GHz) for SCAN_REQ_UMAC v15 (< 17) */
         req.chan_cfg[nch].iter_count = 1;
         nch++;
     }
