@@ -1858,11 +1858,13 @@ struct iwl_mac_ctx_cmd_v5 {
     uint32_t cck_rates, ofdm_rates, protection_flags, cck_short_preamble, short_slot, filter_flags;
     uint32_t qos_flags;
     struct { uint16_t cw_min, cw_max; uint8_t aifsn, fifos_mask; uint16_t edca_txop; } PACKED ac[5];
-    /* iwl_mac_data_sta (44 bytes) */
+    /* iwl_mac_data_sta (44 bytes) + 4B union tail from iwl_mac_data_p2p_sta = 148 bytes total */
     uint32_t is_assoc, dtim_time;
     uint64_t dtim_tsf;
     uint32_t bi, res_sta, dtim_interval, data_policy, listen_interval, assoc_id, assoc_beacon_arrive_time;
+    uint32_t union_pad;
 } PACKED;
+_Static_assert(sizeof(struct iwl_mac_ctx_cmd_v5) == 148, "mac ctx cmd v5 layout");
 
 struct iwl_binding_cmd_v2 {
     uint32_t id_and_color, action;
@@ -2014,7 +2016,7 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
         te.repeat = 1;
         te.max_frags = 1;
         te.policy = 1; /* TE_INDEPENDENT */
-        send_cmd(1, 0x2c, &te, sizeof te, 1000, "TIME_EVENT");
+        send_cmd(1, 0x29, &te, sizeof te, 1000, "TIME_EVENT");
     }
     return 0;
 }
