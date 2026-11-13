@@ -112,6 +112,21 @@ static int s_cpu_count = 0;
 static const struct acpi_sdt_hdr *s_madt;
 static const struct acpi_sdt_hdr *s_mcfg;   /* WP-295: PCIe ECAM windows */
 static const struct acpi_sdt_hdr *s_dsdt;
+#define MAX_SSDTS 16
+static const struct acpi_sdt_hdr *s_ssdts[MAX_SSDTS];
+static int s_nssdt = 0;
+static bool s_ecdt_ok = false;
+static uint16_t s_ecdt_cmd = 0;
+static uint16_t s_ecdt_dat = 0;
+
+struct PACKED acpi_ecdt {
+    struct acpi_sdt_hdr hdr;
+    struct acpi_gas ec_control;
+    struct acpi_gas ec_data;
+    uint32_t uid;
+    uint8_t gpe_bit;
+    char ec_id[1];
+};
 
 /* Validate an ACPI checksum over len bytes */
 static bool checksum_valid(const void *ptr, size_t len) {
@@ -352,6 +367,20 @@ static void process_table(const struct acpi_sdt_hdr *table) {
         process_madt(table);
     } else if (memcmp(table->signature, "MCFG", 4) == 0) {
         s_mcfg = table;
+    } else if (memcmp(table->signature, "SSDT", 4) == 0) {
+        if (s_nssdt < MAX_SSDTS) {
+            s_ssdts[s_nssdt++] = table;
+        }
+    } else if (memcmp(table->signature, "ECDT", 4) == 0) {
+        if (table->length >= sizeof(struct acpi_ecdt)) {
+            const struct acpi_ecdt *e = (const struct acpi_ecdt *)table;
+            if (e->ec_control.address_space == 1 && e->ec_data.address_space == 1 &&
+                e->ec_control.address != 0 && e->ec_data.address != 0) {
+                s_ecdt_cmd = (uint16_t)e->ec_control.address;
+                s_ecdt_dat = (uint16_t)e->ec_data.address;
+                s_ecdt_ok = true;
+            }
+        }
     }
 }
 
@@ -399,6 +428,10 @@ void acpi_init(const void *rsdp) {
     s_reset_val = 0;
     s_cpu_count = 0;
     s_dsdt = NULL;
+    s_nssdt = 0;
+    s_ecdt_ok = false;
+    s_ecdt_cmd = 0;
+    s_ecdt_dat = 0;
 
     if (rsdp != NULL) {
         const struct acpi_rsdp *r = (const struct acpi_rsdp *)rsdp;
@@ -641,4 +674,31 @@ const struct acpi_sdt_hdr *acpi_dsdt(uint32_t *len) {
         *len = s_dsdt->length;
     }
     return s_dsdt;
+}
+
+int acpi_ssdt_count(void) {
+    return s_nssdt;
+}
+
+const struct acpi_sdt_hdr *acpi_ssdt(int idx, uint32_t *len) {
+    if (idx < 0 || idx >= s_nssdt) {
+        return NULL;
+    }
+    if (len) {
+        *len = s_ssdts[idx]->length;
+    }
+    return s_ssdts[idx];
+}
+
+bool acpi_ecdt_ports(uint16_t *cmd_port, uint16_t *dat_port) {
+    if (!s_ecdt_ok) {
+        return false;
+    }
+    if (cmd_port) {
+        *cmd_port = s_ecdt_cmd;
+    }
+    if (dat_port) {
+        *dat_port = s_ecdt_dat;
+    }
+    return true;
 }

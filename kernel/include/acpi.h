@@ -32,3 +32,8 @@ struct PACKED acpi_sdt_hdr {
 const void *acpi_mcfg_table(uint32_t *len);
 /* DSDT table or NULL */
 const struct acpi_sdt_hdr *acpi_dsdt(uint32_t *len);
+/* SSDT tables (0..acpi_ssdt_count()-1) */
+int acpi_ssdt_count(void);
+const struct acpi_sdt_hdr *acpi_ssdt(int idx, uint32_t *len);
+/* ECDT EC I/O ports if present */
+bool acpi_ecdt_ports(uint16_t *cmd_port, uint16_t *dat_port);

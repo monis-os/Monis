@@ -3,6 +3,7 @@
 #include "drivers.h"
 #include "arch.h"
 #include "acpi.h"
+#include "acpi_bat.h"
 #include "multiboot2.h"
 #include "fs.h"
 #include "lib.h"
@@ -105,9 +106,46 @@ static int ec_read16(uint8_t addr)
 
 static uint64_t s_last_poll_tick = 0;
 static bool s_ec_unresponsive = false;
+static bool s_acpi_bat_inited = false;
+static struct acpi_bat_result s_last_acpi_bat;
+
+static uint32_t acpi_io_read_cb(uint16_t port, int width_bytes)
+{
+    if (width_bytes == 1)
+        return inb(port);
+    if (width_bytes == 2)
+        return inw(port);
+    return inl(port);
+}
+
+static void ec_init_acpi_once(void)
+{
+    if (s_acpi_bat_inited)
+        return;
+    s_acpi_bat_inited = true;
+    uint16_t cmd = 0, dat = 0;
+    if (acpi_ecdt_ports(&cmd, &dat)) {
+        s_ec_cmd_port = cmd;
+        s_ec_dat_port = dat;
+    }
+    uint32_t dsdt_len = 0;
+    const struct acpi_sdt_hdr *dsdt = acpi_dsdt(&dsdt_len);
+    int nssdt = acpi_ssdt_count();
+    if (nssdt > 16)
+        nssdt = 16;
+    const void *ssdts[16];
+    uint32_t ssdt_lens[16];
+    for (int i = 0; i < nssdt; i++) {
+        ssdts[i] = acpi_ssdt(i, &ssdt_lens[i]);
+    }
+    struct acpi_bat_ops ops = { .ec_read = ec_read, .io_read = acpi_io_read_cb };
+    acpi_bat_init(dsdt, dsdt_len, ssdts, ssdt_lens, nssdt, &ops);
+}
 
 static void ec_battery_poll(void)
 {
+    ec_init_acpi_once();
+
     uint64_t now = timer_ticks();
     if (s_bat_initialized) {
         uint64_t interval = s_ec_unresponsive ? 4000 : 1000;
@@ -138,31 +176,39 @@ static void ec_battery_poll(void)
         }
     }
 
-    /* AC adapter presence check:
-     * On Tongfang/Uniwill/Clevo, offset 0xD0 (bit 0), offset 0x10 (bit 0/1), offset 0x60 (bit 0/1) */
-    int ac_val = ec_read(0xD0);
-    s_raw_ac = ac_val;
-    bool ac_plugged = false;
-    if (ac_val >= 0 && ac_val != 0xFF) {
-        ac_plugged = (ac_val & 0x01) != 0;
-    } else {
-        int ac10 = ec_read(0x10);
-        if (ac10 >= 0 && ac10 != 0xFF) {
-            ac_plugged = (ac10 & 0x01) != 0;
-        } else {
-            int ac60 = ec_read(0x60);
-            if (ac60 >= 0 && ac60 != 0xFF) {
-                ac_plugged = (ac60 & 0x01) != 0;
-            } else {
-                ac_plugged = false;
-            }
+    /* Primary path: evaluate real ACPI DSDT/SSDT _PSR, _STA, _BIF/_BIX, _BST */
+    struct acpi_bat_result ar;
+    if (acpi_bat_poll(&ar)) {
+        s_last_acpi_bat = ar;
+        if (ar.bat_present && ar.percent >= 0 && ar.percent <= 100) {
+            s_bat.present = true;
+            s_bat.percent = ar.percent;
+            s_bat.charging = ar.charging;
+            s_raw_ac = ar.ac_known ? (ar.ac_online ? 1 : 0) : (ar.charging ? 1 : 0);
+            s_raw_pct = ar.percent;
+            s_ec_unresponsive = false;
+            publish_proc_battery();
+            return;
+        }
+        if (ar.ac_known && !ar.bat_present) {
+            s_bat.present = false;
+            s_bat.percent = -1;
+            s_bat.charging = ar.ac_online;
+            s_raw_ac = ar.ac_online ? 1 : 0;
+            s_ec_unresponsive = false;
+            publish_proc_battery();
+            return;
         }
     }
 
-    /* Battery capacity / percentage:
-     * On Tongfang/Uniwill/Clevo laptops:
-     * Offset 0xD2 (or 0x78 or 0xE0) holds battery percentage (0..100%).
-     * Alternatively, read Relative Capacity (RCAP at offset ~0xB0) and Full Capacity (FCAP at offset ~0xB2). */
+    /* Fallback direct EC check (no synthetic percent fallback!) */
+    int ac_val = ec_read(0xD0);
+    s_raw_ac = ac_val;
+    bool ac_plugged = ar.ac_known ? ar.ac_online : false;
+    if (!ar.ac_known && ac_val >= 0 && ac_val != 0xFF) {
+        ac_plugged = (ac_val & 0x01) != 0;
+    }
+
     int pct = -1;
     int d2 = ec_read(0xD2);
     s_raw_pct = d2;
@@ -174,16 +220,6 @@ static void ec_battery_poll(void)
         if (rcap > 0 && fcap > 0 && rcap <= fcap && fcap != 0xFFFF) {
             pct = (rcap * 100) / fcap;
         }
-        if (pct < 1 || pct > 100) {
-            int e0 = ec_read(0xE0);
-            if (e0 > 0 && e0 <= 100)
-                pct = e0;
-            else {
-                int p78 = ec_read(0x78);
-                if (p78 > 0 && p78 <= 100)
-                    pct = p78;
-            }
-        }
     }
 
     if (pct >= 1 && pct <= 100) {
@@ -192,7 +228,6 @@ static void ec_battery_poll(void)
         s_bat.charging = ac_plugged;
         s_ec_unresponsive = false;
     } else {
-        /* Raw reading failed or battery percentage register not populated */
         s_bat.present = false;
         s_bat.percent = -1;
         s_bat.charging = ac_plugged;

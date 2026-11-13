@@ -10,6 +10,7 @@
 #include "arch.h"
 #include "ar9285.h"
 #include "../iwlwifi/iwl.h"
+static bool use_iwl;
 #include <crypto.h>
 #include <gui.h>
 #include <monis/theme.h>
@@ -251,6 +252,8 @@ static void rings_start(void)
 
 static bool tune(int ch)
 {
+    if (use_iwl)
+        return iwl_tune_channel((uint8_t)ch, cur.bssid) == 0;
     if (ar9285_reset(&hw, freq_of(ch)) < 0) {
         kprintf("wifi: reset to channel %d failed: %s\n", ch, hw.err);
         return false;
@@ -331,6 +334,19 @@ static int tx_frame(const void *frame, size_t len, int rate, bool noack)
 {
     if (len > BUFSZ)
         return -EMSGSIZE;
+    if (use_iwl) {
+        (void)rate; (void)noack;
+        hw.tx_tries++;
+        int rc = iwl_tx_frame(frame, len);
+        if (rc == 0) {
+            hw.tx_ok++;
+            if (tx_next_data)
+                cnt.tx_data++;
+        }
+        tx_next_data = false;
+        tx_next_probe = false;
+        return rc;
+    }
     tx_reap();
     unsigned next = (tx_tail + 1) % NTX;
     if (next == tx_head) {
@@ -566,6 +582,10 @@ static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t l
  * photographed screen tells whether the radio hears anything at all. */
 static void debug_line(char *buf, size_t n)
 {
+    if (use_iwl) {
+        ksnprintf(buf, n, "rx %u tx %u/%u (AX201)", hw.rx_frames, hw.tx_ok, hw.tx_tries);
+        return;
+    }
     int nf = ar9285_read_nf(&hw);
     const char *cal = hw.last_cal == 0 ? "ok" : hw.last_cal == -1 ? "offset-cal-timeout" : "nf-load-timeout";
     ksnprintf(buf, n, "rx %u crc %u phy %u tx %u/%u cal %s nf %d", hw.rx_frames, hw.rx_crc, hw.rx_phy,
@@ -616,6 +636,15 @@ static void start_scan(void)
         if (timer_ticks() - bsses[i].seen > 60000)
             bsses[i--] = bsses[--nbss];
     set_state(S_SCAN, "scanning");
+    if (use_iwl) {
+        scan_ch = 1;
+        if (iwl_start_scan() != 0) {
+            set_state(S_IDLE, "scan failed");
+            return;
+        }
+        deadline = timer_ticks() + 4500;
+        return;
+    }
     scan_ch = 0;
     scan_next(timer_ticks());
 }
@@ -701,8 +730,10 @@ static void begin_connect(uint64_t now)
         fail("the radio failed to tune");
         return;
     }
-    ar9285_set_bssid(&hw, cur.bssid, 0);
-    ar9285_set_rx_filter(&hw, AR_FILTER_UCAST | AR_FILTER_BCAST | AR_FILTER_MCAST | AR_FILTER_BEACON);
+    if (!use_iwl) {
+        ar9285_set_bssid(&hw, cur.bssid, 0);
+        ar9285_set_rx_filter(&hw, AR_FILTER_UCAST | AR_FILTER_BCAST | AR_FILTER_MCAST | AR_FILTER_BEACON);
+    }
     char msg[80];
     ksnprintf(msg, sizeof msg, "connecting to %s (channel %d)", cur.ssid, cur.channel);
     set_state(S_AUTH, msg);
@@ -1112,7 +1143,10 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
         aid = (uint16_t)((body[4] | body[5] << 8) & 0x3FFF);
         lk_assoc_ok++;
         wlog("assoc ok, aid %u, %s", aid, secure ? "waiting for keys" : "open network");
-        ar9285_set_bssid(&hw, cur.bssid, aid);
+        if (use_iwl)
+            iwl_set_assoc(cur.bssid, aid);
+        else
+            ar9285_set_bssid(&hw, cur.bssid, aid);
         if (secure) {
             set_state(S_KEYS, "waiting for the access point's keys");
             deadline = now + 4000;
@@ -1130,8 +1164,27 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
     }
 }
 
+void wifi_rx_mpdu(const uint8_t *mpdu, size_t len, int rssi, uint8_t channel)
+{
+    (void)channel;
+    if (!use_iwl || len < 24 || len > BUFSZ)
+        return;
+    uint8_t buf[BUFSZ];
+    memcpy(buf, mpdu, len);
+    hw.rx_frames++;
+    uint64_t now = timer_ticks();
+    last_rx_tick = now;
+    uint16_t fc = (uint16_t)(buf[0] | buf[1] << 8);
+    if ((fc & 0x000C) == FC_MGMT)
+        mgmt_input(buf, len, rssi, now);
+    else if ((fc & 0x000C) == FC_DATA && state >= S_ASSOC)
+        data_input(buf, len);
+}
+
 static void rx_poll(uint64_t now)
 {
+    if (use_iwl)
+        return;
     for (int budget = 0; budget < NRX; budget++) {
         struct ar_desc *d = &rxd[rx_next];
         int len, rssi, rate, ok;
@@ -1210,10 +1263,21 @@ void wifi_poll(void)
             a0 = a;
         }
     }
+    if (use_iwl && state == S_SCAN && (iwl_scan_done() || now >= deadline)) {
+        char msg[48];
+        ksnprintf(msg, sizeof msg, "scan finished, %d networks", nbss);
+        set_state(S_IDLE, msg);
+        if (scan_return)
+            deadline = now;
+        else
+            return;
+    }
     if (now < deadline)
         return;
     switch (state) {
     case S_SCAN:
+        if (use_iwl)
+            break;
         scan_next(now);
         break;
     case S_IDLE:
@@ -1288,7 +1352,7 @@ static void wdev_poll(struct netdev *d)
 
 int wifi_ctl(int op, void *arg, size_t count)
 {
-    if (iwl_seen())
+    if (iwl_seen() && !use_iwl)
         return iwl_ctl(op, arg, count);
     if (!present)
         return -ENODEV;
@@ -1315,7 +1379,7 @@ int wifi_ctl(int op, void *arg, size_t count)
             debug_line(dbg, sizeof dbg);
             ksnprintf(s->message, sizeof s->message, "%s | %s", message, dbg);
         }
-        strlcpy(s->chip, "Atheros AR9285", sizeof s->chip);
+        strlcpy(s->chip, use_iwl ? "Intel AX201" : "Atheros AR9285", sizeof s->chip);
         {
             unsigned disc, offer, ack;
             net_dhcp_counts(&disc, &offer, &ack);
@@ -1556,6 +1620,19 @@ void wifi_init(void)
     }
     if (iwl_candidate(wl)) {                              /* Intel AX200/AX201/AX211 ...: kernel/net/iwlwifi */
         iwl_probe(wl);
+        if (iwl_running()) {
+            use_iwl = true;
+            memcpy(hw.mac, iwl_mac(), 6);
+            memcpy(wdev.mac, iwl_mac(), 6);
+            strlcpy(wdev.name, "Wi-Fi (not connected)", sizeof wdev.name);
+            wdev.link_up = wdev_link;
+            wdev.send = wdev_send;
+            wdev.poll = wdev_poll;
+            present = true;
+            set_state(S_IDLE, "ready");
+            boot_ok("Wi-Fi: Intel AX201, MAC %02x:%02x:%02x:%02x:%02x:%02x", hw.mac[0], hw.mac[1], hw.mac[2],
+                    hw.mac[3], hw.mac[4], hw.mac[5]);
+        }
         return;
     }
     if (wl->dev.vendor != 0x168C || wl->dev.device != 0x002B) {

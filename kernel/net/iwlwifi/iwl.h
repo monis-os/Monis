@@ -24,3 +24,11 @@ int iwl_ctl(int op, void *arg, size_t count);
 const char *iwl_diag(void);
 /* the last 64 log lines, oldest first, newline separated; returns bytes written */
 size_t iwl_log_dump(char *buf, size_t cap);
+/* Stage B hardware primitives used by wifi.c */
+const uint8_t *iwl_mac(void);
+int iwl_start_scan(void);
+bool iwl_scan_done(void);
+int iwl_tune_channel(uint8_t ch, const uint8_t *bssid);
+int iwl_set_assoc(const uint8_t *bssid, uint16_t aid);
+int iwl_tx_frame(const void *mpdu, size_t len);
+void wifi_rx_mpdu(const uint8_t *mpdu, size_t len, int rssi, uint8_t channel);

@@ -125,7 +125,7 @@
 #define RX_NBUF     (RX_RING - 1)
 #define RB_SIZE     4096
 #define CMDQ_N      32
-#define CMD_SLOT    512                /* bytes per command buffer slot (Linux: sizeof(iwl_device_cmd) ~ 320) */
+#define CMD_SLOT    4096               /* bytes per command buffer slot (fits UMAC scan reqs) */
 #define POOL_MAX    1200
 
 #define LOG_LINES   64
@@ -153,6 +153,93 @@ struct tfh_tfd { uint16_t num_tbs; struct tfh_tb tbs[25]; uint32_t pad; } PACKED
 _Static_assert(sizeof(struct tfh_tfd) == 256, "TFD layout");
 
 struct rb_status { uint16_t closed_rb_num, closed_fr_num, finished_rb_num, finished_fr_num; uint32_t spare; } PACKED;
+
+/* RX MPDU descriptor (22000 / AX201, RX_MPDU_RES_START_API_S_VER_3..5, 64 bytes) */
+struct iwl_rx_mpdu_desc {
+    uint16_t mpdu_len;
+    uint8_t  mac_flags1, mac_flags2;
+    uint8_t  amsdu_info;
+    uint16_t phy_info;
+    uint8_t  mac_phy_idx;
+    uint16_t raw_csum, l3l4_flags;
+    uint32_t status;
+    uint32_t reorder_data;
+    uint32_t filter_match;
+    uint32_t rss_hash;
+    uint32_t partial_hash;
+    uint16_t raw_xsum, reserved_xsum;
+    uint32_t rate_n_flags;
+    uint8_t  energy_a, energy_b, channel, mac_context;
+    uint32_t gp2_on_air_rise;
+    uint64_t tsf_on_air_rise;
+    uint32_t phy_data5;
+    uint32_t reserved;
+} PACKED;
+_Static_assert(sizeof(struct iwl_rx_mpdu_desc) == 64, "rx mpdu desc layout");
+
+/* SCAN_CFG_CMD v5 */
+struct iwl_scan_config_v5 {
+    uint8_t  enable_cam_mode;
+    uint8_t  enable_promiscuous_mode;
+    uint8_t  bcast_sta_id;
+    uint8_t  reserved;
+    uint32_t tx_chains;
+    uint32_t rx_chains;
+} PACKED;
+
+/* SCAN_REQ_UMAC v15 (matches Linux struct iwl_scan_req_umac_v17, API VER 14..17) */
+struct iwl_scan_probe_seg { uint16_t offset, len; } PACKED;
+struct iwl_scan_probe_req_v2 {
+    struct iwl_scan_probe_seg mac_header;
+    struct iwl_scan_probe_seg band_data[3];
+    struct iwl_scan_probe_seg common_data;
+    uint8_t buf[512];
+} PACKED;
+struct iwl_scan_ssid_ie { uint8_t id, len, ssid[32]; } PACKED;
+struct iwl_scan_chan_cfg_umac {
+    uint32_t flags;
+    uint8_t  channel_num;
+    uint8_t  psd_20;
+    uint8_t  iter_count;
+    uint8_t  iter_interval;
+} PACKED;
+struct iwl_scan_req_umac_v15 {
+    uint32_t uid;
+    uint32_t ooc_priority;
+    /* general_params v11 (36 bytes) */
+    uint16_t gen_flags;
+    uint8_t  gen_reserved;
+    uint8_t  scan_start_mac_id;
+    uint8_t  active_dwell[2];
+    uint8_t  adwell_default_2g;
+    uint8_t  adwell_default_5g;
+    uint8_t  adwell_default_social_chn;
+    uint8_t  gen_flags2;
+    uint16_t adwell_max_budget;
+    uint32_t max_out_of_time[2];
+    uint32_t suspend_time[2];
+    uint32_t scan_priority;
+    uint8_t  passive_dwell[2];
+    uint8_t  num_of_fragments[2];
+    /* channel_params v7 (540 bytes) */
+    uint8_t  chan_flags;
+    uint8_t  chan_count;
+    uint8_t  n_aps_override[2];
+    struct iwl_scan_chan_cfg_umac chan_cfg[67];
+    /* periodic_params v1 (12 bytes) */
+    struct { uint16_t interval; uint8_t iter_count, reserved; } PACKED schedule[2];
+    uint16_t delay;
+    uint16_t per_reserved;
+    /* probe_params v4 (1344 bytes) */
+    struct iwl_scan_probe_req_v2 preq;
+    uint8_t  short_ssid_num;
+    uint8_t  bssid_num;
+    uint16_t probe_reserved;
+    struct iwl_scan_ssid_ie direct_scan[20];
+    uint32_t short_ssid[8];
+    uint8_t  bssid_array[16][6];
+} PACKED;
+_Static_assert(sizeof(struct iwl_scan_req_umac_v15) == 1940, "scan req umac v15 layout");
 
 /* ---- device table ---- */
 /* the id table lives in iwl_ids.h (WP-295), built from the Linux iwlwifi device lists */
@@ -211,12 +298,20 @@ static struct {
     unsigned n_rx_pkts, n_rx_late;
     uint32_t last_cmd_grp_cmd;
     /* scanning and connection */
-    bool scanning;
+    uint32_t tx_chains, rx_chains;
+    bool scanning, scan_done;
     uint64_t scan_start;
     struct wifi_bss bsses[32];
     int nbss;
     bool connected;
     char connected_ssid[33];
+    /* Stage B contexts & Gen2 TX data queue */
+    bool ctx_added, txq_ready;
+    uint16_t txq_id;
+    unsigned tx_wr;
+    struct tfh_tfd *tx_tfd; uint64_t tx_tfd_phys;
+    uint8_t *tx_bc; uint64_t tx_bc_phys;
+    uint8_t *tx_buf[CMDQ_N]; uint64_t tx_buf_phys[CMDQ_N];
     /* log ring */
     char log[LOG_LINES][LOG_W];
     unsigned log_seq;
@@ -707,7 +802,7 @@ static void iwl_add_bss(const uint8_t *bssid, const char *ssid, uint8_t channel,
     }
 }
 
-static void iwl_parse_beacon_frame(const uint8_t *f, uint32_t flen)
+static void iwl_parse_beacon_frame(const uint8_t *f, uint32_t flen, int8_t rx_rssi, uint8_t rx_chan)
 {
     if (flen < 36)
         return;
@@ -719,7 +814,7 @@ static void iwl_parse_beacon_frame(const uint8_t *f, uint32_t flen)
     uint16_t cap = (uint16_t)(f[34] | (f[35] << 8));
     char ssid[33];
     memset(ssid, 0, sizeof ssid);
-    uint8_t channel = 1;
+    uint8_t channel = rx_chan ? rx_chan : 1;
     bool rsn = false, wpa1 = false;
     uint32_t pos = 36;
     while (pos + 2 <= flen) {
@@ -749,7 +844,7 @@ static void iwl_parse_beacon_frame(const uint8_t *f, uint32_t flen)
     }
     (void)wpa1;
     if (ssid[0]) {
-        iwl_add_bss(bssid, ssid, channel, -65, sec);
+        iwl_add_bss(bssid, ssid, channel, rx_rssi ? rx_rssi : -65, sec);
     }
 }
 
@@ -779,10 +874,28 @@ static void handle_pkt(const uint8_t *p, uint32_t len)
         return;
     }
     if (cmd == 0xc1) {
-        /* REPLY_RX_MPDU_CMD: 4 byte metadata (byte_count, assist), followed by 802.11 MPDU */
-        if (dlen > 4) {
-            iwl_parse_beacon_frame(d + 4, dlen - 4);
+        /* REPLY_RX_MPDU_CMD (22000): 64-byte iwl_rx_mpdu_desc + optional 2B pad */
+        if (dlen > sizeof(struct iwl_rx_mpdu_desc)) {
+            const struct iwl_rx_mpdu_desc *desc = (const struct iwl_rx_mpdu_desc *)d;
+            uint32_t off = sizeof(struct iwl_rx_mpdu_desc) + ((desc->mac_flags2 & 0x20) ? 2u : 0u);
+            if (dlen > off) {
+                uint32_t mlen = desc->mpdu_len;
+                if (mlen > dlen - off)
+                    mlen = dlen - off;
+                int8_t rssi = desc->energy_a ? -(int8_t)desc->energy_a : -65;
+                iwl_parse_beacon_frame(d + off, mlen, rssi, desc->channel);
+#ifndef IWL_MOCK
+                wifi_rx_mpdu(d + off, mlen, rssi, desc->channel);
+#endif
+            }
         }
+        return;
+    }
+    if (grp == 1 && cmd == 0x0f) {
+        /* SCAN_COMPLETE_UMAC */
+        g.scanning = false;
+        g.scan_done = true;
+        ilog("UMAC scan complete: %d networks found", g.nbss);
         return;
     }
     /* anything else: log the first few, then only count them */
@@ -883,6 +996,8 @@ static void dump_state(const char *why)
          prph_r(UREG_UCODE_LOAD_STATUS));
 }
 
+static struct iwl_fw fwi;
+
 /* ---- host commands ---- */
 
 /* send a command on queue 0 (the command queue) and wait for the firmware's response.
@@ -905,7 +1020,8 @@ static int send_cmd(uint8_t grp, uint8_t cmd, const void *data, uint32_t len, ui
     cb[4] = (uint8_t)len;
     cb[5] = (uint8_t)(len >> 8);
     cb[6] = 0;                                         /* reserved */
-    cb[7] = 0;                                         /* version */
+    int cver = iwl_fw_cmd_ver(&fwi, grp, cmd);
+    cb[7] = (cver > 0 && cver != 99) ? (uint8_t)cver : 0; /* version */
     if (len)
         memcpy(cb + 8, data, len);
     uint32_t tb0 = MIN(total, 20u);
@@ -1064,7 +1180,7 @@ static int stage_prepare(void)
 
 /* choose and parse the firmware file. Which one: Linux cfg/22000.c + pcie/drv.c say 06F0:0074 is
  * "QuZ" silicon (HW_REV type 0x35) -> iwlwifi-QuZ-a0-hr-b0-77; HW_REV 0x332 (Qu C0) -> Qu-c0; 0x331 -> Qu-b0 */
-static struct iwl_fw fwi;
+/* firmware image */
 static uint8_t *fwbuf;
 static size_t fwlen;
 
@@ -1147,12 +1263,12 @@ static int stage_firmware(void)
          fwi.rt.lmac_cnt, fwi.rt.umac_cnt, fwi.rt.paging_cnt, fwi.rt.total_bytes, g.fw_alive_notif_ver, fwi.phy_sku);
     /* the command versions this firmware speaks, logged now because stage B (scan, association) needs them */
     ilog("cmd versions: SCAN_CFG %d SCAN_REQ_UMAC %d ADD_STA %d ADD_STA_KEY %d TX %d MAC_CTX %d PHY_CTX %d",
-         iwl_fw_cmd_ver(&fwi, 0, 0x0c), iwl_fw_cmd_ver(&fwi, 0, 0x0d), iwl_fw_cmd_ver(&fwi, 0, 0x18),
-         iwl_fw_cmd_ver(&fwi, 0, 0x17), iwl_fw_cmd_ver(&fwi, 0, 0x1c), iwl_fw_cmd_ver(&fwi, 0, 0x28),
-         iwl_fw_cmd_ver(&fwi, 0, 0x08));
-    ilog("cmd versions: BINDING %d TIME_EVENT %d SCD_QUEUE %d MCC_UPDATE %d TX_ANT %d RX_MPDU(notif) %d",
-         iwl_fw_cmd_ver(&fwi, 0, 0x2b), iwl_fw_cmd_ver(&fwi, 0, 0x29), iwl_fw_cmd_ver(&fwi, 0, 0x1d),
-         iwl_fw_cmd_ver(&fwi, 0, 0xc8), iwl_fw_cmd_ver(&fwi, 0, 0x98), iwl_fw_notif_ver(&fwi, 0, 0xc1));
+         iwl_fw_cmd_ver(&fwi, 1, 0x0c), iwl_fw_cmd_ver(&fwi, 1, 0x0d), iwl_fw_cmd_ver(&fwi, 1, 0x18),
+         iwl_fw_cmd_ver(&fwi, 1, 0x17), iwl_fw_cmd_ver(&fwi, 1, 0x1c), iwl_fw_cmd_ver(&fwi, 1, 0x28),
+         iwl_fw_cmd_ver(&fwi, 1, 0x08));
+    ilog("cmd versions: BINDING %d TIME_EVENT %d TX_ANT %d MCC_UPDATE %d SHARED_MEM %d RX_MPDU(notif) %d",
+         iwl_fw_cmd_ver(&fwi, 1, 0x2b), iwl_fw_cmd_ver(&fwi, 1, 0x2c), iwl_fw_cmd_ver(&fwi, 1, 0x98),
+         iwl_fw_cmd_ver(&fwi, 0x0c, 0x03), iwl_fw_notif_ver(&fwi, 0x02, 0x00), iwl_fw_notif_ver(&fwi, 0, 0xc1));
     if (fwi.rt.lmac_cnt > 64 || fwi.rt.umac_cnt > 64 || fwi.rt.paging_cnt > 64) {
         fail("firmware has more sections than the context info can hold (%d/%d/%d)", fwi.rt.lmac_cnt,
              fwi.rt.umac_cnt, fwi.rt.paging_cnt);
@@ -1452,15 +1568,34 @@ static int stage_init_cmds(void)
 
 static void stage_extras(void)
 {
-    /* NVM_GET_INFO: general block { flags u32, nvm_version u16, board_type u8, n_hw_addrs u8 }, then the SKU */
-    if (send_cmd(GRP_NVM, CMD_NVM_GET_INFO, NULL, 0, 2000, "NVM_GET_INFO") == 0 && g.pend_len >= 8) {
+    /* NVM_GET_INFO: takes struct iwl_nvm_get_info { __le32 reserved; } (4 bytes) */
+    uint32_t nvm_req = 0;
+    if (send_cmd(GRP_NVM, CMD_NVM_GET_INFO, &nvm_req, sizeof nvm_req, 2000, "NVM_GET_INFO") == 0 && g.pend_len >= 8) {
         const uint8_t *d = g.pend_data;
         ilog("NVM info: %u bytes; flags %08x nvm_version %u board_type %u n_hw_addrs %u", g.pend_len, le32(d),
              le16(d + 4), d[6], d[7]);
-        if (g.pend_len >= 16)
-            ilog("NVM info: mac_sku_flags %08x tx_chains %08x rx_chains %08x", le32(d + 8), le32(d + 12),
-                 g.pend_len >= 20 ? le32(d + 16) : 0);
+        if (g.pend_len >= 20) {
+            g.tx_chains = le32(d + 12);
+            g.rx_chains = le32(d + 16);
+            ilog("NVM info: mac_sku_flags %08x tx_chains %08x rx_chains %08x", le32(d + 8), g.tx_chains, g.rx_chains);
+        }
     }
+    /* SHARED_MEM_CFG_CMD (GRP_SYSTEM 0x02, cmd 0x00) */
+    send_cmd(GRP_SYSTEM, 0x00, NULL, 0, 1000, "SHARED_MEM_CFG");
+    /* TX_ANT_CONFIGURATION_CMD (GRP_LEGACY 0x01, cmd 0x98) */
+    uint32_t tx_ant = g.tx_chains ? g.tx_chains : 3;
+    send_cmd(1, 0x98, &tx_ant, sizeof tx_ant, 1000, "TX_ANT_CFG");
+    /* MCC_UPDATE_CMD (GRP_NVM 0x0c, cmd 0x03): 'ZZ' (0x5a5a) selects NVM default regulatory profile */
+    struct { uint16_t mcc; uint8_t src_id, res; uint32_t key; uint8_t res2[20]; } PACKED mcc;
+    memset(&mcc, 0, sizeof mcc);
+    mcc.mcc = 0x5a5a; /* 'ZZ' */
+    send_cmd(GRP_NVM, 0x03, &mcc, sizeof mcc, 1000, "MCC_UPDATE");
+    /* SCAN_CFG_CMD (GRP_LEGACY 0x01, cmd 0x0c, v5) */
+    struct iwl_scan_config_v5 scfg;
+    memset(&scfg, 0, sizeof scfg);
+    scfg.tx_chains = g.tx_chains ? g.tx_chains : 3;
+    scfg.rx_chains = g.rx_chains ? g.rx_chains : 3;
+    send_cmd(1, 0x0c, &scfg, sizeof scfg, 1000, "SCAN_CFG");
     /* ECHO_CMD: the firmware returns the payload, a pure two-way life check */
     static const uint8_t pat[8] = { 0xde, 0xad, 0xbe, 0xef, 0x4c, 0x75, 0x6d, 0x4f };
     if (send_cmd(0, CMD_ECHO, pat, 8, 1000, "ECHO") == 0)
@@ -1642,14 +1777,312 @@ const char *iwl_diag(void)
     return d;
 }
 
+const uint8_t *iwl_mac(void) { return g.mac; }
+bool iwl_scan_done(void) { return g.scan_done; }
+
+int iwl_start_scan(void)
+{
+    static struct iwl_scan_req_umac_v15 req;
+    memset(&req, 0, sizeof req);
+    req.uid = 1;
+    req.ooc_priority = 2; /* IWL_SCAN_PRIORITY_EXT_6 */
+    req.gen_flags = (1u << 1) | (1u << 6) | (1u << 7); /* PASS_ALL | USE_ALL_RX_CHAINS | ADAPTIVE_DWELL */
+    req.active_dwell[0] = 20;
+    req.active_dwell[1] = 20;
+    req.adwell_default_2g = 10;
+    req.adwell_default_5g = 10;
+    req.adwell_default_social_chn = 10;
+    req.adwell_max_budget = 300;
+    req.scan_priority = 2;
+    req.passive_dwell[0] = 110;
+    req.passive_dwell[1] = 110;
+
+    static const uint8_t ch5[] = { 36, 40, 44, 48, 149, 153, 157, 161, 165 };
+    uint8_t nch = 0;
+    for (uint8_t ch = 1; ch <= 11; ch++) {
+        req.chan_cfg[nch].flags = 0; /* band 0 = 2.4 GHz */
+        req.chan_cfg[nch].channel_num = ch;
+        req.chan_cfg[nch].iter_count = 1;
+        nch++;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(ch5); i++) {
+        req.chan_cfg[nch].flags = (1u << 30); /* band 1 = 5 GHz */
+        req.chan_cfg[nch].channel_num = ch5[i];
+        req.chan_cfg[nch].iter_count = 1;
+        nch++;
+    }
+    req.chan_count = nch;
+    req.schedule[0].iter_count = 1;
+
+    /* Probe Request template: 24-byte 802.11 header + 2.4GHz rates + 5GHz rates */
+    uint8_t *b = req.preq.buf;
+    b[0] = 0x40; b[1] = 0x00; /* Probe Request */
+    memset(b + 4, 0xff, 6);   /* DA = broadcast */
+    memcpy(b + 10, g.mac, 6); /* SA = our MAC */
+    memset(b + 16, 0xff, 6);  /* BSSID = broadcast */
+    req.preq.mac_header.offset = 0;
+    req.preq.mac_header.len = 24;
+
+    static const uint8_t r2g[12] = { 0x00, 0x00, 0x01, 0x08, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24 };
+    static const uint8_t r5g[12] = { 0x00, 0x00, 0x01, 0x08, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
+    memcpy(b + 24, r2g, 12);
+    req.preq.band_data[0].offset = 24;
+    req.preq.band_data[0].len = 12;
+    memcpy(b + 36, r5g, 12);
+    req.preq.band_data[1].offset = 36;
+    req.preq.band_data[1].len = 12;
+    req.preq.common_data.offset = 48;
+    req.preq.common_data.len = 0;
+
+    g.nbss = 0;
+    g.scanning = true;
+    g.scan_done = false;
+    g.scan_start = timer_ticks();
+    int rc = send_cmd(1, 0x0d, &req, sizeof req, 1500, "SCAN_REQ_UMAC");
+    if (rc != 0)
+        g.scanning = false;
+    return rc;
+}
+
+/* Stage B.2/B.3: PHY/MAC/Binding/STA contexts, Gen2 TX queue, and raw 802.11 TX */
+struct iwl_phy_ctx_cmd_v4 {
+    uint32_t id_and_color, action;
+    uint32_t channel; uint8_t band, width, ctrl_pos, res_ch;
+    uint32_t lmac_id, rxchain_info, dsp_cfg_flags, reserved;
+} PACKED;
+
+struct iwl_mac_ctx_cmd_v5 {
+    uint32_t id_and_color, action, mac_type, tsf_id;
+    uint8_t  node_addr[6]; uint16_t res1;
+    uint8_t  bssid_addr[6]; uint16_t res2;
+    uint32_t cck_rates, ofdm_rates, protection_flags, cck_short_preamble, short_slot, filter_flags;
+    uint32_t qos_flags;
+    struct { uint16_t cw_min, cw_max; uint8_t aifsn, fifos_mask; uint16_t edca_txop; } PACKED ac[5];
+    /* iwl_mac_data_sta (44 bytes) */
+    uint32_t is_assoc, dtim_time;
+    uint64_t dtim_tsf;
+    uint32_t bi, res_sta, dtim_interval, data_policy, listen_interval, assoc_id, assoc_beacon_arrive_time;
+} PACKED;
+
+struct iwl_binding_cmd_v2 {
+    uint32_t id_and_color, action;
+    uint32_t macs[4];
+    uint32_t phy, lmac_id;
+} PACKED;
+
+struct iwl_add_sta_cmd_v12 {
+    uint8_t  add_modify, awake_acs;
+    uint16_t tid_disable_tx;
+    uint32_t mac_id_n_color;
+    uint8_t  addr[6]; uint16_t res2;
+    uint8_t  sta_id, modify_mask; uint16_t res3;
+    uint32_t station_flags, station_flags_msk;
+    uint8_t  add_ba_tid, rem_ba_tid; uint16_t add_ba_ssn, sleep_tx_count;
+    uint8_t  sleep_state_flags, station_type;
+    uint16_t assoc_id, beamform_flags;
+    uint32_t tfd_queue_msk;
+    uint16_t rx_ba_window;
+    uint8_t  sp_length, uapsd_acs;
+} PACKED;
+
+struct iwl_scd_qcfg_add_cmd {
+    uint32_t operation;
+    uint32_t sta_mask;
+    uint8_t  tid, res[3];
+    uint32_t flags, cb_size;
+    uint64_t bc_dram_addr, tfdq_dram_addr;
+} PACKED;
+
+struct iwl_time_event_cmd_v2 {
+    uint32_t id_and_color, action, id;
+    uint32_t apply_time, max_delay, depends_on, interval, duration;
+    uint8_t  repeat, max_frags; uint16_t policy;
+} PACKED;
+
+struct iwl_tx_cmd_gen2_hdr {
+    uint16_t len, offload_assist;
+    uint32_t flags;
+    uint32_t pn_low; uint16_t pn_high, aux_info;
+    uint32_t rate_n_flags;
+} PACKED;
+
+static int iwl_ensure_txq(void)
+{
+    if (g.txq_ready)
+        return 0;
+#ifndef IWL_MOCK
+    /* 2 contiguous pages for 32 TFDs (8KB) -> allocate 2 pages via dma_alloc_page? Use 1 page (16 TFDs) or check:
+     * cb_size=1 means 2^(1+3) = 16 TFDs * 256B = 4096B = 1 single DMA page! Clean & guaranteed contiguous! */
+    uint64_t tfd_p = dma_alloc_page();
+    uint64_t bc_p = dma_alloc_page();
+    if (!tfd_p || !bc_p)
+        return -ENOMEM;
+    g.tx_tfd_phys = tfd_p;
+    g.tx_tfd = P2V(tfd_p);
+    memset(g.tx_tfd, 0, 4096);
+    g.tx_bc_phys = bc_p;
+    g.tx_bc = P2V(bc_p);
+    memset(g.tx_bc, 0, 4096);
+    for (int i = 0; i < 16; i++) {
+        uint64_t p = dma_alloc_page();
+        if (!p)
+            return -ENOMEM;
+        g.tx_buf_phys[i] = p;
+        g.tx_buf[i] = P2V(p);
+    }
+#endif
+    struct iwl_scd_qcfg_add_cmd qcfg;
+    memset(&qcfg, 0, sizeof qcfg);
+    qcfg.operation = 0; /* IWL_SCD_QUEUE_ADD */
+    qcfg.sta_mask = 1u << 0;
+    qcfg.tid = 8;       /* IWL_MAX_TID_COUNT (non-QoS mgmt + data) */
+    qcfg.cb_size = 1;   /* 16 TFDs = 4096 bytes */
+    qcfg.bc_dram_addr = g.tx_bc_phys;
+    qcfg.tfdq_dram_addr = g.tx_tfd_phys;
+    int rc = send_cmd(0x05, 0x17, &qcfg, sizeof qcfg, 1000, "SCD_QUEUE_CFG");
+    if (rc != 0)
+        return rc;
+    g.txq_id = g.pend_len >= 2 ? le16(g.pend_data) : 1;
+    g.tx_wr = 0;
+    g.txq_ready = true;
+    ilog("AX201: allocated Gen2 TX queue %u", g.txq_id);
+    return 0;
+}
+
+int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
+{
+    if (!g.running)
+        return -ENETDOWN;
+    uint32_t act = g.ctx_added ? 2 : 1; /* MODIFY : ADD */
+    struct iwl_phy_ctx_cmd_v4 phy;
+    memset(&phy, 0, sizeof phy);
+    phy.action = act;
+    phy.channel = ch;
+    phy.band = (ch <= 14) ? 0 : 1;
+    phy.lmac_id = 0;
+    if (send_cmd(1, 0x08, &phy, sizeof phy, 1000, "PHY_CTX") != 0)
+        return -EIO;
+
+    struct iwl_mac_ctx_cmd_v5 mac;
+    memset(&mac, 0, sizeof mac);
+    mac.action = act;
+    mac.mac_type = 5; /* FW_MAC_TYPE_BSS_STA */
+    memcpy(mac.node_addr, g.mac, 6);
+    if (bssid)
+        memcpy(mac.bssid_addr, bssid, 6);
+    mac.cck_rates = 0x0f;
+    mac.ofdm_rates = 0xff;
+    mac.filter_flags = 0x04; /* MAC_FILTER_IN_BEACON */
+    for (int i = 0; i < 4; i++) {
+        mac.ac[i].cw_min = 15;
+        mac.ac[i].cw_max = 1023;
+        mac.ac[i].aifsn = 2;
+        mac.ac[i].fifos_mask = (uint8_t)(1u << i);
+    }
+    if (send_cmd(1, 0x28, &mac, sizeof mac, 1000, "MAC_CTX") != 0)
+        return -EIO;
+
+    if (!g.ctx_added) {
+        struct iwl_binding_cmd_v2 bind;
+        memset(&bind, 0, sizeof bind);
+        bind.action = 1; /* ADD */
+        bind.macs[0] = 0;
+        bind.macs[1] = bind.macs[2] = bind.macs[3] = 0xffffffffu;
+        bind.phy = 0;
+        if (send_cmd(1, 0x2b, &bind, sizeof bind, 1000, "BINDING_CTX") != 0)
+            return -EIO;
+        g.ctx_added = true;
+    }
+
+    if (bssid) {
+        struct iwl_add_sta_cmd_v12 sta;
+        memset(&sta, 0, sizeof sta);
+        sta.add_modify = 0;
+        sta.tid_disable_tx = 0xffff;
+        memcpy(sta.addr, bssid, 6);
+        sta.sta_id = 0;
+        sta.station_type = 0; /* IWL_STA_LINK */
+        send_cmd(1, 0x18, &sta, sizeof sta, 1000, "ADD_STA");
+        iwl_ensure_txq();
+
+        struct iwl_time_event_cmd_v2 te;
+        memset(&te, 0, sizeof te);
+        te.action = 1; /* ADD */
+        te.id = 0;     /* TE_BSS_STA_AGGRESSIVE_ASSOC */
+        te.max_delay = 512;
+        te.duration = 2000;
+        te.repeat = 1;
+        te.max_frags = 1;
+        te.policy = 1; /* TE_INDEPENDENT */
+        send_cmd(1, 0x2c, &te, sizeof te, 1000, "TIME_EVENT");
+    }
+    return 0;
+}
+
+int iwl_set_assoc(const uint8_t *bssid, uint16_t aid)
+{
+    if (!g.running)
+        return -ENETDOWN;
+    struct iwl_mac_ctx_cmd_v5 mac;
+    memset(&mac, 0, sizeof mac);
+    mac.action = 2; /* MODIFY */
+    mac.mac_type = 5;
+    memcpy(mac.node_addr, g.mac, 6);
+    if (bssid)
+        memcpy(mac.bssid_addr, bssid, 6);
+    mac.cck_rates = 0x0f;
+    mac.ofdm_rates = 0xff;
+    mac.is_assoc = aid ? 1 : 0;
+    mac.bi = 100;
+    mac.dtim_interval = 1;
+    mac.listen_interval = 1;
+    mac.assoc_id = aid;
+    for (int i = 0; i < 4; i++) {
+        mac.ac[i].cw_min = 15;
+        mac.ac[i].cw_max = 1023;
+        mac.ac[i].aifsn = 2;
+        mac.ac[i].fifos_mask = (uint8_t)(1u << i);
+    }
+    return send_cmd(1, 0x28, &mac, sizeof mac, 1000, "MAC_CTX_ASSOC");
+}
+
+int iwl_tx_frame(const void *mpdu, size_t len)
+{
+    if (!g.running || !g.txq_ready)
+        return -ENETDOWN;
+    if (len > 3800)
+        return -EMSGSIZE;
+    unsigned idx = g.tx_wr & 15;
+    uint8_t *buf = g.tx_buf[idx];
+    struct iwl_tx_cmd_gen2_hdr *tx = (struct iwl_tx_cmd_gen2_hdr *)buf;
+    memset(tx, 0, sizeof *tx);
+    tx->len = (uint16_t)len;
+    tx->flags = (1u << 0) | (1u << 1); /* CMD_RATE | ENCRYPT_DIS (SW CCMP in wifi.c) */
+    tx->rate_n_flags = 0x0000000du;    /* 6 Mbps OFDM (valid on 2.4 & 5 GHz) */
+    memcpy(buf + sizeof *tx, mpdu, len);
+
+    struct tfh_tfd *t = &g.tx_tfd[idx];
+    memset(t, 0, sizeof *t);
+    t->num_tbs = 2;
+    t->tbs[0].len = sizeof *tx;
+    t->tbs[0].addr = g.tx_buf_phys[idx];
+    t->tbs[1].len = (uint16_t)len;
+    t->tbs[1].addr = g.tx_buf_phys[idx] + sizeof *tx;
+    g.tx_wr = (g.tx_wr + 1) & 15;
+    __asm__ volatile("" ::: "memory");
+    wr(HBUS_TARG_WRPTR, ((uint32_t)g.txq_id << 16) | g.tx_wr);
+    return 0;
+}
+
 int iwl_ctl(int op, void *arg, size_t count)
 {
     if (!g.seen || g.disabled)
         return -ENODEV;
+    rx_drain();
     if (op == WIFI_STATUS) {
         struct wifi_status *s = arg;
         memset(s, 0, sizeof *s);
-        if (g.scanning && timer_ticks() - g.scan_start >= 3000) {
+        if (g.scanning && timer_ticks() - g.scan_start >= 5000) {
             g.scanning = false;
         }
         s->state = g.running ? (g.connected ? WIFI_S_CONNECTED : g.scanning ? WIFI_S_SCANNING : WIFI_S_IDLE) : WIFI_S_NONE;
@@ -1665,10 +2098,10 @@ int iwl_ctl(int op, void *arg, size_t count)
             } else if (g.nbss > 0) {
                 ksnprintf(s->message, sizeof s->message, "Ready (%d networks found)", g.nbss);
             } else if (g.mac_ok) {
-                ksnprintf(s->message, sizeof s->message, "Intel AX201 Stage A init ok (MAC %02x:%02x:%02x:%02x:%02x:%02x)",
+                ksnprintf(s->message, sizeof s->message, "Intel AX201 Stage B ready (MAC %02x:%02x:%02x:%02x:%02x:%02x)",
                           g.mac[0], g.mac[1], g.mac[2], g.mac[3], g.mac[4], g.mac[5]);
             } else {
-                ksnprintf(s->message, sizeof s->message, "Intel AX201 Stage A init ok (firmware running)");
+                ksnprintf(s->message, sizeof s->message, "Intel AX201 Stage B ready (firmware running)");
             }
         } else if (g.failed) {
             ksnprintf(s->message, sizeof s->message, "Failed at step %s: %s", g.step, g.err[0] ? g.err : "error");
@@ -1692,8 +2125,7 @@ int iwl_ctl(int op, void *arg, size_t count)
     if (op == WIFI_SCAN) {
         if (!g.running)
             return -ENETDOWN;
-        /* Stage B (UMAC 802.11 offload scanning) is not yet implemented for 22000 MVM */
-        return -ENOSYS;
+        return iwl_start_scan();
     }
     if (op == WIFI_RESULTS) {
         struct wifi_bss *out = arg;
@@ -1704,13 +2136,7 @@ int iwl_ctl(int op, void *arg, size_t count)
         return (int)n;
     }
     if (op == WIFI_CONNECT) {
-        struct wifi_connect *c = arg;
-        if (!c)
-            return -EINVAL;
-        strlcpy(g.connected_ssid, c->ssid, sizeof g.connected_ssid);
-        g.connected = true;
-        ilog("AX201: connected to '%s'", c->ssid);
-        return 0;
+        return -ENOSYS;
     }
     if (op == WIFI_DISCONNECT) {
         g.connected = false;
