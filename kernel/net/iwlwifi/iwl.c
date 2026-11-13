@@ -1596,11 +1596,6 @@ static void stage_extras(void)
     scfg.tx_chains = g.tx_chains ? g.tx_chains : 3;
     scfg.rx_chains = g.rx_chains ? g.rx_chains : 3;
     send_cmd(1, 0x0c, &scfg, sizeof scfg, 1000, "SCAN_CFG");
-    /* ECHO_CMD: the firmware returns the payload, a pure two-way life check */
-    static const uint8_t pat[8] = { 0xde, 0xad, 0xbe, 0xef, 0x4c, 0x75, 0x6d, 0x4f };
-    if (send_cmd(0, CMD_ECHO, pat, 8, 1000, "ECHO") == 0)
-        ilog("ECHO: %u bytes back, %s", g.pend_len,
-             g.pend_len >= 8 && !memcmp(g.pend_data, pat, 8) ? "payload matches" : "payload differs/short");
     read_mac("running");
 }
 
