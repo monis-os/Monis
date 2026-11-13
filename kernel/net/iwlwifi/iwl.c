@@ -895,6 +895,12 @@ static void handle_pkt(const uint8_t *p, uint32_t len)
              dlen >= 10 ? d[9] : 0xff, dlen >= 11 ? d[10] : 0xff, dlen >= 9 ? d[8] : 0xff, g.n_rx_pkts);
         return;
     }
+    if (grp == 0x03 && cmd == 0xfb && g.running) {
+        ilog("SESSION_PROT notif: mac=%u status=%u start=%u conf=%u",
+             dlen >= 4 ? le32(d) : 0, dlen >= 8 ? le32(d + 4) : 0,
+             dlen >= 12 ? le32(d + 8) : 0, dlen >= 16 ? le32(d + 12) : 0);
+        return;
+    }
     if (grp == 0 && cmd == 0x1c && g.running) {
         static int tx_rsp_cnt;
         if (++tx_rsp_cnt <= 8)
@@ -1899,10 +1905,8 @@ struct iwl_scd_qcfg_add_cmd {
     uint64_t bc_dram_addr, tfdq_dram_addr;
 } PACKED;
 
-struct iwl_time_event_cmd_v2 {
-    uint32_t id_and_color, action, id;
-    uint32_t apply_time, max_delay, depends_on, interval, duration;
-    uint8_t  repeat, max_frags; uint16_t policy;
+struct iwl_session_prot_cmd {
+    uint32_t id_and_color, action, conf_id, duration_tu, repetition_count, interval;
 } PACKED;
 
 struct iwl_tx_cmd_gen2_hdr {
@@ -2007,24 +2011,20 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
         struct iwl_add_sta_cmd_v12 sta;
         memset(&sta, 0, sizeof sta);
         sta.add_modify = 0;
-        sta.tid_disable_tx = 0xffff;
+        sta.tid_disable_tx = 0;
         memcpy(sta.addr, bssid, 6);
         sta.sta_id = 0;
         sta.station_type = 0; /* IWL_STA_LINK */
         send_cmd(1, 0x18, &sta, sizeof sta, 1000, "ADD_STA");
         iwl_ensure_txq();
 
-        struct iwl_time_event_cmd_v2 te;
-        memset(&te, 0, sizeof te);
-        te.action = 1; /* ADD */
-        te.id = 0;     /* TE_BSS_STA_AGGRESSIVE_ASSOC */
-        te.max_delay = 512;
-        te.interval = 1; /* FW requires non-zero interval even for repeat=1 */
-        te.duration = 2000;
-        te.repeat = 1;
-        te.max_frags = 0;  /* TE_V2_FRAG_NONE */
-        te.policy = 0x0803; /* HOST_EVENT_START | HOST_EVENT_END | START_IMMEDIATELY */
-        send_cmd(1, 0x29, &te, sizeof te, 1000, "TIME_EVENT");
+        struct iwl_session_prot_cmd sp;
+        memset(&sp, 0, sizeof sp);
+        sp.id_and_color = 0; /* MAC 0, color 0 */
+        sp.action = 1;       /* FW_CTXT_ACTION_ADD */
+        sp.conf_id = 0;      /* SESSION_PROTECT_CONF_ASSOC */
+        sp.duration_tu = 900;
+        send_cmd(0x03, 0x05, &sp, sizeof sp, 1000, "SESSION_PROT");
     }
     return 0;
 }
