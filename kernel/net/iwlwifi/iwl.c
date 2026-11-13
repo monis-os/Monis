@@ -1591,36 +1591,9 @@ static void stage_extras(void)
     /* TX_ANT_CONFIGURATION_CMD (GRP_LEGACY 0x01, cmd 0x98) */
     uint32_t tx_ant = g.tx_chains ? g.tx_chains : 3;
     send_cmd(1, 0x98, &tx_ant, sizeof tx_ant, 1000, "TX_ANT_CFG");
-    /* DQA_ENABLE_CMD (DATA_PATH_GROUP 0x05, cmd 0x0c): cmd_queue = 0 */
-    uint32_t dqa_cmd_q = 0;
-    send_cmd(0x05, 0x0c, &dqa_cmd_q, sizeof dqa_cmd_q, 1000, "DQA_ENABLE");
-    /* ADD_STA for auxiliary station (required for scanning when ADD_STA < v15) */
-    {
-        struct {
-            uint8_t  add_modify, awake_acs;
-            uint16_t tid_disable_tx;
-            uint32_t mac_id_n_color;
-            uint8_t  addr[6]; uint16_t res2;
-            uint8_t  sta_id, modify_mask; uint16_t res3;
-            uint32_t station_flags, station_flags_msk;
-            uint8_t  add_ba_tid, rem_ba_tid; uint16_t add_ba_ssn, sleep_tx_count;
-            uint8_t  sleep_state_flags, station_type;
-            uint16_t assoc_id, beamform_flags;
-            uint32_t tfd_queue_msk;
-            uint16_t rx_ba_window;
-            uint8_t  sp_length, uapsd_acs;
-        } PACKED aux_sta;
-        memset(&aux_sta, 0, sizeof aux_sta);
-        aux_sta.sta_id = 1;
-        aux_sta.mac_id_n_color = 4; /* MAC_INDEX_AUX */
-        aux_sta.station_type = 4;   /* IWL_STA_AUX_ACTIVITY */
-        aux_sta.tid_disable_tx = 0xffff;
-        send_cmd(1, 0x18, &aux_sta, sizeof aux_sta, 1000, "ADD_AUX_STA");
-    }
     /* SCAN_CFG_CMD (GRP_LEGACY 0x01, cmd 0x0c, v5) */
     struct iwl_scan_config_v5 scfg;
     memset(&scfg, 0, sizeof scfg);
-    scfg.bcast_sta_id = 1;
     scfg.tx_chains = g.tx_chains ? g.tx_chains : 3;
     scfg.rx_chains = g.rx_chains ? g.rx_chains : 3;
     send_cmd(1, 0x0c, &scfg, sizeof scfg, 1000, "SCAN_CFG");
