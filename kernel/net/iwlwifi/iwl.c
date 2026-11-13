@@ -1778,6 +1778,8 @@ bool iwl_scan_done(void) { return g.scan_done; }
 
 int iwl_start_scan(void)
 {
+    if (!g.ctx_added && iwl_tune_channel(1, NULL) != 0)
+        return -EIO;
     static struct iwl_scan_req_umac_v15 req;
     memset(&req, 0, sizeof req);
     req.uid = 1;
@@ -1789,7 +1791,7 @@ int iwl_start_scan(void)
     req.adwell_default_5g = 10;
     req.adwell_default_social_chn = 10;
     req.adwell_max_budget = 300;
-    req.scan_priority = 2;
+    req.scan_priority = 6; /* IWL_SCAN_PRIORITY_EXT_6 */
     req.passive_dwell[0] = 110;
     req.passive_dwell[1] = 110;
 
@@ -1798,14 +1800,14 @@ int iwl_start_scan(void)
     for (uint8_t ch = 1; ch <= 11; ch++) {
         req.chan_cfg[nch].flags = 0;
         req.chan_cfg[nch].channel_num = ch;
-        req.chan_cfg[nch].psd_20 = 0; /* v2.band = 0 (2.4 GHz) for SCAN_REQ_UMAC v15 (< 17) */
+        req.chan_cfg[nch].psd_20 = 1; /* v2.band = PHY_BAND_24 (1) for SCAN_REQ_UMAC v15 (< 17) */
         req.chan_cfg[nch].iter_count = 1;
         nch++;
     }
     for (size_t i = 0; i < ARRAY_SIZE(ch5); i++) {
         req.chan_cfg[nch].flags = 0;
         req.chan_cfg[nch].channel_num = ch5[i];
-        req.chan_cfg[nch].psd_20 = 1; /* v2.band = 1 (5 GHz) for SCAN_REQ_UMAC v15 (< 17) */
+        req.chan_cfg[nch].psd_20 = 0; /* v2.band = PHY_BAND_5 (0) for SCAN_REQ_UMAC v15 (< 17) */
         req.chan_cfg[nch].iter_count = 1;
         nch++;
     }
@@ -1864,7 +1866,7 @@ struct iwl_mac_ctx_cmd_v5 {
 
 struct iwl_binding_cmd_v2 {
     uint32_t id_and_color, action;
-    uint32_t macs[4];
+    uint32_t macs[3];
     uint32_t phy, lmac_id;
 } PACKED;
 
@@ -1956,7 +1958,7 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
     memset(&phy, 0, sizeof phy);
     phy.action = act;
     phy.channel = ch;
-    phy.band = (ch <= 14) ? 0 : 1;
+    phy.band = (ch <= 14) ? 1 : 0; /* PHY_BAND_24 = 1, PHY_BAND_5 = 0 */
     phy.lmac_id = 0;
     if (send_cmd(1, 0x08, &phy, sizeof phy, 1000, "PHY_CTX") != 0)
         return -EIO;
@@ -1985,7 +1987,7 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
         memset(&bind, 0, sizeof bind);
         bind.action = 1; /* ADD */
         bind.macs[0] = 0;
-        bind.macs[1] = bind.macs[2] = bind.macs[3] = 0xffffffffu;
+        bind.macs[1] = bind.macs[2] = 0xffffffffu;
         bind.phy = 0;
         if (send_cmd(1, 0x2b, &bind, sizeof bind, 1000, "BINDING_CTX") != 0)
             return -EIO;
