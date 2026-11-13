@@ -1590,11 +1590,6 @@ static void stage_extras(void)
     /* TX_ANT_CONFIGURATION_CMD (GRP_LEGACY 0x01, cmd 0x98) */
     uint32_t tx_ant = g.tx_chains ? g.tx_chains : 3;
     send_cmd(1, 0x98, &tx_ant, sizeof tx_ant, 1000, "TX_ANT_CFG");
-    /* MCC_UPDATE_CMD (GRP_NVM 0x0c, cmd 0x03): 'ZZ' (0x5a5a) selects NVM default regulatory profile */
-    struct { uint16_t mcc; uint8_t src_id, res; uint32_t key; uint8_t res2[20]; } PACKED mcc;
-    memset(&mcc, 0, sizeof mcc);
-    mcc.mcc = 0x5a5a; /* 'ZZ' */
-    send_cmd(GRP_NVM, 0x03, &mcc, sizeof mcc, 1000, "MCC_UPDATE");
     /* SCAN_CFG_CMD (GRP_LEGACY 0x01, cmd 0x0c, v5) */
     struct iwl_scan_config_v5 scfg;
     memset(&scfg, 0, sizeof scfg);

@@ -3989,6 +3989,21 @@ void gui_tick(void)
     if (!active)
         return;
     uint64_t now = timer_ticks();
+    static uint64_t last_bat_tick;
+    static struct battery_info last_bat_ui;
+    if (now - last_bat_tick >= 2000) {
+        last_bat_tick = now;
+        struct battery_info cur_bat;
+        power_battery_info(&cur_bat);
+        if (cur_bat.present != last_bat_ui.present ||
+            cur_bat.charging != last_bat_ui.charging ||
+            cur_bat.percent != last_bat_ui.percent) {
+            last_bat_ui = cur_bat;
+            add_damage(rail_status_rect());
+            if (status_open)
+                add_damage(status_sheet_rect());
+        }
+    }
     uint64_t minute = rtc_now() / 60;
     if (minute != last_minute) {
         last_minute = minute;
