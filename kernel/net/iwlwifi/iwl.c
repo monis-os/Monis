@@ -302,7 +302,7 @@ static struct {
     bool connected;
     char connected_ssid[33];
     /* Stage B contexts & Gen2 TX data queue */
-    bool ctx_added, txq_ready;
+    bool ctx_added, sta_added, txq_ready;
     uint16_t txq_id;
     unsigned tx_wr;
     struct tfh_tfd *tx_tfd; uint64_t tx_tfd_phys;
@@ -1789,6 +1789,10 @@ bool iwl_scan_done(void) { return g.scan_done; }
 
 int iwl_start_scan(void)
 {
+    if (!g.running)
+        return -ENETDOWN;
+    if (g.scanning && timer_ticks() - g.scan_start < 5000)
+        return 0;
     if (!g.ctx_added && iwl_tune_channel(1, NULL) != 0)
         return -EIO;
     static struct iwl_scan_req_umac_v15 req;
@@ -1849,7 +1853,7 @@ int iwl_start_scan(void)
     g.scanning = true;
     g.scan_done = false;
     g.scan_start = timer_ticks();
-    int rc = send_cmd(1, 0x0d, &req, sizeof req, 1500, "SCAN_REQ_UMAC");
+    int rc = send_cmd(1, 0x0d, &req, sizeof req, 3000, "SCAN_REQ_UMAC");
     if (rc != 0)
         g.scanning = false;
     return rc;
@@ -1975,6 +1979,11 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
 {
     if (!g.running)
         return -ENETDOWN;
+    if (g.scanning) {
+        struct { uint32_t uid; } ab = { 1 };
+        send_cmd(1, 0x0e, &ab, sizeof ab, 1000, "SCAN_ABORT_UMAC");
+        g.scanning = false;
+    }
     uint32_t act = g.ctx_added ? 2 : 1; /* MODIFY : ADD */
     struct iwl_phy_ctx_cmd_v4 phy;
     memset(&phy, 0, sizeof phy);
@@ -1982,7 +1991,7 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
     phy.channel = ch;
     phy.band = (ch <= 14) ? 1 : 0; /* PHY_BAND_24 = 1, PHY_BAND_5 = 0 */
     phy.lmac_id = 0;
-    if (send_cmd(1, 0x08, &phy, sizeof phy, 1000, "PHY_CTX") != 0)
+    if (send_cmd(1, 0x08, &phy, sizeof phy, 2000, "PHY_CTX") != 0)
         return -EIO;
 
     struct iwl_rlc_config_cmd rlc;
@@ -2029,12 +2038,13 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
     if (bssid) {
         struct iwl_add_sta_cmd_v12 sta;
         memset(&sta, 0, sizeof sta);
-        sta.add_modify = 0;
+        sta.add_modify = g.sta_added ? 1 : 0;
         sta.tid_disable_tx = 0;
         memcpy(sta.addr, bssid, 6);
         sta.sta_id = 0;
         sta.station_type = 0; /* IWL_STA_LINK */
-        send_cmd(1, 0x18, &sta, sizeof sta, 1000, "ADD_STA");
+        if (send_cmd(1, 0x18, &sta, sizeof sta, 1000, "ADD_STA") == 0)
+            g.sta_added = true;
         iwl_ensure_txq();
 
         struct iwl_session_prot_cmd sp;

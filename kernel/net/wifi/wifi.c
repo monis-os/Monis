@@ -639,6 +639,7 @@ static void start_scan(void)
     if (use_iwl) {
         scan_ch = 1;
         if (iwl_start_scan() != 0) {
+            scan_return = 0;
             set_state(S_IDLE, "scan failed");
             return;
         }
