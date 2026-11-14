@@ -1909,6 +1909,14 @@ struct iwl_session_prot_cmd {
     uint32_t id_and_color, action, conf_id, duration_tu, repetition_count, interval;
 } PACKED;
 
+struct iwl_rlc_config_cmd {
+    uint32_t phy_id;
+    uint32_t rx_chain_info, rlc_reserved;
+    uint32_t chain_a_sad_mode, chain_b_sad_mode, mac_id, sad_reserved;
+    uint8_t  flags, reserved[3];
+} PACKED;
+_Static_assert(sizeof(struct iwl_rlc_config_cmd) == 32, "rlc config cmd layout");
+
 struct iwl_tx_cmd_gen2_hdr {
     uint16_t len, offload_assist;
     uint32_t flags;
@@ -1976,6 +1984,13 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
     if (send_cmd(1, 0x08, &phy, sizeof phy, 1000, "PHY_CTX") != 0)
         return -EIO;
 
+    struct iwl_rlc_config_cmd rlc;
+    memset(&rlc, 0, sizeof rlc);
+    rlc.phy_id = 0;
+    rlc.rx_chain_info = (0x3u << 1) | (2u << 10) | (2u << 12); /* valid A|B, idle=2, active=2 */
+    if (send_cmd(0x05, 0x08, &rlc, sizeof rlc, 1000, "RLC_CONFIG") != 0)
+        return -EIO;
+
     struct iwl_mac_ctx_cmd_v5 mac;
     memset(&mac, 0, sizeof mac);
     mac.action = act;
@@ -1986,6 +2001,9 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
     mac.cck_rates = 0x0f;
     mac.ofdm_rates = 0xff;
     mac.filter_flags = 0x46; /* MAC_FILTER_IN_BEACON (0x40) | ACCEPT_GRP (0x04) | CONTROL_AND_MGMT (0x02) */
+    mac.bi = 100;
+    mac.dtim_interval = 100;
+    mac.listen_interval = 1;
     for (int i = 0; i < 4; i++) {
         mac.ac[i].cw_min = 15;
         mac.ac[i].cw_max = 1023;
