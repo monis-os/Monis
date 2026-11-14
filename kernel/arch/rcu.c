@@ -33,10 +33,10 @@ void rcu_init(void)
         cpus[i].rcu_qs_seq = 0;
 }
 
-static void rcu_check_gp_locked(void)
+static struct rcu_head *rcu_check_gp_locked(void)
 {
-    if (ncpus_online < 1)
-        return;
+    if (ncpus_online < 1 || !rcu_cur_head)
+        return NULL;
 
     /* Check if every online CPU has acknowledged at least the current rcu_gp_seq */
     uint64_t cur_gp = rcu_gp_seq;
@@ -44,7 +44,7 @@ static void rcu_check_gp_locked(void)
         if (!cpus[i].online)
             continue;
         if (cpus[i].rcu_qs_seq < cur_gp)
-            return; /* CPU i has not yet passed a quiescent state for cur_gp */
+            return NULL; /* CPU i has not yet passed a quiescent state for cur_gp */
     }
 
     /* All online CPUs completed a quiescent state! Complete this grace period */
@@ -56,13 +56,16 @@ static void rcu_check_gp_locked(void)
     rcu_cur_head = rcu_next_head;
     rcu_next_head = NULL;
     rcu_gp_seq++;
+    return to_run;
+}
 
-    /* Fire callbacks */
+static void rcu_invoke_batch(struct rcu_head *to_run)
+{
     while (to_run) {
         struct rcu_head *next = to_run->next;
         rcu_callback_t fn = to_run->func;
         to_run->next = NULL;
-        st_rcu_callbacks_invoked++;
+        __atomic_fetch_add(&st_rcu_callbacks_invoked, 1, __ATOMIC_RELAXED);
         if (fn)
             fn(to_run);
         to_run = next;
@@ -73,13 +76,16 @@ void rcu_quiescent_state(int cpu_id)
 {
     if (cpu_id < 0 || cpu_id >= MAX_CPUS)
         return;
-    cpus[cpu_id].rcu_qs_seq = rcu_gp_seq;
+    __atomic_store_n(&cpus[cpu_id].rcu_qs_seq, __atomic_load_n(&rcu_gp_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
 
     uint64_t fl;
+    struct rcu_head *to_run = NULL;
     if (spin_trylock_irqsave(&rcu_lock, &fl)) {
-        rcu_check_gp_locked();
+        to_run = rcu_check_gp_locked();
         spin_unlock_irqrestore(&rcu_lock, fl);
     }
+    if (to_run)
+        rcu_invoke_batch(to_run);
 }
 
 void call_rcu(struct rcu_head *head, rcu_callback_t func)
@@ -93,14 +99,13 @@ void call_rcu(struct rcu_head *head, rcu_callback_t func)
     rcu_next_head = head;
     st_rcu_callbacks_total++;
 
-    /* If no current batch is running, start current batch with next */
+    /* If no current batch is running, start a new grace period (increment
+     * rcu_gp_seq so every online CPU must pass a fresh quiescent state). */
     if (!rcu_cur_head) {
         rcu_cur_head = rcu_next_head;
         rcu_next_head = NULL;
+        rcu_gp_seq++;
     }
-
-    /* Immediate check in case single CPU or all CPUs are already quiescent */
-    rcu_check_gp_locked();
     spin_unlock_irqrestore(&rcu_lock, fl);
 }
 

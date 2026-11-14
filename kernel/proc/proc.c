@@ -1071,7 +1071,7 @@ int proc_waitpid(int pid, int *ustatus, int options)
             if (pid > 0 && t->pid != pid)
                 continue;
             have_child = true;
-            if (t->state == TASK_ZOMBIE) {
+            if (t->state == TASK_ZOMBIE && t->on_cpu < 0) {
                 int cpid = t->pid, code = t->exit_code;
                 bool signaled = t->exit_signaled;
                 rq_remove(t);
