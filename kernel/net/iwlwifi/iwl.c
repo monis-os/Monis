@@ -949,10 +949,10 @@ static int rx_drain(void)
             fail("receive ring returned a bad buffer id %u at index %u", vid, g.rx_read);
             return n;
         }
+        g.rx_read = (g.rx_read + 1) & (RX_RING - 1);
         rx_process_rb(g.rb_virt[vid - 1]);
         g.free_bd[g.rx_wr & (RX_RING - 1)] = g.rb_phys[vid - 1] | vid;
         g.rx_wr = (g.rx_wr + 1) & (RX_RING - 1);
-        g.rx_read = (g.rx_read + 1) & (RX_RING - 1);
         n++;
     }
     if (n)
@@ -1057,6 +1057,7 @@ static int send_cmd(uint8_t grp, uint8_t cmd, const void *data, uint32_t len, ui
     ilog("%s: sent group %02x cmd %02x seq %04x, %u bytes, write ptr %u", what, grp, cmd, seq, total, g.q_wr);
 
     uint64_t t0 = now_ms();
+    uint32_t spins = 0;
     while (!g.pend_done) {
         uint32_t fh, inta = ack_causes(&fh);
         if (inta & (INT_SW_ERR | INT_HW_ERR) && inta != 0xffffffffu) {
@@ -1068,7 +1069,7 @@ static int send_cmd(uint8_t grp, uint8_t cmd, const void *data, uint32_t len, ui
         rx_drain();
         if (g.failed)
             break;
-        if (now_ms() - t0 > wait_ms)
+        if (now_ms() - t0 > wait_ms || ++spins > wait_ms * 10u)
             break;
         wait_us(100);
     }
@@ -2060,6 +2061,7 @@ int iwl_set_assoc(const uint8_t *bssid, uint16_t aid)
         memcpy(mac.bssid_addr, bssid, 6);
     mac.cck_rates = 0x0f;
     mac.ofdm_rates = 0xff;
+    mac.filter_flags = 0x46;
     mac.is_assoc = aid ? 1 : 0;
     mac.bi = 100;
     mac.dtim_interval = 1;
