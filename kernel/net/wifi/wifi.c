@@ -17,6 +17,7 @@ static bool use_iwl;
 #include <monis/i18n.h>
 #include <stdarg.h>
 #include "wifi_sup.h"
+#include "persist.h"
 
 #define NRX     40                  /* 40 descriptors of 96 bytes fit in one page */
 #define NTX     40
@@ -671,6 +672,7 @@ static void fail(const char *why)
 {
     have_ptk = have_gtk = false;
     set_state(S_IDLE, why);
+    persist_mark_logs_dirty();
     auto_schedule(timer_ticks());
 }
 
@@ -728,6 +730,7 @@ static void begin_connect(uint64_t now)
     memset(&cnt, 0, sizeof cnt);
     rx_pn_reset_pending = false;
     if (!tune(cur.channel)) {
+        wlog("tune failed on ch %d (use_iwl=%d)", cur.channel, use_iwl ? 1 : 0);
         fail("the radio failed to tune");
         return;
     }
@@ -753,6 +756,7 @@ static void connected(void)
     char msg[80];
     ksnprintf(msg, sizeof msg, "connected to %s", cur.ssid);
     set_state(S_UP, msg);
+    persist_mark_logs_dirty();
     wsup_arm(&sup, true);
     ksnprintf(wdev.name, sizeof wdev.name, "Wi-Fi %s", cur.ssid);
     net_set_active(&wdev);

@@ -1753,9 +1753,11 @@ void iwl_poll(void)
     if (now - g.last_poll < 50)
         return;
     g.last_poll = now;
-    if (g.scanning && now - g.scan_start >= 3000) {
+    if (g.scanning && now - g.scan_start >= 8000) {
+        struct { uint32_t uid; } ab = { 1 };
+        send_cmd(1, 0x0e, &ab, sizeof ab, 1000, "SCAN_ABORT_UMAC");
         g.scanning = false;
-        ilog("AX201: scan completed, %d networks discovered", g.nbss);
+        ilog("AX201: scan timed out at 8000 ms, %d networks discovered", g.nbss);
     }
     uint32_t inta = ack_causes(NULL);
     if (inta & (INT_SW_ERR | INT_HW_ERR)) {
@@ -1977,12 +1979,22 @@ static int iwl_ensure_txq(void)
 
 int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
 {
-    if (!g.running)
+    if (!g.running) {
+        ilog("tune(ch %u): firmware not running (%s)", ch, g.err[0] ? g.err : "stopped");
         return -ENETDOWN;
+    }
     if (g.scanning) {
         struct { uint32_t uid; } ab = { 1 };
         send_cmd(1, 0x0e, &ab, sizeof ab, 1000, "SCAN_ABORT_UMAC");
-        g.scanning = false;
+        uint64_t t0 = timer_ticks();
+        while (g.scanning && timer_ticks() - t0 < 500) {
+            rx_drain();
+            mdelay(5);
+        }
+        if (g.scanning) {
+            ilog("tune(ch %u): SCAN_COMPLETE_UMAC did not arrive within 500 ms after abort", ch);
+            g.scanning = false;
+        }
     }
     uint32_t act = g.ctx_added ? 2 : 1; /* MODIFY : ADD */
     struct iwl_phy_ctx_cmd_v4 phy;
@@ -1991,15 +2003,19 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
     phy.channel = ch;
     phy.band = (ch <= 14) ? 1 : 0; /* PHY_BAND_24 = 1, PHY_BAND_5 = 0 */
     phy.lmac_id = 0;
-    if (send_cmd(1, 0x08, &phy, sizeof phy, 2000, "PHY_CTX") != 0)
+    if (send_cmd(1, 0x08, &phy, sizeof phy, 2000, "PHY_CTX") != 0) {
+        ilog("tune(ch %u): PHY_CTX failed (act=%u band=%u)", ch, act, phy.band);
         return -EIO;
+    }
 
     struct iwl_rlc_config_cmd rlc;
     memset(&rlc, 0, sizeof rlc);
     rlc.phy_id = 0;
     rlc.rx_chain_info = (0x3u << 1) | (2u << 10) | (2u << 12); /* valid A|B, idle=2, active=2 */
-    if (send_cmd(0x05, 0x08, &rlc, sizeof rlc, 1000, "RLC_CONFIG") != 0)
+    if (send_cmd(0x05, 0x08, &rlc, sizeof rlc, 1000, "RLC_CONFIG") != 0) {
+        ilog("tune(ch %u): RLC_CONFIG failed", ch);
         return -EIO;
+    }
 
     struct iwl_mac_ctx_cmd_v5 mac;
     memset(&mac, 0, sizeof mac);
@@ -2020,8 +2036,10 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
         mac.ac[i].aifsn = 2;
         mac.ac[i].fifos_mask = (uint8_t)(1u << i);
     }
-    if (send_cmd(1, 0x28, &mac, sizeof mac, 1000, "MAC_CTX") != 0)
+    if (send_cmd(1, 0x28, &mac, sizeof mac, 1000, "MAC_CTX") != 0) {
+        ilog("tune(ch %u): MAC_CTX failed (act=%u)", ch, act);
         return -EIO;
+    }
 
     if (!g.ctx_added) {
         struct iwl_binding_cmd_v2 bind;
@@ -2030,8 +2048,10 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
         bind.macs[0] = 0;
         bind.macs[1] = bind.macs[2] = 0xffffffffu;
         bind.phy = 0;
-        if (send_cmd(1, 0x2b, &bind, sizeof bind, 1000, "BINDING_CTX") != 0)
+        if (send_cmd(1, 0x2b, &bind, sizeof bind, 1000, "BINDING_CTX") != 0) {
+            ilog("tune(ch %u): BINDING_CTX failed", ch);
             return -EIO;
+        }
         g.ctx_added = true;
     }
 

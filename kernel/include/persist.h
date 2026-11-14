@@ -8,4 +8,5 @@ int persist_save(void);
 int persist_flush(void);              /* WP-292: save now if anything is unsaved */
 void persist_tick(void);
 bool persist_tick_due(void);          /* WP-247: lock-free hint for the idle loop */
+void persist_mark_logs_dirty(void);   /* schedule saving /home/logs/ to the USB snapshot */
 void persist_info(struct storage_info *si);

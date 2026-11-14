@@ -11,6 +11,11 @@
 #include "lib.h"
 #include "drivers.h"
 #include "arch.h"
+#include "net.h"
+
+extern bool iwl_seen(void);
+extern size_t iwl_log_dump(char *buf, size_t cap);
+extern size_t klog_size(void);
 
 #define PART_TYPE    0x7F
 
@@ -36,6 +41,38 @@ static uint64_t slot_sectors, generation, last_saved_at, last_bytes;
 static struct psched sched;
 static uint32_t last_files;
 static int current_slot = -1;
+static volatile bool logs_dirty;
+
+void persist_mark_logs_dirty(void)
+{
+    logs_dirty = true;
+}
+
+static void persist_write_logs(void)
+{
+    vfs_mkdir_p("/home/logs");
+    char *buf = kmalloc(32768);
+    if (!buf)
+        return;
+
+    size_t wn = 0;
+    if (iwl_seen()) {
+        wn += iwl_log_dump(buf, 16384);
+        if (wn + 2 < 32768)
+            buf[wn++] = '\n';
+    }
+    wn += wifi_log_dump(buf + wn, 32768 - wn);
+    if (wn > 0)
+        vfs_write_file("/home/logs/wifi.log", buf, wn);
+
+    size_t ksz = klog_size();
+    size_t koff = ksz > 32768 ? ksz - 32768 : 0;
+    size_t dn = klog_read(buf, koff, 32768);
+    if (dn > 0)
+        vfs_write_file("/home/logs/dmesg.log", buf, dn);
+
+    kfree(buf);
+}
 
 static uint64_t slot_base(int s)     { return 1 + (uint64_t)s * slot_sectors; }
 static uint64_t slot_capacity(void)  { return (slot_sectors - 1) * 512; }
@@ -147,6 +184,8 @@ int persist_save(void)
 {
     if (!ready)
         return -ENODEV;
+    logs_dirty = false;
+    persist_write_logs();
     int err = 0;
     struct inode *home = vfs_lookup("/home", &err);
     if (!home)
@@ -207,7 +246,7 @@ bool persist_tick_due(void)
 {
     if (!ready)
         return false;
-    ps_observe(&sched, vfs_generation(), timer_ticks());
+    ps_observe(&sched, vfs_generation() + (logs_dirty ? 1u : 0u), timer_ticks());
     return ps_due(&sched, timer_ticks());
 }
 
@@ -222,8 +261,8 @@ int persist_flush(void)
 {
     if (!ready)
         return -ENODEV;
-    ps_observe(&sched, vfs_generation(), timer_ticks());
-    if (!sched.dirty)
+    ps_observe(&sched, vfs_generation() + (logs_dirty ? 1u : 0u), timer_ticks());
+    if (!sched.dirty && !logs_dirty)
         return 0;
     return persist_save();
 }

@@ -982,6 +982,8 @@ static void set_appid(struct gwin *w, const char *id)
     if (!w->appid[0])
         return;
     int a = app_for_id(w->appid);
+    if (a == APP_FIREFOX)
+        firefox_mapped = true;
     if (a != w->app) {
         w->app = a;
         w->icon = apps[a].icon;
@@ -1016,6 +1018,7 @@ static void push_state_event(struct gwin *w)
 static void push_toast(const char *title, const char *body, uint32_t accent);
 
 static int firefox_pid;
+static bool firefox_mapped;
 
 static int launch_app(int app, const char *arg)
 {
@@ -1047,8 +1050,13 @@ static int launch_app(int app, const char *arg)
     if (apps[app].gui) {
         char *argv[3] = { (char *)apps[app].path, (char *)arg, NULL };
         int gp = proc_spawn(apps[app].path, argv, arg ? 2 : 1, tty_console(), 1);
-        if (gp > 0 && app == APP_FIREFOX)
+        if (gp > 0 && app == APP_FIREFOX) {
             firefox_pid = gp;
+            firefox_mapped = false;
+        } else if (gp < 0 && app == APP_FIREFOX) {
+            toast_snd = SND_ERROR;
+            push_toast("Firefox", T("Failed to start Firefox"), ACCENT_BROWSER);
+        }
         return gp < 0 ? -1 : 0;
     }
     int wi = -1;
@@ -4542,6 +4550,13 @@ void gui_process_exit(int pid)
 {
     if (!active)
         return;
+    if (pid > 0 && pid == firefox_pid) {
+        firefox_pid = 0;
+        if (!firefox_mapped) {
+            toast_snd = SND_ERROR;
+            push_toast("Firefox", T("Firefox exited before opening a window"), ACCENT_BROWSER);
+        }
+    }
     for (int i = 0; i < MAXWIN; i++)
         if (wins[i].used && wins[i].kind == WIN_APP && wins[i].owner_pid == pid)
             app_close(i);
