@@ -1953,7 +1953,7 @@ static int iwl_ensure_txq(void)
     memset(&qcfg, 0, sizeof qcfg);
     qcfg.operation = 0; /* IWL_SCD_QUEUE_ADD */
     qcfg.sta_mask = 1u << 0;
-    qcfg.tid = 8;       /* IWL_MAX_TID_COUNT (non-QoS mgmt + data) */
+    qcfg.tid = 15;      /* IWL_MGMT_TID (non-QoS mgmt + data) */
     qcfg.cb_size = 1;   /* 16 TFDs = 4096 bytes */
     qcfg.bc_dram_addr = g.tx_bc_phys;
     qcfg.tfdq_dram_addr = g.tx_tfd_phys;
