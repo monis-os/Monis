@@ -976,6 +976,9 @@ static int app_for_id(const char *id)
     return APP_LINUX;
 }
 
+static int firefox_pid;
+static bool firefox_mapped;
+
 static void set_appid(struct gwin *w, const char *id)
 {
     strlcpy(w->appid, id, sizeof w->appid);
@@ -1016,9 +1019,6 @@ static void push_state_event(struct gwin *w)
 }
 
 static void push_toast(const char *title, const char *body, uint32_t accent);
-
-static int firefox_pid;
-static bool firefox_mapped;
 
 static int launch_app(int app, const char *arg)
 {
