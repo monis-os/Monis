@@ -637,22 +637,25 @@ static uint64_t read_field(int fidx)
 static bool eval_term(struct eval_ctx *ctx, const uint8_t **pp, const uint8_t *end, struct aml_val *out);
 static void eval_block(struct eval_ctx *ctx, const uint8_t *p, const uint8_t *end);
 
+static struct eval_ctx s_ctx_pool[AML_MAX_DEPTH];
+static struct aml_val s_margs_pool[AML_MAX_DEPTH][7];
+
 static bool eval_method(int midx, const struct aml_val *args, int nargs, int depth, struct aml_val *out)
 {
-    if (midx < 0 || midx >= s_nmethods || depth >= AML_MAX_DEPTH)
+    if (midx < 0 || midx >= s_nmethods || depth < 0 || depth >= AML_MAX_DEPTH)
         return false;
     const struct aml_method *m = &s_methods[midx];
-    struct eval_ctx ctx;
-    memset(&ctx, 0, sizeof ctx);
-    ctx.scope = m->path;
-    ctx.depth = depth;
+    struct eval_ctx *ctx = &s_ctx_pool[depth];
+    memset(ctx, 0, sizeof *ctx);
+    ctx->scope = m->path;
+    ctx->depth = depth;
     for (int i = 0; i < nargs && i < 7; i++)
-        ctx.args[i] = args[i];
+        ctx->args[i] = args[i];
 
-    eval_block(&ctx, m->code, m->code + m->len);
+    eval_block(ctx, m->code, m->code + m->len);
     if (out)
-        *out = ctx.ret;
-    return ctx.returned;
+        *out = ctx->ret;
+    return ctx->returned;
 }
 
 static uint64_t val_int(const struct aml_val *v)
@@ -932,7 +935,7 @@ static bool eval_term(struct eval_ctx *ctx, const uint8_t **pp, const uint8_t *e
             return false;
         int midx = lookup_any(ctx->scope, np, single, find_method_exact);
         if (midx >= 0) {
-            struct aml_val margs[7];
+            struct aml_val *margs = s_margs_pool[ctx->depth];
             uint8_t nargs = s_methods[midx].nargs;
             for (uint8_t i = 0; i < nargs; i++) {
                 if (!eval_term(ctx, &p, end, &margs[i]))
