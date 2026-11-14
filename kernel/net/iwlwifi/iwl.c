@@ -1070,6 +1070,10 @@ static int send_cmd(uint8_t grp, uint8_t cmd, const void *data, uint32_t len, ui
         if (inta & (INT_SW_ERR | INT_HW_ERR) && inta != 0xffffffffu) {
             ilog("%s: firmware/hardware error interrupt %08x (FH %08x)", what, inta, fh);
             dump_error_tables(what);
+            g.running = false;
+            g.failed = true;
+            strlcpy(g.err, "firmware error", sizeof g.err);
+            quiesce();
             g.pend_seq = -1;
             return -EIO;
         }
@@ -1100,6 +1104,10 @@ static bool wait_flag(const bool *flag, uint32_t ms, const char *what)
         if ((inta & (INT_SW_ERR | INT_HW_ERR)) && inta != 0xffffffffu) {
             ilog("%s: firmware/hardware error interrupt %08x (FH %08x)", what, inta, fh);
             dump_error_tables(what);
+            g.running = false;
+            g.failed = true;
+            strlcpy(g.err, "firmware error", sizeof g.err);
+            quiesce();
             return false;
         }
         rx_drain();
@@ -2063,16 +2071,22 @@ int iwl_tune_channel(uint8_t ch, const uint8_t *bssid)
     }
 
     if (bssid) {
-        struct iwl_add_sta_cmd_v12 sta;
-        memset(&sta, 0, sizeof sta);
-        sta.add_modify = g.sta_added ? 1 : 0;
-        sta.tid_disable_tx = 0;
-        memcpy(sta.addr, bssid, 6);
-        sta.sta_id = 0;
-        sta.station_type = 0; /* IWL_STA_LINK */
-        if (send_cmd(1, 0x18, &sta, sizeof sta, 1000, "ADD_STA") == 0)
+        static uint8_t sta_bssid[6];
+        if (!g.sta_added || memcmp(sta_bssid, bssid, 6) != 0) {
+            struct iwl_add_sta_cmd_v12 sta;
+            memset(&sta, 0, sizeof sta);
+            sta.add_modify = g.sta_added ? 1 : 0;
+            sta.tid_disable_tx = 0;
+            memcpy(sta.addr, bssid, 6);
+            sta.sta_id = 0;
+            sta.station_type = 0; /* IWL_STA_LINK */
+            if (send_cmd(1, 0x18, &sta, sizeof sta, 1000, "ADD_STA") != 0)
+                return -EIO;
             g.sta_added = true;
-        iwl_ensure_txq();
+            memcpy(sta_bssid, bssid, 6);
+        }
+        if (iwl_ensure_txq() != 0)
+            return -EIO;
 
         struct iwl_session_prot_cmd sp;
         memset(&sp, 0, sizeof sp);
