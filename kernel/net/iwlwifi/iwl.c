@@ -2090,7 +2090,7 @@ int iwl_tx_frame(const void *mpdu, size_t len)
     memset(tx, 0, sizeof *tx);
     tx->len = (uint16_t)len;
     tx->flags = (1u << 0) | (1u << 1); /* CMD_RATE | ENCRYPT_DIS (SW CCMP in wifi.c) */
-    tx->rate_n_flags = 0x0000410du;    /* 6 Mbps legacy OFDM on Ant A */
+    tx->rate_n_flags = 0x00004100u;    /* 6 Mbps legacy OFDM (v2 rate=0) on Ant A */
     memcpy(buf + 4 + sizeof *tx, mpdu, len);
 
     /* Gen2 TFD: TB0 = 20B (4B cmd_hdr + 16B tx_cmd_gen2), TB1 = 4B rate_n_flags + 802.11 hdr, TB2 = payload */
