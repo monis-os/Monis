@@ -46,7 +46,14 @@ int lx_copy_path(char *dst, uint64_t src)
 
 struct file *lx_getf(uint64_t fd)
 {
-    return fd < MAX_FDS ? current->files->fds[fd] : NULL;
+    if (fd >= MAX_FDS)
+        return NULL;
+    uint64_t fl = spin_lock_irqsave(&current->files->lock);
+    struct file *f = current->files->fds[fd];
+    if (f)
+        file_dup(f);
+    spin_unlock_irqrestore(&current->files->lock, fl);
+    return f;
 }
 
 int lx_copy_path_at(int64_t dirfd, char *dst, uint64_t src)
@@ -62,12 +69,17 @@ int lx_copy_path_at(int64_t dirfd, char *dst, uint64_t src)
     if ((int32_t)dirfd < 0)
         return -EBADF;
     struct file *df = lx_getf((uint64_t)(uint32_t)dirfd);
-    if (!df || !df->ino)
+    if (!df || !df->ino) {
+        if (df) file_close(df);
         return -EBADF;
-    if (!S_ISDIR(df->ino->mode))
+    }
+    if (!S_ISDIR(df->ino->mode)) {
+        file_close(df);
         return -ENOTDIR;
+    }
     char base[PATH_MAX];
     vfs_getpath(df->ino, base, sizeof base);
+    file_close(df);
     if (!rel[0] || !strcmp(rel, ".")) {
         strlcpy(dst, base, PATH_MAX);
         return 0;
@@ -297,32 +309,44 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
         if (!f)
             return -EBADF;
         if (f->fops) {
-            if (!f->fops->get_shm || !shared)
+            if (!f->fops->get_shm || !shared) {
+                file_close(f);
                 return -ENODEV;
+            }
             shm = f->fops->get_shm(f);
             shm_ref(shm);
         } else if (f->ino && f->ino->shm) {
-            if (!shared)
+            if (!shared) {
+                file_close(f);
                 return -ENODEV;
+            }
             shm = f->ino->shm;
             shm_ref(shm);
         } else {
-            if (!f->ino)
+            if (!f->ino) {
+                file_close(f);
                 return -EBADF;
+            }
             if (shared && (vprot & VMA_PROT_WRITE)) {
                 /* Writable MAP_SHARED of a regular ramfs file (SQLite WAL -shm): move the contents into
                  * a shared memory object, as /dev/shm files already are, so every mapping and every
                  * read()/write() sees the same pages. */
                 struct inode *fi = f->ino;
-                if (!S_ISREG(fi->mode))
+                if (!S_ISREG(fi->mode)) {
+                    file_close(f);
                     return -ENODEV;
-                if (fi->lz && inode_materialize(fi) < 0)
+                }
+                if (fi->lz && inode_materialize(fi) < 0) {
+                    file_close(f);
                     return -ENOMEM;
+                }
                 if (!fi->shm) {
                     struct shm *ns = shm_new(0);
-                    if (!ns)
+                    if (!ns) {
+                        file_close(f);
                         return -ENOMEM;
-                    if (shm_resize(ns, fi->size) < 0) { shm_unref(ns); return -ENOMEM; }
+                    }
+                    if (shm_resize(ns, fi->size) < 0) { shm_unref(ns); file_close(f); return -ENOMEM; }
                     if (fi->size)
                         shm_write(ns, 0, fi->data, fi->size);
                     fi->shm = ns;      /* fi->data stays allocated: a private mapping may still read it */
@@ -332,6 +356,7 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
             } else
                 ino = f->ino;
         }
+        file_close(f);
     }
 
     uint64_t fl = mm_lock(current->mm);
@@ -562,11 +587,13 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_read: {
         struct file *f = lx_getf(a1);
         ret = (!f) ? -EBADF : !lok(a2, a3, true) ? -EFAULT : vfs_read(f, (void *)a2, a3);
+        if (f) file_close(f);
         break;
     }
     case LINUX_SYS_write: {
         struct file *f = lx_getf(a1);
         ret = (!f) ? -EBADF : !lok(a2, a3, false) ? -EFAULT : vfs_write(f, (const void *)a2, a3);
+        if (f) file_close(f);
         if (ret == -EPIPE)
             signal_send_thread(current, LINUX_SIGPIPE, NULL);   /* -EPIPE together with SIGPIPE */
         break;
@@ -574,17 +601,18 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_writev: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
-        if (!lok(a2, a3 * 16, false)) { ret = -EFAULT; break; }
+        if (!lok(a2, a3 * 16, false)) { file_close(f); ret = -EFAULT; break; }
         const struct { uint64_t base; uint64_t len; } *iov = (const void *)a2;
         int64_t total = 0;
         for (uint64_t i = 0; i < a3; i++) {
             if (!iov[i].len)
                 continue;
-            if (!lok(iov[i].base, iov[i].len, false)) { ret = total ? total : -EFAULT; goto done; }
+            if (!lok(iov[i].base, iov[i].len, false)) { total = total ? total : -EFAULT; break; }
             ssize_t w = vfs_write(f, (const void *)iov[i].base, iov[i].len);
-            if (w < 0) { ret = total ? total : w; goto done; }
+            if (w < 0) { total = total ? total : w; break; }
             total += w;
         }
+        file_close(f);
         ret = total;
         break;
     }
@@ -596,7 +624,7 @@ void linux_syscall(struct regs *r)
         break;
     case LINUX_SYS_close: {
         uint64_t fl = spin_lock_irqsave(&current->files->lock);
-        struct file *f = lx_getf(a1);
+        struct file *f = a1 < MAX_FDS ? current->files->fds[a1] : NULL;
         if (!f) {
             spin_unlock_irqrestore(&current->files->lock, fl);
             ret = -EBADF;
@@ -617,9 +645,10 @@ void linux_syscall(struct regs *r)
         if (((const char *)a2)[0] == 0) {
             struct file *f = lx_getf(a1);
             if (!f) { ret = -EBADF; break; }
-            if (!lok(a3, sizeof(struct linux_stat), true)) { ret = -EFAULT; break; }
+            if (!lok(a3, sizeof(struct linux_stat), true)) { file_close(f); ret = -EFAULT; break; }
             struct stat st;
             if (f->ino) vfs_stat(f->ino, &st); else memset(&st, 0, sizeof st);
+            file_close(f);
             struct linux_stat ls;
             stat_to_linux(&st, &ls);
             memcpy((void *)a3, &ls, sizeof ls);
@@ -631,13 +660,14 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_fstat: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
-        if (!lok(a2, sizeof(struct linux_stat), true)) { ret = -EFAULT; break; }
+        if (!lok(a2, sizeof(struct linux_stat), true)) { file_close(f); ret = -EFAULT; break; }
         struct stat st;
         memset(&st, 0, sizeof st);
         if (f->pipe) st.st_mode = S_IFIFO | 0600;
         else if (f->sock) st.st_mode = S_IFSOCK | 0600;
         else if (f->fops) { st.st_mode = f->fops->mode | 0600; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
         else if (f->ino) vfs_stat(f->ino, &st);
+        file_close(f);
         struct linux_stat ls;
         stat_to_linux(&st, &ls);
         memcpy((void *)a2, &ls, sizeof ls);
@@ -647,12 +677,13 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_lseek: {
         struct file *f = lx_getf(a1);
         ret = !f ? -EBADF : vfs_seek(f, (int64_t)a2, (int)a3);
+        if (f) file_close(f);
         break;
     }
     case LINUX_SYS_getdents64: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
-        if (!lok(a2, a3, true)) { ret = -EFAULT; break; }
+        if (!lok(a2, a3, true)) { file_close(f); ret = -EFAULT; break; }
         uint8_t *buf = (uint8_t *)a2;
         uint64_t used = 0;
         for (;;) {
@@ -667,7 +698,7 @@ void linux_syscall(struct regs *r)
              * implementation would need vfs_readdir to support an unget/peek. */
             if (used + reclen > a3) {
                 f->off--;                 /* not consumed: the next call returns it (WP-203) */
-                if (!used) { ret = -EINVAL; goto done; }
+                if (!used) { file_close(f); ret = -EINVAL; goto done; }
                 break;
             }
             struct linux_dirent64 *ld = (struct linux_dirent64 *)(buf + used);
@@ -680,6 +711,7 @@ void linux_syscall(struct regs *r)
             memcpy(ld->d_name, d.d_name, namelen);
             used += reclen;
         }
+        file_close(f);
         ret = (int64_t)used;
         break;
     }
@@ -767,17 +799,18 @@ void linux_syscall(struct regs *r)
     case LINUX_SYS_ioctl: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
-        if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); break; }
-        if (snd_is(f)) { ret = snd_ioctl(f, a2, a3); break; }
-        if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); break; }
+        if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); file_close(f); break; }
+        if (snd_is(f)) { ret = snd_ioctl(f, a2, a3); file_close(f); break; }
+        if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); file_close(f); break; }
         if (unix_is(f) && (a2 == 0x541B || a2 == 0x5421)) {   /* FIONREAD / FIONBIO */
-            if (!lok(a3, 4, a2 == 0x541B)) { ret = -EFAULT; break; }
+            if (!lok(a3, 4, a2 == 0x541B)) { file_close(f); ret = -EFAULT; break; }
             if (a2 == 0x541B)
                 *(int *)a3 = (int)unix_nread(f);
             else if (*(int *)a3)
                 f->flags |= O_NONBLOCK;
             else
                 f->flags &= ~O_NONBLOCK;
+            file_close(f);
             ret = 0;
             break;
         }
@@ -785,17 +818,17 @@ void linux_syscall(struct regs *r)
             /* Both structs start with two little-endian u16 (ws_row, ws_col); the Monis
              * ioctl writes those straight into the caller's (user) buffer, which is at
              * least as big as struct winsize, then we widen it in place. */
-            if (!lok(a3, sizeof(struct linux_winsize), true)) { ret = -EFAULT; break; }
-            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            if (!lok(a3, sizeof(struct linux_winsize), true)) { file_close(f); ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { file_close(f); ret = -ENOTTY; break; }
             int r1 = f->ino->dev->ioctl(f, TIOCGWINSZ, a3);
-            if (r1 < 0) { ret = r1; break; }
+            if (r1 < 0) { file_close(f); ret = r1; break; }
             struct winsize mw = *(struct winsize *)a3;
             struct linux_winsize lw = { mw.ws_row, mw.ws_col, 0, 0 };
             memcpy((void *)a3, &lw, sizeof lw);
             ret = 0;
         } else if (a2 == LINUX_TCGETS) {
-            if (!lok(a3, sizeof(struct linux_termios), true)) { ret = -EFAULT; break; }
-            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            if (!lok(a3, sizeof(struct linux_termios), true)) { file_close(f); ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { file_close(f); ret = -ENOTTY; break; }
             int mode = f->ino->dev->ioctl(f, TIOCGMODE, 0);
             if (mode < 0)
                 mode = TTY_MODE_DEFAULT;
@@ -810,8 +843,8 @@ void linux_syscall(struct regs *r)
             memcpy((void *)a3, &t, sizeof t);
             ret = 0;
         } else if (a2 == LINUX_TCSETS || a2 == LINUX_TCSETSW || a2 == LINUX_TCSETSF) {
-            if (!lok(a3, sizeof(struct linux_termios), false)) { ret = -EFAULT; break; }
-            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            if (!lok(a3, sizeof(struct linux_termios), false)) { file_close(f); ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { file_close(f); ret = -ENOTTY; break; }
             struct linux_termios t = *(struct linux_termios *)a3;
             uint32_t mode = 0;
             if (t.c_lflag & 0x8) mode |= TTY_ECHO;
@@ -820,16 +853,17 @@ void linux_syscall(struct regs *r)
             int r1 = f->ino->dev->ioctl(f, TIOCSMODE, mode);
             ret = (r1 < 0) ? r1 : 0;
         } else if (a2 == LINUX_TIOCGPGRP) {
-            if (!lok(a3, sizeof(int), true)) { ret = -EFAULT; break; }
-            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            if (!lok(a3, sizeof(int), true)) { file_close(f); ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { file_close(f); ret = -ENOTTY; break; }
             ret = f->ino->dev->ioctl(f, TIOCGPGRP, a3);
         } else if (a2 == LINUX_TIOCSPGRP) {
-            if (!lok(a3, sizeof(int), false)) { ret = -EFAULT; break; }
-            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { ret = -ENOTTY; break; }
+            if (!lok(a3, sizeof(int), false)) { file_close(f); ret = -EFAULT; break; }
+            if (!f->ino || !f->ino->dev || !f->ino->dev->ioctl) { file_close(f); ret = -ENOTTY; break; }
             ret = f->ino->dev->ioctl(f, TIOCSPGRP, (uint64_t)*(int *)a3);
         } else {
             ret = -ENOTTY;
         }
+        file_close(f);
         break;
     }
     case LINUX_SYS_fadvise64:
@@ -1141,12 +1175,15 @@ void linux_syscall(struct regs *r)
         case LINUX_F_DUPFD:
         case LINUX_F_DUPFD_CLOEXEC: {
             int nfd = -1;
+            uint64_t ffl = spin_lock_irqsave(&current->files->lock);
             for (uint64_t i = a3; i < MAX_FDS; i++)
                 if (!current->files->fds[i]) { nfd = (int)i; break; }
-            if (nfd < 0) { ret = -EMFILE; break; }
-            current->files->fds[nfd] = file_dup(f);
-            fd_set_cloexec(current->files, (uint64_t)nfd, a2 == LINUX_F_DUPFD_CLOEXEC);
-            ret = nfd;
+            if (nfd >= 0) {
+                current->files->fds[nfd] = file_dup(f);
+                fd_set_cloexec(current->files, (uint64_t)nfd, a2 == LINUX_F_DUPFD_CLOEXEC);
+            }
+            spin_unlock_irqrestore(&current->files->lock, ffl);
+            ret = nfd < 0 ? -EMFILE : nfd;
             break;
         }
         case 5: case 6: case 7:          /* F_GETLK, F_SETLK, F_SETLKW */
@@ -1156,6 +1193,7 @@ void linux_syscall(struct regs *r)
         default:
             ret = lx_fcntl_ext(f, a2, a3);
         }
+        file_close(f);
         break;
     }
     case LINUX_SYS_access: {
@@ -1187,9 +1225,10 @@ void linux_syscall(struct regs *r)
     }
     case LINUX_SYS_fchdir: {
         struct file *f = lx_getf(a1);
-        if (!f || !f->ino) { ret = -EBADF; break; }
-        if (!S_ISDIR(f->ino->mode)) { ret = -ENOTDIR; break; }
+        if (!f || !f->ino) { if (f) file_close(f); ret = -EBADF; break; }
+        if (!S_ISDIR(f->ino->mode)) { file_close(f); ret = -ENOTDIR; break; }
         current->fs->cwd = f->ino;
+        file_close(f);
         ret = 0;
         break;
     }
@@ -1242,54 +1281,59 @@ void linux_syscall(struct regs *r)
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
         bool w = (n == LINUX_SYS_pwrite64);
-        if (!lok(a2, a3, w)) { ret = -EFAULT; break; }
+        if (!lok(a2, a3, w)) { file_close(f); ret = -EFAULT; break; }
         int64_t saved = (int64_t)f->off;
         int64_t s1 = vfs_seek(f, (int64_t)a4, SEEK_SET);
-        if (s1 < 0) { ret = s1; break; }
+        if (s1 < 0) { file_close(f); ret = s1; break; }
         ret = w ? vfs_write(f, (const void *)a2, a3) : vfs_read(f, (void *)a2, a3);
         vfs_seek(f, saved, SEEK_SET);
+        file_close(f);
         break;
     }
     case LINUX_SYS_readv: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
-        if (!lok(a2, a3 * 16, true)) { ret = -EFAULT; break; }
+        if (!lok(a2, a3 * 16, true)) { file_close(f); ret = -EFAULT; break; }
         const struct { uint64_t base; uint64_t len; } *iov = (const void *)a2;
         int64_t total = 0;
         for (uint64_t i = 0; i < a3; i++) {
             if (!iov[i].len)
                 continue;
-            if (!lok(iov[i].base, iov[i].len, true)) { ret = total ? total : -EFAULT; goto done; }
+            if (!lok(iov[i].base, iov[i].len, true)) { total = total ? total : -EFAULT; break; }
             ssize_t r1 = vfs_read(f, (void *)iov[i].base, iov[i].len);
-            if (r1 < 0) { ret = total ? total : r1; goto done; }
+            if (r1 < 0) { total = total ? total : r1; break; }
             total += r1;
             if ((size_t)r1 < iov[i].len)
                 break;
         }
+        file_close(f);
         ret = total;
         break;
     }
     case LINUX_SYS_dup: {
         struct file *f = lx_getf(a1);
-        ret = !f ? -EBADF : fd_alloc(current, file_dup(f));
+        if (!f) { ret = -EBADF; break; }
+        int nfd = fd_alloc(current, f);
+        if (nfd < 0)
+            file_close(f);
+        ret = nfd;
         break;
     }
     case LINUX_SYS_dup2:
     case LINUX_SYS_dup3: {
         struct file *f = lx_getf(a1);
         if (!f) { ret = -EBADF; break; }
-        if (a2 >= MAX_FDS) { ret = -EBADF; break; }
-        if (a1 == a2) { ret = (n == LINUX_SYS_dup3) ? -EINVAL : (int64_t)a2; break; }
+        if (a2 >= MAX_FDS) { file_close(f); ret = -EBADF; break; }
+        if (a1 == a2) { file_close(f); ret = (n == LINUX_SYS_dup3) ? -EINVAL : (int64_t)a2; break; }
         {
-            struct file *nf = file_dup(f);
             uint64_t ffl = spin_lock_irqsave(&current->files->lock);
             struct file *old = current->files->fds[a2];
-            current->files->fds[a2] = nf;
+            current->files->fds[a2] = f;
+            fd_set_cloexec(current->files, a2, n == LINUX_SYS_dup3 && (a3 & 02000000));
             spin_unlock_irqrestore(&current->files->lock, ffl);
             if (old)
                 file_close(old);
         }
-        fd_set_cloexec(current->files, a2, n == LINUX_SYS_dup3 && (a3 & 02000000));
         ret = (int64_t)a2;
         break;
     }

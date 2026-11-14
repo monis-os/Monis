@@ -89,6 +89,7 @@ static struct file *getsock(uint64_t fd, int64_t *err)
         return NULL;
     }
     if (!unix_is(f)) {
+        file_close(f);
         *err = -ENOTSOCK;
         return NULL;
     }
@@ -159,7 +160,7 @@ static int64_t do_sendmsg(struct file *f, uint64_t mhp, int flags)
                         err = tf ? -EINVAL : -EBADF;
                         goto out;
                     }
-                    fds[nfds++] = file_dup(tf);
+                    fds[nfds++] = tf;
                 }
             }
             off += (c->len + 7) & ~7ULL;
@@ -258,7 +259,10 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
     }
     if ((n >= 42 && n <= 52 && n != 53) || n == 54 || n == 55 || n == 288) {
         struct file *f0 = lx_getf(a1);
-        if (f0 && f0->sock && lx_inet_call(r, f0, ret))
+        bool handled = f0 && f0->sock && lx_inet_call(r, f0, ret);
+        if (f0)
+            file_close(f0);
+        if (handled)
             return true;
     }
     switch (n) {
@@ -298,11 +302,13 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
         char path[112];
         int e = sun_path(a2, a3, path);
         *ret = e ? e : unix_bind(f, path);
+        file_close(f);
         return true;
     }
     case 50: {      /* listen */
         struct file *f = getsock(a1, &err);
         *ret = f ? unix_listen(f, (int)a2) : err;
+        if (f) file_close(f);
         return true;
     }
     case 42: {      /* connect */
@@ -310,9 +316,10 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
         if (!f) { *ret = err; return true; }
         char path[112];
         int e = sun_path(a2, a3, path);
-        if (e) { *ret = e; return true; }
+        if (e) { file_close(f); *ret = e; return true; }
         struct inode *ino = lx_lookup(path, &e);
         *ret = ino ? unix_connect(f, ino) : e;
+        file_close(f);
         return true;
     }
     case 43:
@@ -322,6 +329,7 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
         int fl = n == 288 ? (int)a4 & (LX_SOCK_NONBLOCK | LX_SOCK_CLOEXEC) : 0;
         struct file *nf;
         int e = unix_accept(f, fl, &nf);
+        file_close(f);
         if (e) { *ret = e; return true; }
         if (a2 && a3)
             sun_fill(nf, true, a2, a3);
@@ -331,10 +339,11 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
     case 44: {      /* sendto(fd, buf, len, flags, addr, alen) */
         struct file *f = getsock(a1, &err);
         if (!f) { *ret = err; return true; }
-        if (a3 && !lok(a2, a3, false)) { *ret = -EFAULT; return true; }
-        if (a3 == 0) { *ret = 0; return true; }
+        if (a3 && !lok(a2, a3, false)) { file_close(f); *ret = -EFAULT; return true; }
+        if (a3 == 0) { file_close(f); *ret = 0; return true; }
         struct uiov iov = { a2, a3 };
         ssize_t rr = unix_send(f, &iov, 1, NULL, 0, (int)a4);
+        file_close(f);
         if (rr == -EPIPE && !((int)a4 & MSG_NOSIGNAL))
             signal_send_thread(current, LINUX_SIGPIPE, NULL);
         *ret = rr;
@@ -344,11 +353,12 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
     case 45: {      /* recvfrom(fd, buf, len, flags, addr, alenp) */
         struct file *f = getsock(a1, &err);
         if (!f) { *ret = err; return true; }
-        if (a3 && !lok(a2, a3, true)) { *ret = -EFAULT; return true; }
+        if (a3 && !lok(a2, a3, true)) { file_close(f); *ret = -EFAULT; return true; }
         struct uiov iov = { a2, a3 };
         struct file *fds[16];
         int nf = 0;
         *ret = unix_recv(f, &iov, 1, (int)a4, fds, &nf, NULL, NULL);
+        file_close(f);
         if (*ret >= 0 && a5 && r->r9 && lok(r->r9, 4, true))
             *(uint32_t *)r->r9 = 0;
         return true;
@@ -356,22 +366,26 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
     case 46: {      /* sendmsg */
         struct file *f = getsock(a1, &err);
         *ret = f ? do_sendmsg(f, a2, (int)a3) : err;
+        if (f) file_close(f);
         return true;
     }
     case 47: {      /* recvmsg */
         struct file *f = getsock(a1, &err);
         *ret = f ? do_recvmsg(f, a2, (int)a3) : err;
+        if (f) file_close(f);
         return true;
     }
     case 48: {      /* shutdown */
         struct file *f = getsock(a1, &err);
         *ret = f ? unix_shutdown(f, (int)a2) : err;
+        if (f) file_close(f);
         return true;
     }
     case 51:
     case 52: {      /* getsockname / getpeername */
         struct file *f = getsock(a1, &err);
         *ret = f ? sun_fill(f, n == 52, a2, a3) : err;
+        if (f) file_close(f);
         return true;
     }
     case 54: {      /* setsockopt(fd, level, opt, val, len) */
@@ -379,22 +393,23 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
         if (!f) { *ret = err; return true; }
         if (a2 == 1 && a3 == 16 && a4 && lok(a4, 4, false))
             unix_set_passcred(f, *(int *)a4 != 0);
+        file_close(f);
         *ret = 0;
         return true;
     }
     case 55: {      /* getsockopt(fd, level, opt, val, lenp) */
         struct file *f = getsock(a1, &err);
         if (!f) { *ret = err; return true; }
-        if (!lok(a5, 4, true)) { *ret = -EFAULT; return true; }
+        if (!lok(a5, 4, true)) { file_close(f); *ret = -EFAULT; return true; }
         uint32_t cap = *(uint32_t *)a5;
-        if (a2 != 1) { *ret = -ENOPROTOOPT_K; return true; }
+        if (a2 != 1) { file_close(f); *ret = -ENOPROTOOPT_K; return true; }
         int32_t v[3] = { 0, 0, 0 };
         uint32_t len = 4;
         switch (a3) {
         case 17: {      /* SO_PEERCRED */
             int pid;
             int e = unix_peercred(f, &pid);
-            if (e) { *ret = e; return true; }
+            if (e) { file_close(f); *ret = e; return true; }
             v[0] = pid; v[1] = 0; v[2] = 0;
             len = 12;
             break;
@@ -405,8 +420,9 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
         case 8:  v[0] = 212992; break;
         case 16: v[0] = unix_get_passcred(f); break;
         case 30: v[0] = 0; break;
-        default: *ret = -ENOPROTOOPT_K; return true;
+        default: file_close(f); *ret = -ENOPROTOOPT_K; return true;
         }
+        file_close(f);
         uint32_t w = len < cap ? len : cap;
         if (w && !lok(a4, w, true)) { *ret = -EFAULT; return true; }
         memcpy((void *)a4, v, w);

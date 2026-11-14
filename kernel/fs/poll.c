@@ -320,8 +320,12 @@ static int ep_collect(struct epoll *ep, struct epoll_event_k *out, int max)
     struct epitem **pp = &ep->items;
     while (*pp) {
         struct epitem *it = *pp;
-        if (it->fd < 0 || it->fd >= MAX_FDS || current->files->fds[it->fd] != it->f) {
+        uint64_t fl = spin_lock_irqsave(&current->files->lock);
+        bool dead = it->fd < 0 || it->fd >= MAX_FDS || current->files->fds[it->fd] != it->f;
+        spin_unlock_irqrestore(&current->files->lock, fl);
+        if (dead) {
             *pp = it->next;            /* the fd was closed: Linux drops the registration */
+            file_close(it->f);
             kfree(it);
             continue;
         }
@@ -355,6 +359,7 @@ static void ep_release(struct file *f)
     while (ep->items) {
         struct epitem *it = ep->items;
         ep->items = it->next;
+        file_close(it->f);
         kfree(it);
     }
     kfree(ep);
@@ -391,7 +396,7 @@ int epoll_ctl_op(struct file *epf, int op, int fd, struct file *target, uint32_t
         if (!it)
             return -ENOMEM;
         it->fd = fd;
-        it->f = target;
+        it->f = file_dup(target);
         it->events = events;
         it->data = data;
         it->next = ep->items;
@@ -403,6 +408,7 @@ int epoll_ctl_op(struct file *epf, int op, int fd, struct file *target, uint32_t
         return -ENOENT;
     if (op == 2) {                          /* EPOLL_CTL_DEL */
         *pp = it->next;
+        file_close(it->f);
         kfree(it);
         return 0;
     }

@@ -195,6 +195,7 @@ bool lx_mem_syscall(struct regs *r, int64_t *ret)
     case 77: {      /* ftruncate(fd, len) */
         struct file *f = lx_getf(a1);
         *ret = f ? do_ftruncate(f, a2) : -EBADF;
+        if (f) file_close(f);
         return true;
     }
     case 76: {      /* truncate(path, len) */
@@ -210,6 +211,7 @@ bool lx_mem_syscall(struct regs *r, int64_t *ret)
         if (!f) { *ret = -EBADF; return true; }
         uint64_t sz = f->fops && f->fops->size ? f->fops->size(f) : (f->ino ? (f->ino->shm ? f->ino->shm->size : f->ino->size) : 0);
         *ret = (a3 + r->r10 > sz) ? do_ftruncate(f, a3 + r->r10) : 0;
+        file_close(f);
         return true;
     }
     default:

@@ -83,6 +83,7 @@ static int64_t do_poll(uint64_t fdsp, uint64_t nfds, int64_t timeout_ms)
                 pfd[i].revents = K_POLLNVAL;
             } else {
                 uint32_t m = file_poll(f);
+                file_close(f);
                 pfd[i].revents = (int16_t)(m & ((uint32_t)(uint16_t)pfd[i].events | K_POLLERR | K_POLLHUP));
             }
             if (pfd[i].revents)
@@ -128,6 +129,7 @@ static int64_t do_select(int64_t nfds, uint64_t rp, uint64_t wp, uint64_t xp, in
             if (!f)
                 return -EBADF;
             uint32_t m = file_poll(f);
+            file_close(f);
             if (r && (m & (K_POLLIN | K_POLLHUP | K_POLLERR))) { out[0][w] |= bit; cnt++; }
             if (wr && (m & (K_POLLOUT | K_POLLERR))) { out[1][w] |= bit; cnt++; }
             if (x && (m & K_POLLPRI)) { out[2][w] |= bit; cnt++; }
@@ -173,11 +175,17 @@ static int64_t do_epoll_wait(uint64_t epfd, uint64_t evp, int64_t max, int64_t t
     struct file *ef = lx_getf(epfd);
     if (!ef)
         return -EBADF;
-    if (max <= 0 || max > 1024)
+    if (max <= 0 || max > 1024) {
+        file_close(ef);
         return -EINVAL;
-    if (!lok(evp, (uint64_t)max * 12, true))
+    }
+    if (!lok(evp, (uint64_t)max * 12, true)) {
+        file_close(ef);
         return -EFAULT;
-    return epoll_wait_op(ef, (void *)evp, (int)max, timeout_ms);
+    }
+    int64_t r = epoll_wait_op(ef, (void *)evp, (int)max, timeout_ms);
+    file_close(ef);
+    return r;
 }
 
 #define LX_O_CLOEXEC 02000000
@@ -261,9 +269,12 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
     case 86: case 265:    /* link/linkat: no hard links (fontconfig falls back to mkdir locks on EPERM) */
         *ret = -EPERM;
         return true;
-    case 73:  /* flock(fd, op): single-machine advisory locking, nothing can conflict (libwayland's socket lock) */
-        *ret = lx_getf(a1) ? 0 : -EBADF;
+    case 73: { /* flock(fd, op): single-machine advisory locking, nothing can conflict (libwayland's socket lock) */
+        struct file *f = lx_getf(a1);
+        *ret = f ? 0 : -EBADF;
+        if (f) file_close(f);
         return true;
+    }
     case 7:   /* poll(fds, nfds, timeout_ms) */
         *ret = do_poll(a1, a2, (int32_t)a3 < 0 ? -1 : (int32_t)a3);
         return true;
@@ -327,10 +338,10 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
     case 286: { /* timerfd_settime(fd, flags, new, old) */
         struct file *f = lx_getf(a1);
         if (!f) { *ret = -EBADF; return true; }
-        if (!lok(a3, 32, false) || (a4 && !lok(a4, 32, true))) { *ret = -EFAULT; return true; }
+        if (!lok(a3, 32, false) || (a4 && !lok(a4, 32, true))) { file_close(f); *ret = -EFAULT; return true; }
         int64_t *nv = (int64_t *)a3;       /* interval {sec,nsec}, value {sec,nsec} */
         for (int i = 0; i < 4; i++)
-            if (nv[i] < 0) { *ret = -EINVAL; return true; }
+            if (nv[i] < 0) { file_close(f); *ret = -EINVAL; return true; }
         uint64_t iv = (uint64_t)nv[0] * 1000 + ((uint64_t)nv[1] + 999999) / 1000000;
         uint64_t va = (uint64_t)nv[2] * 1000 + ((uint64_t)nv[3] + 999999) / 1000000;
         if (nv[2] == 0 && nv[3] == 0)
@@ -339,6 +350,7 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
             va = 1;
         uint64_t ov = 0, oi = 0;
         int e = timerfd_settime(f, (int)a2, va, iv, &ov, &oi);
+        file_close(f);
         if (!e && a4) {
             int64_t *o = (int64_t *)a4;
             o[0] = (int64_t)(oi / 1000); o[1] = (int64_t)(oi % 1000) * 1000000;
@@ -350,9 +362,10 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
     case 287: { /* timerfd_gettime(fd, cur) */
         struct file *f = lx_getf(a1);
         if (!f) { *ret = -EBADF; return true; }
-        if (!lok(a2, 32, true)) { *ret = -EFAULT; return true; }
+        if (!lok(a2, 32, true)) { file_close(f); *ret = -EFAULT; return true; }
         uint64_t ov = 0, oi = 0;
         int e = timerfd_get(f, &ov, &oi);
+        file_close(f);
         int64_t *o = (int64_t *)a2;
         o[0] = (int64_t)(oi / 1000); o[1] = (int64_t)(oi % 1000) * 1000000;
         o[2] = (int64_t)(ov / 1000); o[3] = (int64_t)(ov % 1000) * 1000000;
@@ -371,15 +384,27 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
     }
     case 233: { /* epoll_ctl(epfd, op, fd, event*) */
         struct file *ef = lx_getf(a1), *tf = lx_getf(a3);
-        if (!ef || !tf) { *ret = -EBADF; return true; }
+        if (!ef || !tf) {
+            if (ef) file_close(ef);
+            if (tf) file_close(tf);
+            *ret = -EBADF;
+            return true;
+        }
         uint32_t ev = 0;
         uint64_t data = 0;
         if (a2 != 2) {
-            if (!lok(a4, 12, false)) { *ret = -EFAULT; return true; }
+            if (!lok(a4, 12, false)) {
+                file_close(ef);
+                file_close(tf);
+                *ret = -EFAULT;
+                return true;
+            }
             memcpy(&ev, (void *)a4, 4);
             memcpy(&data, (uint8_t *)a4 + 4, 8);
         }
         *ret = epoll_ctl_op(ef, (int)a2, (int)a3, tf, ev, data);
+        file_close(ef);
+        file_close(tf);
         return true;
     }
     case 232:   /* epoll_wait(epfd, events, maxevents, timeout) */

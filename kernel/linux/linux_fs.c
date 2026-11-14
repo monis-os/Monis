@@ -72,8 +72,9 @@ struct inode *lx_proc_lookup(const char *path, int *err)
         return vfs_root();
     if (!strncmp(rest, "fd/", 3)) {
         struct file *f = proc_fd(rest, err);
-        if (f && f->ino)
-            return f->ino;
+        struct inode *ino = f ? f->ino : NULL;
+        if (f) file_close(f);
+        return ino;
     }
     return NULL;
 }
@@ -239,10 +240,8 @@ struct file *lx_proc_open(const char *path, int flags, int *err)
             *err = -ENOMEM;
         return f;
     }
-    if (!strncmp(rest, "fd/", 3)) {
-        struct file *f = proc_fd(rest, err);
-        return f ? file_dup(f) : NULL;
-    }
+    if (!strncmp(rest, "fd/", 3))
+        return proc_fd(rest, err);
     if (!strcmp(rest, "exe") && current->exe[0])
         return vfs_open(current->exe, flags, err);
     return NULL;
@@ -267,11 +266,16 @@ static int proc_readlink(const char *path, char *out, size_t n)
         struct file *f = proc_fd(rest, &err);
         if (!f)
             return err;
-        if (f->ino)
-            return vfs_getpath(f->ino, out, n);
-        const char *s = f->pipe ? "pipe:[1]" : f->sock ? "socket:[1]" : f->fops == &text_fops ? "/proc/self/maps" : "anon_inode:[file]";
-        strlcpy(out, s, n);
-        return (int)strlen(out);
+        int r;
+        if (f->ino) {
+            r = vfs_getpath(f->ino, out, n);
+        } else {
+            const char *s = f->pipe ? "pipe:[1]" : f->sock ? "socket:[1]" : f->fops == &text_fops ? "/proc/self/maps" : "anon_inode:[file]";
+            strlcpy(out, s, n);
+            r = (int)strlen(out);
+        }
+        file_close(f);
+        return r;
     }
     return -EINVAL;
 }
@@ -362,6 +366,7 @@ bool lx_fs_syscall(struct regs *r, int64_t *ret)
             else if (f->sock) st.st_mode = S_IFSOCK | 0600;
             else if (f->fops) { st.st_mode = f->fops->mode | 0600; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
             else if (f->ino) vfs_stat(f->ino, &st);
+            file_close(f);
             stat_to_linux(&st, &ls);
         } else {
             char path[PATH_MAX];
