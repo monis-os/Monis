@@ -103,7 +103,7 @@ static uint16_t aid, seqno;
 static char message[80];
 
 /* keys */
-static uint8_t anonce[32], snonce[32], kck[16], kek[16], tk[16], gtk[16];
+static uint8_t anonce[32], snonce[32], kck[16], kek[16], tk[16], pending_tk[16], gtk[16];
 static int gtk_id;
 static bool have_ptk, have_gtk;
 static uint8_t last_replay[8];
@@ -935,7 +935,9 @@ static void derive_ptk(void)
     ieee80211_prf(pmk, 32, "Pairwise key expansion", data, sizeof data, ptk, sizeof ptk);
     memcpy(kck, ptk, 16);
     memcpy(kek, ptk + 16, 16);
-    memcpy(tk, ptk + 32, 16);
+    memcpy(pending_tk, ptk + 32, 16);
+    if (!have_ptk)
+        memcpy(tk, pending_tk, 16);
 }
 
 /* finds the GTK key data encapsulation in decrypted key data */
@@ -1016,9 +1018,11 @@ static void eapol_input(uint8_t *f, size_t len)
             wlog("handshake: message 3 carried no group key");
         }
         send_eapol(KI_PAIRWISE | KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0);
+        memcpy(tk, pending_tk, 16);
         have_ptk = true;
         if (rx_pn_reset_pending) {             /* a rekeyed PTK restarts the AP's packet numbers */
             rx_pn_reset_pending = false;
+            tx_pn = 1;
             memset(rx_pn_min, 0, sizeof rx_pn_min);
         }
         connected();

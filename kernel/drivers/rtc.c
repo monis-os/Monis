@@ -149,8 +149,10 @@ void rtc_set(uint64_t epoch, bool from_ntp)
     boot_epoch = epoch;
     boot_ms = timer_ticks();
     vdso_wall_changed();
-    if (from_ntp)
+    if (from_ntp) {
         last_sync = epoch;
+        return; /* leave hardware CMOS RTC untouched so Windows local-time dual-boot isn't shifted */
+    }
     struct rtc_time t;
     rtc_to_time(epoch, &t);
     uint8_t regb = cmos(0x0B);

@@ -942,10 +942,17 @@ static int rx_drain(void)
     int n = 0;
     __asm__ volatile("" ::: "memory");                 /* the device writes the status block behind the compiler's back */
     unsigned closed = *(volatile uint16_t *)&g.rbs->closed_rb_num & 0x0fff;
+    __asm__ volatile("lfence" ::: "memory");
     closed &= RX_RING - 1;
     while (g.rx_read != closed && n < RX_RING) {
-        uint32_t vid = g.used_bd[g.rx_read] & 0x0fff;
-        if (!vid || vid > RX_NBUF) {
+        uint32_t vid = *(volatile uint32_t *)&g.used_bd[g.rx_read] & 0x0fff;
+        if (!vid) {
+            __asm__ volatile("lfence" ::: "memory");
+            vid = *(volatile uint32_t *)&g.used_bd[g.rx_read] & 0x0fff;
+            if (!vid)
+                break;                                 /* DMA write not visible yet; retry on next poll */
+        }
+        if (vid > RX_NBUF) {
             fail("receive ring returned a bad buffer id %u at index %u", vid, g.rx_read);
             return n;
         }
