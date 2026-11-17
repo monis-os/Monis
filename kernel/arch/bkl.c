@@ -146,10 +146,20 @@ void bkl_enter(uint64_t ctx)
         c->bkl_depth++;
         return;
     }
+    uint64_t fl;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
     uint64_t t0 = rdtsc();
     uint64_t limit = watchdog_cycles();
     uint32_t my = __atomic_fetch_add(&bkl_next, 1, __ATOMIC_ACQUIRE);
     bool contended = __atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE) != my;
+    if (!contended) {
+        bkl_acquired(c, ctx, t0, rdtsc(), false);
+        if (fl & 0x200)
+            __asm__ volatile("sti" ::: "memory");
+        return;
+    }
+    if (fl & 0x200)
+        __asm__ volatile("sti" ::: "memory");
     uint32_t spins = 0;
     uint64_t tw = t0;
     while (__atomic_load_n(&bkl_serving, __ATOMIC_ACQUIRE) != my) {
@@ -165,7 +175,10 @@ void bkl_enter(uint64_t ctx)
                 bkl_watchdog(c, rdtsc() - t0);
         }
     }
+    __asm__ volatile("cli" ::: "memory");
     bkl_acquired(c, ctx, t0, rdtsc(), contended);
+    if (fl & 0x200)
+        __asm__ volatile("sti" ::: "memory");
 }
 
 /* WP-247: let go of the lock completely (all nesting levels) while this CPU only polls hardware, and take it back
@@ -239,8 +252,12 @@ void bkl_exit(void)
         st_hist[b]++;
     }
     sites[bkl_cur_site].hold += hold;
+    uint64_t fl;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
     bkl_owner = -1;
     __atomic_store_n(&bkl_serving, bkl_serving + 1, __ATOMIC_RELEASE);
+    if (fl & 0x200)
+        __asm__ volatile("sti" ::: "memory");
 }
 
 int bkl_stats_text(char *buf, size_t n)
