@@ -436,3 +436,30 @@ bool lx_ext_syscall(struct regs *r, int64_t *ret)
         return true;
     return lx_sock_syscall(r, ret);
 }
+
+/* ---- DRM /dev/dri/card0 & /dev/dri/renderD128 -> LinuxKPI DRM/KMS/GEM ---- */
+#include "../linuxkpi/include/drm/drm_monis.h"
+
+void dri_dev_init(void)
+{
+    static const struct dev_ops dri_node_ops = { NULL, NULL, NULL, NULL };
+    int err = 0;
+    vfs_mkdir("/dev/dri");
+    vfs_create("/dev/dri/card0", S_IFCHR | 0666, &dri_node_ops, &err);
+    vfs_create("/dev/dri/renderD128", S_IFCHR | 0666, &dri_node_ops, &err);
+}
+
+struct file *dri_open(const char *path, int flags, int *err)
+{
+    return monis_drm_open(path, flags, err);
+}
+
+bool dri_is(const struct file *f)
+{
+    return monis_drm_is(f);
+}
+
+int64_t dri_ioctl(struct file *f, uint64_t req, uint64_t arg)
+{
+    return monis_drm_ioctl(f, req, arg);
+}

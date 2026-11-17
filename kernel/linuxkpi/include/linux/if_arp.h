@@ -1,0 +1,5 @@
+#ifndef _LINUXKPI_IF_ARP_H
+#define _LINUXKPI_IF_ARP_H
+#define ARPHRD_ETHER 1
+#define ARPHRD_IEEE80211_RADIOTAP 803
+#endif

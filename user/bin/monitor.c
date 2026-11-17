@@ -23,6 +23,8 @@ static int hist_head;             /* next slot to write */
 static int64_t last_sample;
 static struct sysinfo si;
 static int my_pid;
+static char gpu_drv[48] = "GOP";
+static char gpu_stats[48] = "0 flips";
 
 /* Take a memory/process snapshot; called once at start and every 1000ms. */
 static void sample(void)
@@ -40,6 +42,27 @@ static void sample(void)
     hist_head = (hist_head + 1) % HIST;
     if (hist_n < HIST)
         hist_n++;
+
+    FILE *df = fopen("/proc/dri", "r");
+    if (df) {
+        char line[160];
+        while (fgets(line, sizeof line, df)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (strncmp(line, "Driver   :", 10) == 0) {
+                char *p = line + 10; while (*p == ' ') p++;
+                char *sp = strchr(p, ' ');
+                if (sp) *sp = 0;
+                snprintf(gpu_drv, sizeof gpu_drv, "%s", p);
+            } else if (strncmp(line, "GEM Objs :", 10) == 0) {
+                char *pf = strstr(line, "PageFlips:");
+                if (pf) {
+                    pf += 10; while (*pf == ' ') pf++;
+                    snprintf(gpu_stats, sizeof gpu_stats, "%s flips", pf);
+                }
+            }
+        }
+        fclose(df);
+    }
 }
 
 static void maybe_sample(void)
@@ -114,10 +137,11 @@ static void draw_bar(struct surface *s, struct rect r, unsigned pct)
 static void draw_cards(struct surface *s, struct rect r)
 {
     int gap = 12;
-    int cw = (r.w - gap * 2) / 3;
+    int cw = (r.w - gap * 3) / 4;
     struct rect c0 = { r.x, r.y, cw, r.h };
     struct rect c1 = { r.x + cw + gap, r.y, cw, r.h };
-    struct rect c2 = { r.x + (cw + gap) * 2, r.y, r.w - (cw + gap) * 2, r.h };
+    struct rect c2 = { r.x + (cw + gap) * 2, r.y, cw, r.h };
+    struct rect c3 = { r.x + (cw + gap) * 3, r.y, r.w - (cw + gap) * 3, r.h };
 
     ui_panel(s, c0);
     text_draw(s, c0.x + 12, c0.y + 10, &font_ui_bold, T("Memory"), UI_TEXT);
@@ -143,6 +167,11 @@ static void draw_cards(struct surface *s, struct rect r)
     snprintf(ub, sizeof(ub), "%lu:%02lu:%02lu",
              (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60), (unsigned long)(up % 60));
     text_draw(s, c2.x + 12, c2.y + 32, &font_large, ub, UI_TEXT);
+
+    ui_panel(s, c3);
+    text_draw(s, c3.x + 12, c3.y + 10, &font_ui_bold, T("GPU / DRM"), UI_TEXT);
+    text_draw_fit(s, c3.x + 12, c3.y + 32, c3.w - 24, &font_ui_bold, gpu_drv, UI_ACCENT);
+    text_draw_fit(s, c3.x + 12, c3.y + 52, c3.w - 24, &font_ui, gpu_stats, UI_DIM);
 }
 
 /* Memory history graph with grid lines. */

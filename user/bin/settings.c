@@ -406,6 +406,47 @@ static void page_display(struct cc *c)
         fclose(gf);
     }
     r = card(c, 68, T("Graphics adapter"), gpu_desc, 0);
+
+    static int drm_test_state = 0; /* 0=idle, 1=pass, -1=fail */
+    char dri_drv[64] = "Unavailable", dri_mode[32] = "-", dri_feat[64] = "";
+    FILE *df = fopen("/proc/dri", "r");
+    if (df) {
+        char dline[160];
+        while (fgets(dline, sizeof dline, df)) {
+            dline[strcspn(dline, "\r\n")] = 0;
+            if (strncmp(dline, "Driver   :", 10) == 0) {
+                char *p = dline + 10; while (*p == ' ') p++;
+                snprintf(dri_drv, sizeof dri_drv, "%s", p);
+            } else if (strncmp(dline, "Mode     :", 10) == 0) {
+                char *p = dline + 10; while (*p == ' ') p++;
+                snprintf(dri_mode, sizeof dri_mode, "%s", p);
+            } else if (strncmp(dline, "Features :", 10) == 0) {
+                char *p = dline + 10; while (*p == ' ') p++;
+                snprintf(dri_feat, sizeof dri_feat, "%s", p);
+            }
+        }
+        fclose(df);
+    }
+    char dri_sub[160];
+    if (drm_test_state == 1)
+        snprintf(dri_sub, sizeof dri_sub, "%s (%s) — DRM/GEM/PageFlip PASS", dri_drv, dri_mode);
+    else if (drm_test_state == -1)
+        snprintf(dri_sub, sizeof dri_sub, "%s (%s) — DRM Test FAILED", dri_drv, dri_mode);
+    else
+        snprintf(dri_sub, sizeof dri_sub, "%s | %s", dri_drv, dri_feat[0] ? dri_feat : dri_mode);
+    r = card(c, 68, T("GPU Acceleration (DRM/KMS)"), dri_sub, 124);
+    if (ui_button(c->ui, 1610, ctrl(r, 108, 30), T("Test GPU"), drm_test_state == 1)) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            char *argv[] = { "/linux/bin/drmtest", NULL };
+            execv("/linux/bin/drmtest", argv);
+            _exit(127);
+        } else if (pid > 0) {
+            int st = 0;
+            waitpid(pid, &st, 0);
+            drm_test_state = (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 1 : -1;
+        }
+    }
     r = card(c, 68, T("Colour depth"), T("How many colours each pixel can show"), 200);
     value_text(c, r, T("32-bit"), THEME_TEXT);
     r = card(c, 68, T("Scale"), T("Size of text and apps"), 200);
@@ -618,6 +659,44 @@ static void page_network(struct cc *c)
             }
         }
     }
+
+    /* Bluetooth card */
+    struct bt_status bst;
+    memset(&bst, 0, sizeof bst);
+    bt_sys(BT_STATUS, &bst, 1);
+    char btsub[96];
+    if (bst.active)
+        snprintf(btsub, sizeof btsub, "%s (%02X:%02X:%02X:%02X:%02X:%02X)%s",
+                 bst.chip, bst.bdaddr[5], bst.bdaddr[4], bst.bdaddr[3],
+                 bst.bdaddr[2], bst.bdaddr[1], bst.bdaddr[0],
+                 bst.scanning ? " - scanning..." : "");
+    else
+        snprintf(btsub, sizeof btsub, "%s", bst.chip[0] ? bst.chip : T("No USB Bluetooth controller"));
+    struct rect btr = card(c, 68, "Bluetooth", btsub, 96);
+    if (ui_button(ui, 720, (struct rect){ btr.x + btr.w - 20 - 96, btr.y + (btr.h - 34) / 2, 96, 34 },
+                  bst.scanning ? T("Scanning...") : T("Scan"), false) && bst.active && !bst.scanning) {
+        bt_sys(BT_SCAN, NULL, 0);
+    }
+    struct bt_peer_info bpeers[8];
+    int nbp = bt_sys(BT_RESULTS, bpeers, 8);
+    if (nbp > 0) {
+        struct rect plr = card_box(c, 16 + nbp * 46);
+        for (int i = 0; i < nbp; i++) {
+            struct rect row = { plr.x + 8, plr.y + 8 + i * 46, plr.w - 16, 46 };
+            char label[80];
+            snprintf(label, sizeof label, "%s  (%02X:%02X:%02X:%02X:%02X:%02X)", bpeers[i].name,
+                     bpeers[i].bdaddr[5], bpeers[i].bdaddr[4], bpeers[i].bdaddr[3],
+                     bpeers[i].bdaddr[2], bpeers[i].bdaddr[1], bpeers[i].bdaddr[0]);
+            text_draw_fit(c->s, row.x + 12, row.y + (row.h - font_ui.line_h) / 2, row.w - 130, &font_ui, label, THEME_TEXT_HI);
+            if (ui_button(ui, 730 + i, (struct rect){ row.x + row.w - 104, row.y + 6, 92, 34 },
+                          bpeers[i].connected ? T("Disconnect") : T("Connect"), false)) {
+                if (bpeers[i].connected)
+                    bt_sys(BT_DISCONNECT, bpeers[i].bdaddr, 6);
+                else
+                    bt_sys(BT_CONNECT, bpeers[i].bdaddr, 6);
+            }
+        }
+    }
 }
 
 static void page_personal(struct cc *c)
@@ -673,7 +752,9 @@ static void page_apps(struct cc *c)
         { N_("Firefox"), N_("Browse the web"), "/linux/usr/bin/firefox", ICON_BROWSER },
         { N_("Calculator"), N_("Quick calculations"), "/bin/calculator", ICON_CALC },
         { N_("System Monitor"), N_("Processes, memory and network"), "/bin/monitor", ICON_MONITOR },
+        { N_("GPU Benchmark"), N_("Live 3D wireframe & DRM/KMS benchmark"), "/bin/gpubench", ICON_MONITOR },
         { N_("Snake"), N_("A small game for a short break"), "/bin/snake", ICON_SNAKE },
+        { N_("Monis Setup"), N_("Live Desktop or Install Monis setup wizard"), "/bin/setup", ICON_SETTINGS },
     };
     int n = (int)(sizeof list / sizeof list[0]);
     struct rect r = card_box(c, 16 + n * 56);

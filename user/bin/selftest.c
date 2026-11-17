@@ -2298,6 +2298,33 @@ int main(int argc, char **argv) {
     test_edid_and_display();
     test_wireless_cast();
 
+    /* DRM / GPU subsystem verification (/proc/dri + /dev/dri/card0) */
+    {
+        int dfd = open("/proc/dri", O_RDONLY);
+        char dbuf[512];
+        ssize_t dn = (dfd >= 0) ? read(dfd, dbuf, sizeof(dbuf) - 1) : -1;
+        if (dfd >= 0) close(dfd);
+        struct stat dst;
+        if (dn > 0) {
+            dbuf[dn] = '\0';
+            if (strstr(dbuf, "Monis DRM/KMS Subsystem") && stat("/dev/dri/card0", &dst) == 0)
+                test_pass("DRM/KMS /dev/dri/card0 and /proc/dri");
+            else
+                test_fail("DRM/KMS /dev/dri/card0 and /proc/dri", "missing DRM header or card0 node");
+        } else {
+            test_fail("DRM/KMS /dev/dri/card0 and /proc/dri", "cannot read /proc/dri");
+        }
+
+        int drm_rc = run_prog("/linux/bin/drmtest", 15000);
+        if (drm_rc == 0) {
+            test_pass("Linux DRM/KMS ioctl + GEM dumb mmap + page_flip (drmtest)");
+        } else {
+            char d[48];
+            snprintf(d, sizeof d, "drmtest exit status %d", drm_rc);
+            test_fail("Linux DRM/KMS ioctl + GEM dumb mmap + page_flip (drmtest)", d);
+        }
+    }
+
     if (g_fail == 0) {
         printf("SELFTEST: ALL PASSED\n");
         fflush(stdout);

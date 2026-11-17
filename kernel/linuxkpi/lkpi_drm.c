@@ -1,0 +1,584 @@
+/* LinuxKPI DRM / GEM / KMS subsystem for Monis (/dev/dri/card0, /dev/dri/renderD128).
+ * Provides real GEM dumb buffers (shm-backed for mmap), KMS mode/CRTC/connector/FB
+ * queries, page-flipping, and driver registration for VirtIO-GPU, Intel i915, and NVIDIA. */
+#include "drm/drm_monis.h"
+#include "../include/fs.h"
+#include "../include/mm.h"
+#include "../include/lib.h"
+#include "../include/gfx.h"
+#include "../include/pci.h"
+#include "../include/hw.h"
+extern bool lx_ok(uint64_t p, uint64_t n, bool write);
+
+#define MAX_GEM_OBJS 32
+#define MAX_DRM_FBS  16
+
+struct drm_gem_obj {
+    bool     used;
+    uint32_t handle;
+    uint32_t width, height, pitch, bpp;
+    uint64_t size;
+    struct shm *shm;
+};
+
+struct drm_fb_obj {
+    bool     used;
+    uint32_t fb_id;
+    uint32_t width, height, pitch, bpp, depth;
+    uint32_t handle;
+};
+
+struct drm_file_priv {
+    bool     render_node;
+    uint32_t last_map_handle;
+};
+
+static struct monis_drm_driver active_drv;
+static bool drm_ready = false;
+static struct drm_gem_obj gem_objs[MAX_GEM_OBJS];
+static struct drm_fb_obj  drm_fbs[MAX_DRM_FBS];
+static uint32_t next_handle = 1;
+static uint32_t next_fb_id = 100;
+static uint32_t active_fb_id = 100;
+static uint64_t drm_flips = 0;
+
+static struct drm_mode_modeinfo_uapi default_mode(void)
+{
+    struct drm_mode_modeinfo_uapi m;
+    memset(&m, 0, sizeof(m));
+    uint32_t w = active_drv.width ? active_drv.width : (uint32_t)(fb_width() ? fb_width() : 1920);
+    uint32_t h = active_drv.height ? active_drv.height : (uint32_t)(fb_height() ? fb_height() : 1080);
+    uint32_t hz = active_drv.refresh_hz ? active_drv.refresh_hz : 60;
+    m.hdisplay = (uint16_t)w;
+    m.hsync_start = (uint16_t)(w + 48);
+    m.hsync_end = (uint16_t)(w + 96);
+    m.htotal = (uint16_t)(w + 160);
+    m.vdisplay = (uint16_t)h;
+    m.vsync_start = (uint16_t)(h + 3);
+    m.vsync_end = (uint16_t)(h + 8);
+    m.vtotal = (uint16_t)(h + 30);
+    m.vrefresh = hz;
+    m.clock = (uint32_t)(((uint64_t)m.htotal * m.vtotal * hz) / 1000ULL);
+    m.type = 0x48; /* DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED */
+    ksnprintf(m.name, sizeof(m.name), "%ux%u", w, h);
+    return m;
+}
+
+static void drm_publish(void)
+{
+    static char buf[1024];
+    int n_gem = 0;
+    for (int i = 0; i < MAX_GEM_OBJS; i++)
+        if (gem_objs[i].used)
+            n_gem++;
+    int len = ksnprintf(buf, sizeof(buf),
+                        "Monis DRM/KMS Subsystem (/dev/dri/card0, /dev/dri/renderD128)\n"
+                        "Driver   : %s (%s)\n"
+                        "PCI ID   : %04x:%04x\n"
+                        "Mode     : %ux%u@%uHz\n"
+                        "Features : MODESET=%d GEM=%d RENDER=%d VIRGL=%d\n"
+                        "GEM Objs : %d/%d   PageFlips: %lu\n",
+                        active_drv.name ? active_drv.name : "monis-drm",
+                        active_drv.desc ? active_drv.desc : "Monis DRM",
+                        active_drv.pci_vendor, active_drv.pci_device,
+                        active_drv.width, active_drv.height, active_drv.refresh_hz,
+                        !!(active_drv.features & DRM_DRIVER_MODESET),
+                        !!(active_drv.features & DRM_DRIVER_GEM),
+                        !!(active_drv.features & DRM_DRIVER_RENDER),
+                        !!(active_drv.features & DRM_DRIVER_VIRGL),
+                        n_gem, MAX_GEM_OBJS, (unsigned long)drm_flips);
+    vfs_write_file("/proc/dri", buf, (size_t)len);
+}
+
+void drm_register_driver(const struct monis_drm_driver *drv)
+{
+    if (!drv)
+        return;
+    active_drv = *drv;
+    if (!active_drv.width)
+        active_drv.width = (uint32_t)(fb_width() ? fb_width() : 1920);
+    if (!active_drv.height)
+        active_drv.height = (uint32_t)(fb_height() ? fb_height() : 1080);
+    if (!active_drv.refresh_hz)
+        active_drv.refresh_hz = 60;
+    drm_ready = true;
+    drm_publish();
+}
+
+void drm_init(void)
+{
+    if (virtio_gpu_init() == 0)
+        return;
+    if (nvidia_turing_init() == 0)
+        return;
+    if (intel_i915_init() == 0)
+        return;
+
+    const struct pci_info *gpu = NULL;
+    for (int i = 0; i < pci_count(); i++) {
+        const struct pci_info *p = pci_info_at(i);
+        if (p && p->dev.class_code == 0x03) {
+            gpu = p;
+            if (p->dev.vendor == 0x10DE || p->dev.vendor == 0x8086)
+                break;
+        }
+    }
+
+    uint32_t hz = 60;
+    if (gpu && gpu->dev.vendor == 0x10DE && gpu->dev.device == 0x1F15)
+        hz = 144;
+
+    struct monis_drm_driver fallback = {
+        .name = (gpu && gpu->dev.vendor == 0x10DE) ? "monis-nvidia" :
+                (gpu && gpu->dev.vendor == 0x8086) ? "monis-i915" : "monis-fb",
+        .date = "20261117",
+        .desc = (gpu && gpu->dev.vendor == 0x10DE) ? "NVIDIA GeForce RTX 2060 (KMS/FB)" :
+                (gpu && gpu->dev.vendor == 0x8086) ? "Intel UHD Graphics (KMS/FB)" :
+                "Monis Linear Framebuffer DRM",
+        .features = DRM_DRIVER_MODESET | DRM_DRIVER_GEM | DRM_DRIVER_RENDER,
+        .pci_vendor = gpu ? gpu->dev.vendor : 0,
+        .pci_device = gpu ? gpu->dev.device : 0,
+        .width = (uint32_t)(fb_width() ? fb_width() : 1920),
+        .height = (uint32_t)(fb_height() ? fb_height() : 1080),
+        .refresh_hz = hz,
+        .flush_fb = NULL,
+    };
+    drm_register_driver(&fallback);
+    boot_ok("DRM: /dev/dri/card0 ready (%s %04x:%04x, %ux%u@%uHz)",
+            active_drv.name, active_drv.pci_vendor, active_drv.pci_device,
+            active_drv.width, active_drv.height, active_drv.refresh_hz);
+}
+
+static struct drm_gem_obj *gem_find(uint32_t handle)
+{
+    for (int i = 0; i < MAX_GEM_OBJS; i++)
+        if (gem_objs[i].used && gem_objs[i].handle == handle)
+            return &gem_objs[i];
+    return NULL;
+}
+
+static void drm_release(struct file *f)
+{
+    if (f && f->priv) {
+        kfree(f->priv);
+        f->priv = NULL;
+    }
+}
+
+static struct shm *drm_get_shm_op(struct file *f)
+{
+    if (!f || !f->priv)
+        return NULL;
+    struct drm_file_priv *fp = f->priv;
+    struct drm_gem_obj *g = gem_find(fp->last_map_handle);
+    return g ? g->shm : NULL;
+}
+
+static const struct fops drm_fops = {
+    .read = NULL,
+    .write = NULL,
+    .release = drm_release,
+    .get_shm = drm_get_shm_op,
+};
+
+struct file *monis_drm_open(const char *path, int flags, int *err)
+{
+    (void)flags;
+    bool is_card = (strcmp(path, "/dev/dri/card0") == 0);
+    bool is_render = (strcmp(path, "/dev/dri/renderD128") == 0);
+    if (!is_card && !is_render) {
+        *err = 0;
+        return NULL;
+    }
+    if (!drm_ready)
+        drm_init();
+    struct drm_file_priv *fp = kmalloc(sizeof(*fp));
+    struct file *f = kmalloc(sizeof(*f));
+    if (!fp || !f) {
+        kfree(fp);
+        kfree(f);
+        *err = -ENOMEM;
+        return NULL;
+    }
+    memset(fp, 0, sizeof(*fp));
+    memset(f, 0, sizeof(*f));
+    fp->render_node = is_render;
+    f->fops = &drm_fops;
+    f->priv = fp;
+    f->refs = 1;
+    f->flags = O_RDWR;
+    return f;
+}
+
+bool monis_drm_is(const struct file *f)
+{
+    return f && f->fops == &drm_fops;
+}
+
+struct shm *monis_drm_get_shm(struct file *f)
+{
+    return drm_get_shm_op(f);
+}
+
+static int copy_str_field(char *user_dst, uint64_t *user_len, const char *src)
+{
+    if (!src) src = "";
+    size_t slen = strlen(src);
+    uint64_t cap = *user_len;
+    *user_len = slen;
+    if (user_dst && cap > 0) {
+        size_t cp = MIN(slen, (size_t)cap);
+        if (!lx_ok((uint64_t)user_dst, cp + (cp < cap ? 1 : 0), true))
+            return -EFAULT;
+        memcpy(user_dst, src, cp);
+        if (cp < cap)
+            user_dst[cp] = '\0';
+    }
+    return 0;
+}
+
+int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
+{
+    if (!f || !f->priv)
+        return -EBADF;
+    if (DRM_IOCTL_TYPE(req) != 'd')
+        return -ENOTTY;
+    struct drm_file_priv *fp = f->priv;
+    uint32_t nr = DRM_IOCTL_NR(req);
+
+    switch (nr) {
+    case DRM_NR_VERSION: {
+        struct drm_version_uapi v;
+        if (!arg || !lx_ok(arg, sizeof(v), true))
+            return -EFAULT;
+        memcpy(&v, (const void *)arg, sizeof(v));
+        v.version_major = 1;
+        v.version_minor = 6;
+        v.version_patchlevel = 0;
+        if (copy_str_field(v.name, &v.name_len, active_drv.name ? active_drv.name : "monis-drm") < 0 ||
+            copy_str_field(v.date, &v.date_len, active_drv.date ? active_drv.date : "20261117") < 0 ||
+            copy_str_field(v.desc, &v.desc_len, active_drv.desc ? active_drv.desc : "Monis DRM") < 0)
+            return -EFAULT;
+        memcpy((void *)arg, &v, sizeof(v));
+        return 0;
+    }
+    case DRM_NR_GET_CAP: {
+        struct drm_get_cap_uapi c;
+        if (!arg || !lx_ok(arg, sizeof(c), true))
+            return -EFAULT;
+        memcpy(&c, (const void *)arg, sizeof(c));
+        switch (c.capability) {
+        case DRM_CAP_DUMB_BUFFER:          c.value = 1; break;
+        case DRM_CAP_PRIME:                c.value = 3; break; /* IMPORT | EXPORT */
+        case DRM_CAP_TIMESTAMP_MONOTONIC:  c.value = 1; break;
+        case DRM_CAP_DUMB_PREFERRED_DEPTH: c.value = 24; break;
+        case DRM_CAP_CURSOR_WIDTH:         c.value = 64; break;
+        case DRM_CAP_CURSOR_HEIGHT:        c.value = 64; break;
+        default:                           c.value = 0; break;
+        }
+        memcpy((void *)arg, &c, sizeof(c));
+        return 0;
+    }
+    case DRM_NR_SET_CLIENT_CAP:
+    case DRM_NR_SET_MASTER:
+    case DRM_NR_DROP_MASTER:
+        return 0;
+
+    case DRM_NR_MODE_GETRESOURCES: {
+        struct drm_mode_card_res_uapi r;
+        if (!arg || !lx_ok(arg, sizeof(r), true))
+            return -EFAULT;
+        memcpy(&r, (const void *)arg, sizeof(r));
+        uint32_t crtc_id = 10, conn_id = 20, enc_id = 30, fb_id = active_fb_id;
+        if (r.fb_id_ptr && r.count_fbs >= 1 && lx_ok(r.fb_id_ptr, 4, true))
+            memcpy((void *)r.fb_id_ptr, &fb_id, 4);
+        if (r.crtc_id_ptr && r.count_crtcs >= 1 && lx_ok(r.crtc_id_ptr, 4, true))
+            memcpy((void *)r.crtc_id_ptr, &crtc_id, 4);
+        if (r.connector_id_ptr && r.count_connectors >= 1 && lx_ok(r.connector_id_ptr, 4, true))
+            memcpy((void *)r.connector_id_ptr, &conn_id, 4);
+        if (r.encoder_id_ptr && r.count_encoders >= 1 && lx_ok(r.encoder_id_ptr, 4, true))
+            memcpy((void *)r.encoder_id_ptr, &enc_id, 4);
+        r.count_fbs = 1;
+        r.count_crtcs = 1;
+        r.count_connectors = 1;
+        r.count_encoders = 1;
+        r.min_width = 640;  r.max_width = 4096;
+        r.min_height = 480; r.max_height = 4096;
+        memcpy((void *)arg, &r, sizeof(r));
+        return 0;
+    }
+    case DRM_NR_MODE_GETCRTC: {
+        struct drm_mode_crtc_uapi c;
+        if (!arg || !lx_ok(arg, sizeof(c), true))
+            return -EFAULT;
+        memcpy(&c, (const void *)arg, sizeof(c));
+        c.crtc_id = 10;
+        c.fb_id = active_fb_id;
+        c.x = 0; c.y = 0;
+        c.gamma_size = 256;
+        c.mode_valid = 1;
+        c.mode = default_mode();
+        memcpy((void *)arg, &c, sizeof(c));
+        return 0;
+    }
+    case DRM_NR_MODE_GETENCODER: {
+        struct drm_mode_get_encoder_uapi e;
+        if (!arg || !lx_ok(arg, sizeof(e), true))
+            return -EFAULT;
+        memset(&e, 0, sizeof(e));
+        e.encoder_id = 30;
+        e.encoder_type = 2; /* TMDS */
+        e.crtc_id = 10;
+        e.possible_crtcs = 1;
+        e.possible_clones = 1;
+        memcpy((void *)arg, &e, sizeof(e));
+        return 0;
+    }
+    case DRM_NR_MODE_GETCONNECTOR: {
+        struct drm_mode_get_connector_uapi cn;
+        if (!arg || !lx_ok(arg, sizeof(cn), true))
+            return -EFAULT;
+        memcpy(&cn, (const void *)arg, sizeof(cn));
+        struct drm_mode_modeinfo_uapi mode = default_mode();
+        uint32_t enc = 30;
+        if (cn.encoders_ptr && cn.count_encoders >= 1 && lx_ok(cn.encoders_ptr, 4, true))
+            memcpy((void *)cn.encoders_ptr, &enc, 4);
+        if (cn.modes_ptr && cn.count_modes >= 1 && lx_ok(cn.modes_ptr, sizeof(mode), true))
+            memcpy((void *)cn.modes_ptr, &mode, sizeof(mode));
+        cn.count_modes = 1;
+        cn.count_props = 0;
+        cn.count_encoders = 1;
+        cn.encoder_id = 30;
+        cn.connector_id = 20;
+        cn.connector_type = 14; /* eDP */
+        cn.connector_type_id = 1;
+        cn.connection = 1; /* connected */
+        cn.mm_width = 344;
+        cn.mm_height = 194;
+        cn.subpixel = 1;
+        memcpy((void *)arg, &cn, sizeof(cn));
+        return 0;
+    }
+    case DRM_NR_MODE_CREATE_DUMB: {
+        struct drm_mode_create_dumb_uapi d;
+        if (!arg || !lx_ok(arg, sizeof(d), true))
+            return -EFAULT;
+        memcpy(&d, (const void *)arg, sizeof(d));
+        if (!d.width || !d.height || d.width > 4096 || d.height > 4096)
+            return -EINVAL;
+        uint32_t bpp = d.bpp ? d.bpp : 32;
+        uint32_t pitch = ALIGN_UP(d.width * ((bpp + 7) / 8), 64);
+        uint64_t size = ALIGN_UP((uint64_t)pitch * d.height, PAGE_SIZE);
+        int slot = -1;
+        for (int i = 0; i < MAX_GEM_OBJS; i++) {
+            if (!gem_objs[i].used) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0)
+            return -ENOSPC;
+        struct shm *shm = shm_new(0);
+        if (!shm)
+            return -ENOMEM;
+        if (shm_resize(shm, size) < 0) {
+            shm_unref(shm);
+            return -ENOMEM;
+        }
+        gem_objs[slot].used = true;
+        gem_objs[slot].handle = next_handle++;
+        gem_objs[slot].width = d.width;
+        gem_objs[slot].height = d.height;
+        gem_objs[slot].pitch = pitch;
+        gem_objs[slot].bpp = bpp;
+        gem_objs[slot].size = size;
+        gem_objs[slot].shm = shm;
+        d.handle = gem_objs[slot].handle;
+        d.pitch = pitch;
+        d.size = size;
+        memcpy((void *)arg, &d, sizeof(d));
+        drm_publish();
+        return 0;
+    }
+    case DRM_NR_MODE_MAP_DUMB: {
+        struct drm_mode_map_dumb_uapi m;
+        if (!arg || !lx_ok(arg, sizeof(m), true))
+            return -EFAULT;
+        memcpy(&m, (const void *)arg, sizeof(m));
+        struct drm_gem_obj *g = gem_find(m.handle);
+        if (!g)
+            return -ENOENT;
+        fp->last_map_handle = g->handle;
+        m.offset = (uint64_t)g->handle << 12;
+        memcpy((void *)arg, &m, sizeof(m));
+        return 0;
+    }
+    case DRM_NR_MODE_DESTROY_DUMB: {
+        struct drm_mode_destroy_dumb_uapi d;
+        if (!arg || !lx_ok(arg, sizeof(d), false))
+            return -EFAULT;
+        memcpy(&d, (const void *)arg, sizeof(d));
+        struct drm_gem_obj *g = gem_find(d.handle);
+        if (!g)
+            return -ENOENT;
+        if (g->shm)
+            shm_unref(g->shm);
+        memset(g, 0, sizeof(*g));
+        drm_publish();
+        return 0;
+    }
+    case DRM_NR_MODE_ADDFB: {
+        struct drm_mode_fb_cmd_uapi fb;
+        if (!arg || !lx_ok(arg, sizeof(fb), true))
+            return -EFAULT;
+        memcpy(&fb, (const void *)arg, sizeof(fb));
+        if (!gem_find(fb.handle))
+            return -ENOENT;
+        int slot = -1;
+        for (int i = 0; i < MAX_DRM_FBS; i++) {
+            if (!drm_fbs[i].used) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0)
+            return -ENOSPC;
+        drm_fbs[slot].used = true;
+        drm_fbs[slot].fb_id = next_fb_id++;
+        drm_fbs[slot].width = fb.width;
+        drm_fbs[slot].height = fb.height;
+        drm_fbs[slot].pitch = fb.pitch;
+        drm_fbs[slot].bpp = fb.bpp;
+        drm_fbs[slot].depth = fb.depth;
+        drm_fbs[slot].handle = fb.handle;
+        fb.fb_id = drm_fbs[slot].fb_id;
+        memcpy((void *)arg, &fb, sizeof(fb));
+        return 0;
+    }
+    case DRM_NR_MODE_RMFB: {
+        uint32_t fbid = 0;
+        if (!arg || !lx_ok(arg, 4, false))
+            return -EFAULT;
+        memcpy(&fbid, (const void *)arg, 4);
+        for (int i = 0; i < MAX_DRM_FBS; i++) {
+            if (drm_fbs[i].used && drm_fbs[i].fb_id == fbid) {
+                memset(&drm_fbs[i], 0, sizeof(drm_fbs[i]));
+                return 0;
+            }
+        }
+        return -ENOENT;
+    }
+    case DRM_NR_MODE_SETCRTC:
+    case DRM_NR_MODE_PAGE_FLIP: {
+        uint32_t fbid = active_fb_id;
+        if (nr == DRM_NR_MODE_PAGE_FLIP && arg && lx_ok(arg, sizeof(struct drm_mode_crtc_page_flip_uapi), false)) {
+            struct drm_mode_crtc_page_flip_uapi pf;
+            memcpy(&pf, (const void *)arg, sizeof(pf));
+            fbid = pf.fb_id;
+        } else if (nr == DRM_NR_MODE_SETCRTC && arg && lx_ok(arg, sizeof(struct drm_mode_crtc_uapi), false)) {
+            struct drm_mode_crtc_uapi cr;
+            memcpy(&cr, (const void *)arg, sizeof(cr));
+            fbid = cr.fb_id;
+        }
+        active_fb_id = fbid;
+        drm_flips++;
+        drm_publish();
+        for (int i = 0; i < MAX_DRM_FBS; i++) {
+            if (drm_fbs[i].used && drm_fbs[i].fb_id == fbid) {
+                struct drm_gem_obj *g = gem_find(drm_fbs[i].handle);
+                if (g && g->shm && active_drv.flush_fb)
+                    active_drv.flush_fb(drm_fbs[i].width, drm_fbs[i].height, drm_fbs[i].pitch, g->shm);
+                break;
+            }
+        }
+        return 0;
+    }
+    case DRM_NR_MODE_DIRTYFB:
+        return 0;
+    case DRM_NR_PRIME_HANDLE_TO_FD: {
+        struct { uint32_t handle, flags; int32_t fd; } ph;
+        if (!arg || !lx_ok(arg, sizeof(ph), true))
+            return -EFAULT;
+        memcpy(&ph, (const void *)arg, sizeof(ph));
+        struct drm_gem_obj *g = gem_find(ph.handle);
+        if (!g || !g->shm)
+            return -ENOENT;
+        extern int monis_prime_export_shm(struct shm *shm, int cloexec);
+        int fd = monis_prime_export_shm(g->shm, !!(ph.flags & 02000000));
+        if (fd < 0)
+            return fd;
+        ph.fd = fd;
+        memcpy((void *)arg, &ph, sizeof(ph));
+        return 0;
+    }
+    case DRM_NR_PRIME_FD_TO_HANDLE: {
+        struct { uint32_t handle, flags; int32_t fd; } ph;
+        if (!arg || !lx_ok(arg, sizeof(ph), true))
+            return -EFAULT;
+        memcpy(&ph, (const void *)arg, sizeof(ph));
+        extern struct shm *monis_prime_import_fd(int fd);
+        struct shm *shm = monis_prime_import_fd(ph.fd);
+        if (!shm)
+            return -EBADF;
+        int slot = -1;
+        for (int i = 0; i < MAX_GEM_OBJS; i++) {
+            if (!gem_objs[i].used) { slot = i; break; }
+        }
+        if (slot < 0) {
+            shm_unref(shm);
+            return -ENOSPC;
+        }
+        gem_objs[slot].used = true;
+        gem_objs[slot].handle = next_handle++;
+        gem_objs[slot].size = shm->size;
+        gem_objs[slot].shm = shm;
+        ph.handle = gem_objs[slot].handle;
+        memcpy((void *)arg, &ph, sizeof(ph));
+        drm_publish();
+        return 0;
+    }
+    default:
+        /* Driver-specific 3D / GEM ioctls (DRM_COMMAND_BASE = 0x40 .. 0x9F) */
+        if (nr >= 0x40 && nr < 0xA0) {
+            uint32_t drv_nr = nr - 0x40;
+            if (active_drv.drv_ioctl)
+                return active_drv.drv_ioctl(drv_nr, arg);
+            if (active_drv.name && strcmp(active_drv.name, "virtio_gpu") == 0) {
+                uint32_t drv_nr = nr - 0x40;
+                if (drv_nr == 0x03 && arg && lx_ok(arg, 16, true)) {
+                    /* VIRTGPU_GETPARAM */
+                    struct { uint64_t param, value; } gp;
+                    memcpy(&gp, (const void *)arg, sizeof(gp));
+                    uint64_t val = (gp.param == 1) ? !!(active_drv.features & DRM_DRIVER_VIRGL) : 1;
+                    if (gp.value && lx_ok(gp.value, 8, true))
+                        memcpy((void *)gp.value, &val, 8);
+                    return 0;
+                }
+                if (drv_nr == 0x02 && active_drv.virgl_submit && arg && lx_ok(arg, 32, false)) {
+                    /* VIRTGPU_EXECBUFFER */
+                    struct { uint32_t flags, size, handle, bo_handles, num_bo_handles; uint64_t command; } eb;
+                    memcpy(&eb, (const void *)arg, sizeof(eb));
+                    if (eb.command && eb.size && eb.size <= 3072 && lx_ok(eb.command, eb.size, false))
+                        return active_drv.virgl_submit(1, (const void *)eb.command, eb.size);
+                    return 0;
+                }
+                if (drv_nr == 0x0A || drv_nr == 0x05 || drv_nr == 0x01)
+                    return 0; /* CONTEXT_INIT / WAIT / MAP */
+            }
+            if (active_drv.name && strcmp(active_drv.name, "nouveau") == 0) {
+                uint32_t drv_nr = nr - 0x40;
+                if (drv_nr == 0x00 && arg && lx_ok(arg, 16, true)) {
+                    /* NOUVEAU_GETPARAM: CHIPSET_ID=11 (TU106=0x166), FB_SIZE=12 */
+                    struct { uint64_t param, value; } np;
+                    memcpy(&np, (const void *)arg, sizeof(np));
+                    if (np.param == 11) np.value = 0x166ULL;      /* NV_CHIPSET_TU106 */
+                    else if (np.param == 12) np.value = 256ULL << 20;
+                    else np.value = 1;
+                    memcpy((void *)arg, &np, sizeof(np));
+                    return 0;
+                }
+            }
+        }
+        return -ENOTTY;
+    }
+}

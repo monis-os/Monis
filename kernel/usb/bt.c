@@ -20,6 +20,7 @@
 #include "arch.h"
 #include "hw.h"
 #include "smp.h"
+#include <monis/abi.h>
 
 #define MAX_BT_DEVS     4
 #define MAX_BT_PEERS    16
@@ -29,7 +30,10 @@
 /* HCI Command Opcodes (OGF << 10 | OCF) */
 #define HCI_OP_INQUIRY                  0x0401
 #define HCI_OP_INQUIRY_CANCEL           0x0402
+#define HCI_OP_CREATE_CONN              0x0405
+#define HCI_OP_DISCONNECT               0x0406
 #define HCI_OP_RESET                    0x0C03
+#define HCI_OP_INTEL_READ_VERSION       0xFC05
 #define HCI_OP_SET_EVENT_MASK           0x0C01
 #define HCI_OP_WRITE_LOCAL_NAME         0x0C13
 #define HCI_OP_READ_LOCAL_NAME          0x0C14
@@ -98,6 +102,8 @@ static const struct bt_usb_id bt_id_table[] = {
 
 struct bt_peer {
     bool valid;
+    bool connected;
+    uint16_t handle;
     uint8_t bdaddr[6];
     uint32_t cod;               /* Class of Device */
     int8_t rssi;
@@ -259,6 +265,27 @@ static void bt_handle_event(struct bt_adapter *ad, const uint8_t *pkt, int len)
         ad->cmd_done = true;
     } else if (ev == HCI_EV_INQUIRY_COMPLETE) {
         ad->scanning = false;
+    } else if (ev == HCI_EV_CONN_COMPLETE && plen >= 11) {
+        uint8_t status = p[0];
+        uint16_t handle = (uint16_t)p[1] | ((uint16_t)p[2] << 8);
+        if (status == 0) {
+            bt_record_peer(p + 3, 0, 0, NULL);
+            for (int i = 0; i < MAX_BT_PEERS; i++) {
+                if (bt_peers[i].valid && memcmp(bt_peers[i].bdaddr, p + 3, 6) == 0) {
+                    bt_peers[i].connected = true;
+                    bt_peers[i].handle = handle;
+                    break;
+                }
+            }
+        }
+    } else if (ev == HCI_EV_DISCONN_COMPLETE && plen >= 4) {
+        uint16_t handle = (uint16_t)p[1] | ((uint16_t)p[2] << 8);
+        for (int i = 0; i < MAX_BT_PEERS; i++) {
+            if (bt_peers[i].valid && bt_peers[i].handle == handle) {
+                bt_peers[i].connected = false;
+                bt_peers[i].handle = 0;
+            }
+        }
     } else if (ev == HCI_EV_INQUIRY_RESULT && plen >= 15) {
         uint8_t nresp = p[0];
         for (uint8_t i = 0; i < nresp && 1 + (i + 1) * 14 <= plen; i++) {
@@ -450,6 +477,8 @@ int bt_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_evt, uint8_t e
     }
 
     /* Standard HCI bring-up sequence */
+    if (d->vendor == 0x8087)
+        bt_hci_cmd(ad, HCI_OP_INTEL_READ_VERSION, NULL, 0);
     bt_hci_cmd(ad, HCI_OP_RESET, NULL, 0);
     bt_hci_cmd(ad, HCI_OP_READ_LOCAL_VERSION, NULL, 0);
     bt_hci_cmd(ad, HCI_OP_READ_BD_ADDR, NULL, 0);
@@ -488,4 +517,92 @@ void bt_detach(struct usb_dev *d)
 void bt_init(void)
 {
     bt_publish();
+}
+
+int bt_ctl(int op, void *arg, size_t count)
+{
+    bt_drain();
+    struct bt_adapter *ad = NULL;
+    for (int i = 0; i < MAX_BT_DEVS; i++) {
+        if (bt_devs[i].active) {
+            ad = &bt_devs[i];
+            break;
+        }
+    }
+    if (op == BT_STATUS) {
+        struct bt_status *st = arg;
+        if (!st)
+            return -EINVAL;
+        memset(st, 0, sizeof(*st));
+        if (ad) {
+            st->active = 1;
+            st->scanning = ad->scanning ? 1 : 0;
+            memcpy(st->bdaddr, ad->bdaddr, 6);
+            strlcpy(st->name, ad->local_name[0] ? ad->local_name : "Monis-BT", sizeof(st->name));
+            strlcpy(st->chip, ad->chip_name ? ad->chip_name : "USB Bluetooth", sizeof(st->chip));
+        } else {
+            strlcpy(st->name, "Monis-BT", sizeof(st->name));
+            strlcpy(st->chip, "No USB BT controller", sizeof(st->chip));
+        }
+        for (int i = 0; i < MAX_BT_PEERS; i++)
+            if (bt_peers[i].valid)
+                st->npeers++;
+        return 0;
+    }
+    if (op == BT_RESULTS) {
+        struct bt_peer_info *out = arg;
+        if (!out || count == 0)
+            return 0;
+        size_t n = 0;
+        for (int i = 0; i < MAX_BT_PEERS && n < count; i++) {
+            if (!bt_peers[i].valid)
+                continue;
+            memset(&out[n], 0, sizeof(out[n]));
+            memcpy(out[n].bdaddr, bt_peers[i].bdaddr, 6);
+            out[n].rssi = bt_peers[i].rssi;
+            out[n].connected = bt_peers[i].connected ? 1 : 0;
+            out[n].cod = bt_peers[i].cod;
+            strlcpy(out[n].name, bt_peers[i].name, sizeof(out[n].name));
+            n++;
+        }
+        return (int)n;
+    }
+    if (!ad)
+        return -ENODEV;
+    if (op == BT_SCAN) {
+        static const uint8_t inq_params[5] = { 0x33, 0x8B, 0x9E, 4, 0 }; /* GIAC, ~5.12s */
+        ad->scanning = true;
+        int rc = bt_hci_cmd(ad, HCI_OP_INQUIRY, inq_params, sizeof(inq_params));
+        if (rc < 0)
+            ad->scanning = false;
+        bt_publish();
+        return rc < 0 ? -EIO : 0;
+    }
+    if (op == BT_CONNECT) {
+        const uint8_t *bd = arg;
+        if (!bd)
+            return -EINVAL;
+        uint8_t params[13];
+        memset(params, 0, sizeof(params));
+        memcpy(params, bd, 6);
+        params[6] = 0x18; /* DM1 | DH1 | DM3 | DH3 | DM5 | DH5 */
+        params[7] = 0xCC;
+        params[12] = 0x01; /* allow role switch */
+        return bt_hci_cmd(ad, HCI_OP_CREATE_CONN, params, sizeof(params)) < 0 ? -EIO : 0;
+    }
+    if (op == BT_DISCONNECT) {
+        const uint8_t *bd = arg;
+        for (int i = 0; i < MAX_BT_PEERS; i++) {
+            if (bt_peers[i].valid && bt_peers[i].connected &&
+                (!bd || memcmp(bt_peers[i].bdaddr, bd, 6) == 0)) {
+                uint8_t params[3];
+                params[0] = (uint8_t)(bt_peers[i].handle & 0xFF);
+                params[1] = (uint8_t)(bt_peers[i].handle >> 8);
+                params[2] = 0x13; /* Remote User Terminated Connection */
+                return bt_hci_cmd(ad, HCI_OP_DISCONNECT, params, sizeof(params)) < 0 ? -EIO : 0;
+            }
+        }
+        return -ENOENT;
+    }
+    return -EINVAL;
 }

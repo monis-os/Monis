@@ -40,3 +40,9 @@ int64_t pty_ioctl(struct file *f, uint64_t req, uint64_t arg);
 struct file *snd_open(const char *path, int flags, int *err);  /* NULL with *err == 0: not an ALSA path */
 bool snd_is(const struct file *f);
 int64_t snd_ioctl(struct file *f, uint64_t req, uint64_t arg);
+
+/* DRM /dev/dri/card0 foundation (linux_ext.c) */
+void dri_dev_init(void);
+struct file *dri_open(const char *path, int flags, int *err);
+bool dri_is(const struct file *f);
+int64_t dri_ioctl(struct file *f, uint64_t req, uint64_t arg);

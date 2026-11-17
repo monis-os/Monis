@@ -30,6 +30,29 @@ LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack --build-id=n
 
 KERNEL_SRC := $(sort $(shell find kernel -name '*.c' -o -name '*.asm'))
 KERNEL_OBJ := $(KERNEL_SRC:%=$(B)/%.o)
+
+IWL_FILES  := iwl-io.c iwl-drv.c iwl-debug.c iwl-eeprom-read.c iwl-eeprom-parse.c \
+              iwl-phy-db.c iwl-nvm-parse.c pcie/drv.c pcie/rx.c pcie/tx.c pcie/trans.c \
+              pcie/ctxt-info.c pcie/ctxt-info-gen3.c pcie/trans-gen2.c pcie/tx-gen2.c \
+              cfg/7000.c cfg/8000.c cfg/9000.c cfg/22000.c cfg/ax210.c cfg/bz.c cfg/sc.c \
+              iwl-dbg-tlv.c iwl-trans.c queue/tx.c fw/img.c fw/notif-wait.c fw/rs.c \
+              fw/dbg.c fw/pnvm.c fw/dump.c fw/paging.c fw/smem.c fw/init.c \
+              mvm/fw.c mvm/mac80211.c mvm/nvm.c mvm/ops.c mvm/phy-ctxt.c mvm/mac-ctxt.c \
+              mvm/utils.c mvm/rx.c mvm/rxmq.c mvm/tx.c mvm/binding.c mvm/quota.c \
+              mvm/sta.c mvm/sf.c mvm/scan.c mvm/time-event.c mvm/rs.c mvm/rs-fw.c \
+              mvm/power.c mvm/coex.c mvm/tt.c mvm/offloading.c mvm/tdls.c \
+              mvm/ftm-responder.c mvm/ftm-initiator.c mvm/rfi.c mvm/mld-key.c \
+              mvm/mld-mac.c mvm/link.c mvm/mld-sta.c mvm/mld-mac80211.c mvm/ptp.c \
+              mvm/time-sync.c
+IWL_SRC    := $(IWL_FILES:%=third_party/linux-iwlwifi/%)
+IWL_OBJ    := $(IWL_SRC:%=$(B)/%.o)
+IWL_CFLAGS := $(BASE_CFLAGS) -g -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse -mno-sse2 -mno-80387 \
+              -fno-omit-frame-pointer -D__KERNEL__ -DLINUXKPI \
+              -include kernel/linuxkpi/include/linux/kconfig.h \
+              -Ikernel/linuxkpi/include -Ithird_party/linux-iwlwifi \
+              -Wno-unused-function -Wno-unused-variable -Wno-implicit-fallthrough \
+              -Wno-address-of-packed-member -Wno-missing-field-initializers \
+              -Wno-pointer-sign -Wno-override-init -Wno-address
 LIBC_SRC   := $(sort $(wildcard user/libc/*.c))
 GEN        := $(B)/gen
 SHARED_SRC := $(sort $(wildcard shared/*.c))
@@ -164,7 +187,7 @@ NETSURF_SRC    := $(filter-out third_party/libutf8proc/src/utf8proc_data.c \
                      third_party/expat/lib/xmltok_impl.c \
                      third_party/expat/lib/xmltok_ns.c \
                      third_party/expat/lib/xcsinc.c, \
-                     $(filter-out third_party/netsurf/% third_party/netsurf-shim/% third_party/ns311/%, \
+                     $(filter-out third_party/netsurf/% third_party/netsurf-shim/% third_party/ns311/% third_party/linux-iwlwifi/%, \
                        $(sort $(shell find third_party -name '*.c'))))
 NETSURF_OBJ    := $(NETSURF_SRC:%=$(B)/%.o)
 
@@ -457,6 +480,16 @@ ns311: $(B)/ns311/libnetsurf-deps.a $(B)/ns311/libnetsurf-core.a
 # `make build/libnetsurf-core.a`, or via their own rules above).
 all: $(ISO) $(USB_IMG)
 
+$(B)/kernel/linuxkpi/%.c.o: kernel/linuxkpi/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $<"
+> @$(CC) $(IWL_CFLAGS) -c $< -o $@
+
+$(B)/third_party/linux-iwlwifi/%.c.o: third_party/linux-iwlwifi/%.c
+> @mkdir -p $(@D)
+> @echo "  CC      $<"
+> @$(CC) $(IWL_CFLAGS) -c $< -o $@
+
 $(B)/kernel/%.c.o: kernel/%.c
 > @mkdir -p $(@D)
 > @echo "  CC      $<"
@@ -531,9 +564,9 @@ $(B)/vdso.so: user/vdso/vdso.c user/vdso/vdso.lds user/vdso/vdso.ver kernel/incl
 
 $(B)/kernel/arch/vdso_blob.asm.o: $(B)/vdso.so
 
-$(B)/monis.elf: $(KERNEL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ) kernel/linker.ld
+$(B)/monis.elf: $(KERNEL_OBJ) $(IWL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ) kernel/linker.ld
 > @echo "  LD      $@"
-> @$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ)
+> @$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(IWL_OBJ) $(KSHARED_OBJ) $(KCRYPTO_OBJ)
 
 $(B)/user/%.c.o: user/%.c
 > @mkdir -p $(@D)
@@ -565,7 +598,7 @@ third_party/linux-bin/smpstress: third_party/linux-bin/smpstress.c
 > @echo "  CC      $@"
 > @$(CC) -static -O2 -pthread -o $@ $<
 
-$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress $(shell find third_party/linux-sysroot -type f 2>/dev/null) $(wildcard third_party/iwlwifi-fw/LICENCE*) $(IWL_FW)
+$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress third_party/linux-bin/drmtest third_party/linux-bin/egltest $(shell find third_party/linux-sysroot -type f 2>/dev/null) $(wildcard third_party/iwlwifi-fw/LICENCE*) $(IWL_FW)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin $(B)/rootfs/lib/firmware
@@ -586,6 +619,8 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 > @cp third_party/linux-bin/sigtest $(B)/rootfs/linux/bin/sigtest
 > @cp third_party/linux-bin/gstest $(B)/rootfs/linux/bin/gstest
 > @cp third_party/linux-bin/smpstress $(B)/rootfs/linux/bin/smpstress
+> @cp third_party/linux-bin/drmtest $(B)/rootfs/linux/bin/drmtest
+> @cp third_party/linux-bin/egltest $(B)/rootfs/linux/bin/egltest
 > @cp third_party/linux-bin/dyn-hello $(B)/rootfs/linux/bin/dyn-hello
 > @cp third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 $(B)/rootfs/linux/bin/
 > @if [ -d third_party/linux-sysroot ]; then cp -r third_party/linux-sysroot/. $(B)/rootfs/linux/; fi
@@ -865,7 +900,7 @@ ff-k52jc: $(B)/monis-usb-$(FF_OPTS).img
 clean:
 > rm -rf $(B)
 
--include $(KERNEL_OBJ:.o=.d) $(LIBC_OBJ:.o=.d) $(PROGS:%=$(B)/user/bin/%.c.d) $(KSHARED_OBJ:.o=.d) $(LIBGUI_OBJ:.o=.d) $(NETSURF_OBJ:.o=.d) $(NETSURF_CORE_OBJ:.o=.d) $(NSBROWSER_OBJ:.o=.d) $(NS311_OBJ:.o=.d) $(NS311_CORE_OBJ:.o=.d)
+-include $(KERNEL_OBJ:.o=.d) $(IWL_OBJ:.o=.d) $(LIBC_OBJ:.o=.d) $(PROGS:%=$(B)/user/bin/%.c.d) $(KSHARED_OBJ:.o=.d) $(LIBGUI_OBJ:.o=.d) $(NETSURF_OBJ:.o=.d) $(NETSURF_CORE_OBJ:.o=.d) $(NSBROWSER_OBJ:.o=.d) $(NS311_OBJ:.o=.d) $(NS311_CORE_OBJ:.o=.d)
 
 # WP-292: host test of the autosave scheduling policy
 test-psched:

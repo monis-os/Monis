@@ -284,6 +284,8 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     else
         xhci_init_all();                /* WP-233 */
     bt_init();                          /* WP-304: USB Bluetooth HCI subsystem (/proc/bluetooth) */
+    extern void drm_init(void);
+    drm_init();                         /* LinuxKPI DRM/KMS/GEM (/dev/dri/card0, /proc/dri) */
     usb_publish();
     persist_init();
     gui_bootscreen(650);

@@ -15,6 +15,7 @@
 #include "audio.h"
 #include "linux.h"
 #include "wcl.h"
+#include "usb.h"
 #include <monis/tz.h>
 #include <monis/i18n.h>
 #include <monis/keymap.h>
@@ -769,6 +770,40 @@ SYSCALL(sys_wifi)
     return r;
 }
 
+SYSCALL(sys_bt)
+{
+    int op = (int)a1;
+    if (op == BT_STATUS) {
+        struct bt_status st;
+        if (!uok(a2, sizeof(st), true))
+            return -EFAULT;
+        int r = bt_ctl(op, &st, 1);
+        if (!r)
+            memcpy((void *)a2, &st, sizeof(st));
+        return r;
+    }
+    if (op == BT_RESULTS) {
+        size_t n = MIN((size_t)a3, (size_t)16);
+        if (!n)
+            return 0;
+        if (!uok(a2, n * sizeof(struct bt_peer_info), true))
+            return -EFAULT;
+        struct bt_peer_info list[16];
+        int r = bt_ctl(op, list, n);
+        if (r > 0)
+            memcpy((void *)a2, list, (size_t)r * sizeof(struct bt_peer_info));
+        return r;
+    }
+    if (op == BT_CONNECT || (op == BT_DISCONNECT && a2 != 0)) {
+        uint8_t bd[6];
+        if (!uok(a2, 6, false))
+            return -EFAULT;
+        memcpy(bd, (const void *)a2, 6);
+        return bt_ctl(op, bd, 6);
+    }
+    return bt_ctl(op, NULL, 0);
+}
+
 SYSCALL(sys_audio)
 {
     switch (a1) {
@@ -849,7 +884,7 @@ static const syscall_fn syscall_table[NR_SYSCALLS] = {
     [SYS_SENDTO] = sys_sendto,     [SYS_RECVFROM] = sys_recvfrom, [SYS_NETINFO] = sys_netinfo,
     [SYS_SOCKOPT] = sys_sockopt,   [SYS_WIFI] = sys_wifi,
     [SYS_AUDIO] = sys_audio,
-    [SYS_SETTIME] = sys_settime,   [SYS_TZ] = sys_tz,
+    [SYS_SETTIME] = sys_settime,   [SYS_TZ] = sys_tz,             [SYS_BT] = sys_bt,
 };
 
 void syscall_dispatch(struct regs *r)

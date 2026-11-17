@@ -143,6 +143,36 @@ uint64_t pmm_alloc(void)
     return p;
 }
 
+uint64_t pmm_alloc_contig(size_t npages)
+{
+    if (npages == 0) npages = 1;
+    if (npages == 1) return pmm_alloc_zero();
+    uint64_t fl = spin_lock_irqsave(&pmm_lock);
+    uint64_t run = 0;
+    uint64_t start_pfn = 0;
+    uint64_t found = 0;
+    for (uint64_t pfn = 0x100000 / PAGE_SIZE; pfn < max_pfn; pfn++) {
+        if (!frame_used(pfn)) {
+            if (run == 0) start_pfn = pfn;
+            if (++run == npages) {
+                for (uint64_t j = 0; j < npages; j++) {
+                    frame_set(start_pfn + j);
+                    free_count--;
+                    __atomic_store_n(&pages[start_pfn + j].refs, 1, __ATOMIC_RELEASE);
+                }
+                found = start_pfn * PAGE_SIZE;
+                break;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    spin_unlock_irqrestore(&pmm_lock, fl);
+    if (found)
+        memset(P2V(found), 0, npages * PAGE_SIZE);
+    return found;
+}
+
 static uint64_t pmm_alloc_scan(void)
 {
     uint64_t start = hint >> 3;

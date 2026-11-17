@@ -20,6 +20,7 @@
 void pmm_init(void);
 uint64_t pmm_alloc(void);          /* physical address, 0 when out of memory */
 uint64_t pmm_alloc_zero(void);
+uint64_t pmm_alloc_contig(size_t npages);
 void pmm_free(uint64_t phys);
 uint64_t pmm_total_pages(void);
 uint64_t pmm_free_pages(void);

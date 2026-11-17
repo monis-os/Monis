@@ -440,6 +440,8 @@ static void open_entry(struct ui *ui, int idx)
         spawn("/bin/imgview", full);
     } else if (e->kind == K_DOC || e->kind == K_CODE || e->kind == K_FILE) {
         spawn("/bin/notes", full);
+    } else if (ext_in(ex, "exe")) {
+        spawn("/bin/wclctl", full);
     } else if (e->kind == K_EXEC) {
         spawn(full, NULL);
     } else {

@@ -132,3 +132,4 @@ void bt_detach(struct usb_dev *d);
 void bt_drain(void);
 void bt_publish(void);
 void bt_init(void);
+int bt_ctl(int op, void *arg, size_t count);

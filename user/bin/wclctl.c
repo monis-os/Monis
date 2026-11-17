@@ -363,6 +363,42 @@ static int run_stage3_demo(void)
     return (code_out == 88) ? 0 : 5;
 }
 
+static int exec_exe_seamless(const char *path, char *const extra_argv[])
+{
+    const char *wine_bin = NULL;
+    if (access("/linux/usr/bin/wine64", 0) == 0)
+        wine_bin = "/linux/usr/bin/wine64";
+    else if (access("/linux/usr/bin/wine", 0) == 0)
+        wine_bin = "/linux/usr/bin/wine";
+
+    int pid = fork();
+    if (pid == 0) {
+        if (wine_bin) {
+            mkdir("/home/.wine", 0755);
+            char *wargv[16];
+            int n = 0;
+            wargv[n++] = (char *)wine_bin;
+            wargv[n++] = (char *)path;
+            for (int i = 0; extra_argv && extra_argv[i] && n < 15; i++)
+                wargv[n++] = extra_argv[i];
+            wargv[n] = NULL;
+            execv(wine_bin, wargv);
+        }
+        char *rargv[16];
+        int n = 0;
+        rargv[n++] = (char *)path;
+        for (int i = 0; extra_argv && extra_argv[i] && n < 15; i++)
+            rargv[n++] = extra_argv[i];
+        rargv[n] = NULL;
+        execv(path, rargv);
+        printf("wclctl: cannot execute %s\n", path);
+        _exit(127);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return (status > 255) ? WEXITSTATUS(status) : status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && strcmp(argv[1], "--selftest") == 0) {
@@ -373,16 +409,48 @@ int main(int argc, char **argv)
             show_status();
         return r;
     }
-    if (argc >= 2 && argv[1][0] != '-') {
-        int pid = fork();
-        if (pid == 0) {
-            execv(argv[1], &argv[1]);
-            printf("wclctl: cannot execute %s\n", argv[1]);
-            _exit(127);
+    if (argc >= 3 && strcmp(argv[1], "install") == 0) {
+        const char *src = argv[2];
+        const char *base = strrchr(src, '/');
+        base = base ? base + 1 : src;
+        mkdir("/home/.wcl", 0755);
+        mkdir("/home/.wcl/Program Files", 0755);
+        mkdir("/home/.wcl/AppData", 0755);
+        mkdir("/home/Desktop", 0755);
+        char dst[512];
+        snprintf(dst, sizeof(dst), "/home/.wcl/Program Files/%s", base);
+        int in_fd = open(src, O_RDONLY);
+        if (in_fd < 0) {
+            printf("wclctl: cannot open %s\n", src);
+            return 1;
         }
-        int status = 0;
-        waitpid(pid, &status, 0);
-        return (status > 255) ? WEXITSTATUS(status) : status;
+        int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+        if (out_fd < 0) {
+            close(in_fd);
+            printf("wclctl: cannot create %s\n", dst);
+            return 1;
+        }
+        char buf[4096];
+        ssize_t n;
+        while ((n = read(in_fd, buf, sizeof(buf))) > 0)
+            write(out_fd, buf, (size_t)n);
+        close(in_fd);
+        close(out_fd);
+        char desk[512];
+        snprintf(desk, sizeof(desk), "/home/Desktop/%s", base);
+        int dfd = open(desk, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+        if (dfd >= 0) {
+            in_fd = open(dst, O_RDONLY);
+            while (in_fd >= 0 && (n = read(in_fd, buf, sizeof(buf))) > 0)
+                write(dfd, buf, (size_t)n);
+            if (in_fd >= 0) close(in_fd);
+            close(dfd);
+        }
+        printf("wclctl: installed %s -> %s (and Desktop)\n", src, dst);
+        return exec_exe_seamless(dst, NULL);
+    }
+    if (argc >= 2 && argv[1][0] != '-') {
+        return exec_exe_seamless(argv[1], argc > 2 ? &argv[2] : NULL);
     }
     return show_status();
 }

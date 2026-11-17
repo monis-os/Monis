@@ -218,3 +218,41 @@ bool lx_mem_syscall(struct regs *r, int64_t *ret)
         return false;
     }
 }
+
+int monis_prime_export_shm(struct shm *shm, int cloexec)
+{
+    if (!shm)
+        return -EINVAL;
+    struct memfd *m = kzalloc(sizeof *m);
+    struct file *f = kzalloc(sizeof *f);
+    if (!m || !f) {
+        kfree(m);
+        kfree(f);
+        return -ENOMEM;
+    }
+    shm_ref(shm);
+    m->shm = shm;
+    f->fops = &memfd_fops;
+    f->priv = m;
+    f->refs = 1;
+    f->flags = O_RDWR;
+    int fd = lx_install_fd(f, cloexec ? 1 : 0);
+    if (fd < 0) {
+        shm_unref(shm);
+        kfree(m);
+        kfree(f);
+    }
+    return fd;
+}
+
+struct shm *monis_prime_import_fd(int fd)
+{
+    struct file *f = lx_getf(fd);
+    if (!f)
+        return NULL;
+    struct shm *s = (f->fops && f->fops->get_shm) ? f->fops->get_shm(f) : NULL;
+    if (s)
+        shm_ref(s);
+    file_close(f);
+    return s;
+}

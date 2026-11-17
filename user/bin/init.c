@@ -103,6 +103,14 @@ int main(void)
          * private bridge syscalls) running so Linux GUI apps can open windows. */
         pid_t wl = -1;
         int wl_starts = 0;
+        /* First-boot / Live USB Setup screen (non-blocking; user can pick Live Desktop or Install) */
+        if (access("/home/.monis_installed", 0) < 0 && access("/tmp/.monis_live", 0) < 0 &&
+            access("/bin/setup", 0) == 0 && fork() == 0) {
+            setpgid(0, 0);
+            char *sargs[] = { "/bin/setup", NULL };
+            execv(sargs[0], sargs);
+            _exit(127);
+        }
         /* WP-226: warm the page cache with Firefox's first files (waits, then reads politely) */
         if (fork() == 0) {
             setpgid(0, 0);

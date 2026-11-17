@@ -159,6 +159,9 @@ struct file *lx_open(const char *path, int flags, int *err)
     pf = snd_open(path, flags, err);
     if (pf || *err)
         return pf;
+    pf = dri_open(path, flags, err);
+    if (pf || *err)
+        return pf;
     char ov[PATH_MAX];
     if (linux_overlay_path(path, ov, sizeof ov)) {
         struct file *f = vfs_open(ov, flags, err);
@@ -315,6 +318,8 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
             }
             shm = f->fops->get_shm(f);
             shm_ref(shm);
+            if (dri_is(f))
+                off = 0; /* DRM MAP_DUMB offset is a GEM cookie, not an offset inside shm */
         } else if (f->ino && f->ino->shm) {
             if (!shared) {
                 file_close(f);
@@ -801,6 +806,7 @@ void linux_syscall(struct regs *r)
         if (!f) { ret = -EBADF; break; }
         if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); file_close(f); break; }
         if (snd_is(f)) { ret = snd_ioctl(f, a2, a3); file_close(f); break; }
+        if (dri_is(f)) { ret = dri_ioctl(f, a2, a3); file_close(f); break; }
         if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); file_close(f); break; }
         if (unix_is(f) && (a2 == 0x541B || a2 == 0x5421)) {   /* FIONREAD / FIONBIO */
             if (!lok(a3, 4, a2 == 0x541B)) { file_close(f); ret = -EFAULT; break; }

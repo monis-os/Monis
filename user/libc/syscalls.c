@@ -335,6 +335,11 @@ int wifi(int op, void *arg, int count)
     return (int)check(SC3(SYS_WIFI, op, arg, count));
 }
 
+int bt_sys(int op, void *arg, int count)
+{
+    return (int)check(SC3(SYS_BT, op, arg, count));
+}
+
 long audio(int op, long arg, long count)
 {
     return (long)check(SC3(SYS_AUDIO, op, arg, count));

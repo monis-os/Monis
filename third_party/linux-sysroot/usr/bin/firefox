@@ -1,4 +1,4 @@
-#!/linux/bin/bash
+#!/bin/sh
 # Monis launcher for Firefox ESR (WP-209). Software rendering, no sandbox, one content process.
 FF=/linux/opt/firefox
 export HOME=/home

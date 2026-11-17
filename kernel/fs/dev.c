@@ -66,5 +66,7 @@ void dev_init(void)
     }
     vfs_create("/dev/kmsg", S_IFCHR | 0644, &kmsg_ops, &err);
     snd_dev_init();
+    extern void dri_dev_init(void);
+    dri_dev_init();
     rng_state ^= rdtsc();
 }

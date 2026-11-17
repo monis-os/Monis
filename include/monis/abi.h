@@ -72,7 +72,8 @@
 #define TZ_BY_WORLDTIME 4
 #define TZ_BY_IPWHO     5
 #define TZ_BY_IPAPICOM  6
-#define NR_SYSCALLS   52
+#define SYS_BT          52  /* bt(op, arg, count): Bluetooth HCI control              */
+#define NR_SYSCALLS   53
 
 /* errno values (Linux numbering) */
 #define EPERM         1
@@ -424,6 +425,30 @@ struct wifi_status {
     char     message[80];    /* what happened last, for people */
     char     chip[32];
     char     counters[640];  /* data path counters, newline separated lines, for `wifi status` */
+};
+
+/* Bluetooth (SYS_BT) */
+#define BT_STATUS       1   /* arg: struct bt_status *                   */
+#define BT_SCAN         2   /* start HCI Inquiry scan                    */
+#define BT_RESULTS      3   /* arg: struct bt_peer_info[count]           */
+#define BT_CONNECT      4   /* arg: uint8_t bdaddr[6]                    */
+#define BT_DISCONNECT   5   /* arg: uint8_t bdaddr[6] or NULL            */
+
+struct bt_status {
+    uint8_t  active;
+    uint8_t  scanning;
+    uint8_t  bdaddr[6];
+    char     name[32];
+    char     chip[48];
+    uint32_t npeers;
+};
+
+struct bt_peer_info {
+    uint8_t  bdaddr[6];
+    int8_t   rssi;
+    uint8_t  connected;
+    uint32_t cod;
+    char     name[48];
 };
 
 struct wifi_connect {

@@ -26,6 +26,11 @@ SECTIONS
     .rodata ALIGN(4K) : AT(ADDR(.rodata) - KERNEL_VMA) {
         *(.rodata .rodata.*)
     }
+    .lkpi_init ALIGN(8) : AT(ADDR(.lkpi_init) - KERNEL_VMA) {
+        __lkpi_init_start = .;
+        KEEP(*(.lkpi_init))
+        __lkpi_init_end = .;
+    }
     .data ALIGN(4K) : AT(ADDR(.data) - KERNEL_VMA) {
         *(.data .data.*)
     }

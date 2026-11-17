@@ -1,6 +1,6 @@
-/* 802.11 station on top of the AR9285 hardware layer: scanning, open-system
+/* 802.11 station on top of the Wi-Fi hardware layer (iwl_* interface): scanning, open-system
  * authentication, association, the WPA2-PSK 4-way handshake (and group key
- * updates) and CCMP in software. Frames move through polled DMA rings; all
+ * updates) and CCMP in software. Frames move through the driver; all
  * of it runs from net_poll() on the timer tick and from the wifi system call,
  * both with interrupts off. Data frames become Ethernet frames for net.c. */
 #include "net.h"
@@ -8,7 +8,6 @@
 #include "hw.h"
 #include "lib.h"
 #include "arch.h"
-#include "ar9285.h"
 #include "../iwlwifi/iwl.h"
 static bool use_iwl;
 #include <crypto.h>
@@ -19,8 +18,6 @@ static bool use_iwl;
 #include "wifi_sup.h"
 #include "persist.h"
 
-#define NRX     40                  /* 40 descriptors of 96 bytes fit in one page */
-#define NTX     40
 #define BUFSZ   2048
 #define MAX_BSS 32
 #define SCAN_DWELL 150              /* ms per channel, counted after the retune: > 1 beacon interval (102.4 ms) */
@@ -77,15 +74,12 @@ struct bss {
 
 enum { S_IDLE, S_SCAN, S_AUTH, S_ASSOC, S_KEYS, S_UP };
 
-static struct ar9285 hw;
+static struct {
+    uint8_t mac[6];
+    uint32_t rx_frames;
+    uint32_t tx_tries, tx_ok;
+} hw;
 static bool present;
-static struct ar_desc *rxd, *txd;
-static uint64_t rxd_phys, txd_phys;
-static uint8_t *rxbuf[NRX], *txbuf[NTX];
-static uint64_t rxbuf_phys[NRX], txbuf_phys[NTX];
-static unsigned rx_next;
-static unsigned tx_head, tx_hw_end, tx_tail;   /* [head, hw_end) with the chip, [hw_end, tail) waiting */
-static uint64_t last_rx_tick;
 
 static struct bss bsses[MAX_BSS];
 static int nbss;
@@ -120,15 +114,14 @@ static struct {
 } cnt;
 static bool rx_pn_reset_pending;
 static bool tx_next_data;                       /* the frame tx_frame() is about to queue is a data frame */
-static bool txd_data[NTX];
 static uint8_t rsn_ie[22];
 
 /* rate control over the rates both sides support */
-static const struct { uint8_t code, ieee; uint16_t kbps; } rates[] = {
-    { AR_RATE_1M, 2, 1000 }, { AR_RATE_2M, 4, 2000 }, { AR_RATE_5_5M, 11, 5500 },
-    { AR_RATE_6M, 12, 6000 }, { AR_RATE_11M, 22, 11000 }, { AR_RATE_12M, 24, 12000 },
-    { AR_RATE_18M, 36, 18000 }, { AR_RATE_24M, 48, 24000 }, { AR_RATE_36M, 72, 36000 },
-    { AR_RATE_48M, 96, 48000 }, { AR_RATE_54M, 108, 54000 },
+static const struct { uint8_t ieee; uint16_t kbps; } rates[] = {
+    { 2, 1000 }, { 4, 2000 }, { 11, 5500 },
+    { 12, 6000 }, { 22, 11000 }, { 24, 12000 },
+    { 36, 18000 }, { 48, 24000 }, { 72, 36000 },
+    { 96, 48000 }, { 108, 54000 },
 };
 static bool rate_ok[ARRAY_SIZE(rates)];
 static int rate_idx, rate_fail, rate_good;
@@ -145,8 +138,6 @@ static unsigned auto_tries;
 static uint64_t auto_at;                       /* when the next automatic attempt starts (0 = none) */
 static unsigned lk_tx_fail, lk_dec_fail, lk_probe_ack, lk_deauth, lk_assoc_ok;
 static bool tx_next_probe;
-static bool txd_probe[NTX];
-static unsigned tx_fail_run;
 
 #define WLOG_LINES 64
 #define WLOG_W     100
@@ -213,11 +204,6 @@ static void set_state(int s, const char *msg)
      * the "Wi-Fi connected" sound plays (user connects only, 10 minute debounce). */
 }
 
-static int freq_of(int ch)
-{
-    return ch == 14 ? 2484 : 2407 + 5 * ch;
-}
-
 static uint16_t be16(const uint8_t *p)
 {
     return (uint16_t)(p[0] << 8 | p[1]);
@@ -235,138 +221,26 @@ static void random_bytes(uint8_t *p, size_t n)
         p[i] = (uint8_t)(net_random() >> 8);
 }
 
-/* ---- DMA rings ---- */
-
-static uint32_t rxd_addr(unsigned i) { return (uint32_t)(rxd_phys + i * sizeof(struct ar_desc)); }
-static uint32_t txd_addr(unsigned i) { return (uint32_t)(txd_phys + i * sizeof(struct ar_desc)); }
-
-/* after every chip reset: all receive descriptors armed in a circle, transmit ring empty */
-static void rings_start(void)
-{
-    for (unsigned i = 0; i < NRX; i++)
-        ar9285_rx_desc_init(&rxd[i], rxd_addr((i + 1) % NRX), (uint32_t)rxbuf_phys[i], BUFSZ);
-    rx_next = 0;
-    tx_head = tx_hw_end = tx_tail = 0;
-    ar9285_rx_start(&hw, rxd_addr(0));
-    last_rx_tick = timer_ticks();
-}
-
 static bool tune(int ch)
 {
-    if (use_iwl)
-        return iwl_tune_channel((uint8_t)ch, cur.bssid) == 0;
-    if (ar9285_reset(&hw, freq_of(ch)) < 0) {
-        kprintf("wifi: reset to channel %d failed: %s\n", ch, hw.err);
-        return false;
-    }
-    rings_start();
-    return true;
-}
-
-static void tx_kick(void)
-{
-    if (tx_head != tx_hw_end || tx_hw_end == tx_tail || ar9285_tx_busy(&hw))
-        return;
-    unsigned first = tx_hw_end;
-    for (unsigned i = tx_hw_end; i != tx_tail; i = (i + 1) % NTX) {
-        unsigned next = (i + 1) % NTX;
-        txd[i].link = next == tx_tail ? 0 : txd_addr(next);
-    }
-    tx_hw_end = tx_tail;
-    __asm__ volatile("" ::: "memory");
-    ar9285_tx_start(&hw, txd_addr(first));
-}
-
-static void rate_feedback(bool acked)
-{
-    if (acked) {
-        rate_fail = 0;
-        if (++rate_good >= 30) {
-            rate_good = 0;
-            for (int i = rate_idx + 1; i < (int)ARRAY_SIZE(rates); i++)
-                if (rate_ok[i]) {
-                    rate_idx = i;
-                    break;
-                }
-        }
-    } else {
-        rate_good = 0;
-        if (++rate_fail >= 3) {
-            rate_fail = 0;
-            for (int i = rate_idx - 1; i >= 0; i--)
-                if (rate_ok[i]) {
-                    rate_idx = i;
-                    break;
-                }
-        }
-    }
-}
-
-static void tx_reap(void)
-{
-    while (tx_head != tx_hw_end) {
-        int acked;
-        if (!ar9285_tx_desc_done(&txd[tx_head], &acked))
-            break;
-        if (acked)
-            hw.tx_ok++;
-        if (txd_data[tx_head] && acked)
-            cnt.tx_acked++;
-        if (txd_probe[tx_head] && acked) {
-            lk_probe_ack++;
-            if (state == S_UP)
-                wsup_heard(&sup, false);       /* the AP acknowledged our null frame: it is there */
-        }
-        if ((txd_data[tx_head] || txd_probe[tx_head]) && !acked) {
-            lk_tx_fail++;
-            if (++tx_fail_run == 8)
-                wlog("tx: 8 frames in a row not acked (rate %u kbps)", rates[rate_idx].kbps);
-        } else if (acked) {
-            tx_fail_run = 0;
-        }
-        if (state == S_UP)
-            rate_feedback(acked);
-        tx_head = (tx_head + 1) % NTX;
-    }
-    tx_kick();
+    return iwl_tune_channel((uint8_t)ch, cur.bssid) == 0;
 }
 
 static int tx_frame(const void *frame, size_t len, int rate, bool noack)
 {
+    (void)rate; (void)noack;
     if (len > BUFSZ)
         return -EMSGSIZE;
-    if (use_iwl) {
-        (void)rate; (void)noack;
-        hw.tx_tries++;
-        int rc = iwl_tx_frame(frame, len);
-        if (rc == 0) {
-            hw.tx_ok++;
-            if (tx_next_data)
-                cnt.tx_data++;
-        }
-        tx_next_data = false;
-        tx_next_probe = false;
-        return rc;
-    }
-    tx_reap();
-    unsigned next = (tx_tail + 1) % NTX;
-    if (next == tx_head) {
-        tx_next_data = false;
-        tx_next_probe = false;
-        return -EAGAIN;
-    }
-    memcpy(txbuf[tx_tail], frame, len);
     hw.tx_tries++;
-    txd_data[tx_tail] = tx_next_data;
-    txd_probe[tx_tail] = tx_next_probe;
-    tx_next_probe = false;
-    if (tx_next_data)
-        cnt.tx_data++;
+    int rc = iwl_tx_frame(frame, len);
+    if (rc == 0) {
+        hw.tx_ok++;
+        if (tx_next_data)
+            cnt.tx_data++;
+    }
     tx_next_data = false;
-    ar9285_tx_desc_fill(&txd[tx_tail], (uint32_t)txbuf_phys[tx_tail], (uint32_t)len, rate, noack);
-    tx_tail = next;
-    tx_kick();
-    return 0;
+    tx_next_probe = false;
+    return rc;
 }
 
 /* ---- management frames ---- */
@@ -398,24 +272,13 @@ static size_t put_rates(uint8_t *p)
     return n + sizeof ext;
 }
 
-static void send_probe(void)
-{
-    static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-    uint8_t f[128];
-    size_t n = mgmt_header(f, ST_PROBE_REQ, bcast, bcast);
-    f[n++] = 0;                                /* wildcard SSID */
-    f[n++] = 0;
-    n += put_rates(f + n);
-    tx_frame(f, n, AR_RATE_1M, true);
-}
-
 static void send_auth(void)
 {
     uint8_t f[64];
     size_t n = mgmt_header(f, ST_AUTH, cur.bssid, cur.bssid);
     memset(f + n, 0, 6);                       /* open system, sequence 1, status 0 */
     f[n + 2] = 1;
-    tx_frame(f, n + 6, AR_RATE_1M, false);
+    tx_frame(f, n + 6, 0, false);
 }
 
 static void build_rsn_ie(void)
@@ -449,7 +312,7 @@ static void send_assoc(void)
         memcpy(f + n, rsn_ie, sizeof rsn_ie);
         n += sizeof rsn_ie;
     }
-    tx_frame(f, n, AR_RATE_1M, false);
+    tx_frame(f, n, 0, false);
 }
 
 static void send_deauth(void)
@@ -458,7 +321,7 @@ static void send_deauth(void)
     size_t n = mgmt_header(f, ST_DEAUTH, cur.bssid, cur.bssid);
     f[n++] = 3;                                /* reason: leaving */
     f[n++] = 0;
-    tx_frame(f, n, AR_RATE_1M, false);
+    tx_frame(f, n, 0, false);
 }
 
 /* a directed probe of the AP we are associated with: a null data frame (acked by the AP's MAC) and a
@@ -474,7 +337,7 @@ static void probe_ap(void)
     memcpy(h->a3, cur.bssid, 6);
     h->seq = (uint16_t)((seqno++ & 0xFFF) << 4);
     tx_next_probe = true;
-    tx_frame(f, sizeof *h, AR_RATE_1M, false);
+    tx_frame(f, sizeof *h, 0, false);
     uint8_t g[96];
     size_t n = mgmt_header(g, ST_PROBE_REQ, cur.bssid, cur.bssid);
     size_t sl = strlen(cur.ssid);
@@ -483,7 +346,7 @@ static void probe_ap(void)
     memcpy(g + n, cur.ssid, sl);
     n += sl;
     n += put_rates(g + n);
-    tx_frame(g, n, AR_RATE_1M, false);
+    tx_frame(g, n, 0, false);
 }
 
 /* ---- scanning ---- */
@@ -583,52 +446,7 @@ static void parse_beacon(const struct hdr80211 *h, const uint8_t *body, size_t l
  * photographed screen tells whether the radio hears anything at all. */
 static void debug_line(char *buf, size_t n)
 {
-    if (use_iwl) {
-        ksnprintf(buf, n, "rx %u tx %u/%u (AX201)", hw.rx_frames, hw.tx_ok, hw.tx_tries);
-        return;
-    }
-    int nf = ar9285_read_nf(&hw);
-    const char *cal = hw.last_cal == 0 ? "ok" : hw.last_cal == -1 ? "offset-cal-timeout" : "nf-load-timeout";
-    ksnprintf(buf, n, "rx %u crc %u phy %u tx %u/%u cal %s nf %d", hw.rx_frames, hw.rx_crc, hw.rx_phy,
-              hw.tx_ok, hw.tx_tries, cal, nf);
-}
-
-static uint32_t scan_rx0, scan_crc0, scan_phy0;   /* statistics at the start of the current channel */
-
-/* what the radio heard on the channel just finished */
-static void scan_log_channel(int ch)
-{
-    kprintf("wifi: scan ch %d: %u frames received, %u CRC errors, %u PHY errors, %d networks known\n", ch,
-            hw.rx_frames - scan_rx0, hw.rx_crc - scan_crc0, hw.rx_phy - scan_phy0, nbss);
-}
-
-static void scan_next(uint64_t now)
-{
-    if (scan_ch > 0)
-        scan_log_channel(scan_ch);
-    if (++scan_ch > 13) {
-        scan_ch = 0;
-        char msg[48];
-        char dbg[96];
-        ksnprintf(msg, sizeof msg, "scan finished, %d networks", nbss);
-        set_state(S_IDLE, msg);
-        debug_line(dbg, sizeof dbg);
-        kprintf("wifi: scan totals: %s\n", dbg);
-        if (scan_return)
-            deadline = now;                    /* connect() picks it up below */
-        return;
-    }
-    scan_rx0 = hw.rx_frames;
-    scan_crc0 = hw.rx_crc;
-    scan_phy0 = hw.rx_phy;
-    if (tune(scan_ch)) {
-        ar9285_set_rx_filter(&hw, AR_FILTER_UCAST | AR_FILTER_BCAST | AR_FILTER_BEACON);
-        send_probe();
-    }
-    /* the retune (reset and calibration) takes a good while: the dwell is
-     * counted from after it, so beacons are caught passively even if the
-     * probe request never gets out */
-    deadline = timer_ticks() + SCAN_DWELL;
+    ksnprintf(buf, n, "rx %u tx %u/%u (AX201)", hw.rx_frames, hw.tx_ok, hw.tx_tries);
 }
 
 static void start_scan(void)
@@ -637,18 +455,13 @@ static void start_scan(void)
         if (timer_ticks() - bsses[i].seen > 60000)
             bsses[i--] = bsses[--nbss];
     set_state(S_SCAN, "scanning");
-    if (use_iwl) {
-        scan_ch = 1;
-        if (iwl_start_scan() != 0) {
-            scan_return = 0;
-            set_state(S_IDLE, "scan failed");
-            return;
-        }
-        deadline = timer_ticks() + 4500;
+    scan_ch = 1;
+    if (iwl_start_scan() != 0) {
+        scan_return = 0;
+        set_state(S_IDLE, "scan failed");
         return;
     }
-    scan_ch = 0;
-    scan_next(timer_ticks());
+    deadline = timer_ticks() + 8000;
 }
 
 /* ---- connecting ---- */
@@ -670,6 +483,10 @@ static void auto_schedule(uint64_t now)
 
 static void fail(const char *why)
 {
+    if (use_iwl && aid != 0) {
+        iwl_set_assoc(cur.bssid, 0);
+        aid = 0;
+    }
     have_ptk = have_gtk = false;
     set_state(S_IDLE, why);
     persist_mark_logs_dirty();
@@ -730,13 +547,9 @@ static void begin_connect(uint64_t now)
     memset(&cnt, 0, sizeof cnt);
     rx_pn_reset_pending = false;
     if (!tune(cur.channel)) {
-        wlog("tune failed on ch %d (use_iwl=%d)", cur.channel, use_iwl ? 1 : 0);
+        wlog("tune failed on ch %d", cur.channel);
         fail("the radio failed to tune");
         return;
-    }
-    if (!use_iwl) {
-        ar9285_set_bssid(&hw, cur.bssid, 0);
-        ar9285_set_rx_filter(&hw, AR_FILTER_UCAST | AR_FILTER_BCAST | AR_FILTER_MCAST | AR_FILTER_BEACON);
     }
     char msg[80];
     ksnprintf(msg, sizeof msg, "connecting to %s (channel %d)", cur.ssid, cur.channel);
@@ -885,7 +698,7 @@ static int send_data(const uint8_t *da, uint16_t ethertype, const void *payload,
         blen += 8;
     }
     tx_next_data = true;
-    return tx_frame(f, body + blen, rates[rate_idx].code, false);
+    return tx_frame(f, body + blen, 0, false);
 }
 
 /* ---- WPA2 4-way handshake ---- */
@@ -1152,10 +965,7 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
         aid = (uint16_t)((body[4] | body[5] << 8) & 0x3FFF);
         lk_assoc_ok++;
         wlog("assoc ok, aid %u, %s", aid, secure ? "waiting for keys" : "open network");
-        if (use_iwl)
-            iwl_set_assoc(cur.bssid, aid);
-        else
-            ar9285_set_bssid(&hw, cur.bssid, aid);
+        iwl_set_assoc(cur.bssid, aid);
         if (secure) {
             set_state(S_KEYS, "waiting for the access point's keys");
             deadline = now + 4000;
@@ -1182,59 +992,11 @@ void wifi_rx_mpdu(const uint8_t *mpdu, size_t len, int rssi, uint8_t channel)
     memcpy(buf, mpdu, len);
     hw.rx_frames++;
     uint64_t now = timer_ticks();
-    last_rx_tick = now;
     uint16_t fc = (uint16_t)(buf[0] | buf[1] << 8);
     if ((fc & 0x000C) == FC_MGMT)
         mgmt_input(buf, len, rssi, now);
     else if ((fc & 0x000C) == FC_DATA && state >= S_ASSOC)
         data_input(buf, len);
-}
-
-static void rx_poll(uint64_t now)
-{
-    if (use_iwl)
-        return;
-    for (int budget = 0; budget < NRX; budget++) {
-        struct ar_desc *d = &rxd[rx_next];
-        int len, rssi, rate, ok;
-        if (!ar9285_rx_desc_done(d, &len, &rssi, &rate, &ok))
-            break;
-        hw.rx_frames++;
-        {
-            unsigned errs = ar9285_rx_desc_errors(d);
-            if (errs & 1)
-                hw.rx_crc++;
-            if (errs & 2)
-                hw.rx_phy++;
-        }
-        last_rx_tick = now;
-        (void)rate;
-        if (ok && len >= 24 + 4 && len <= BUFSZ) {
-            uint8_t *f = rxbuf[rx_next];
-            size_t flen = (size_t)len - 4;     /* the chip leaves the FCS on */
-            uint16_t fc = (uint16_t)(f[0] | f[1] << 8);
-            if ((fc & 0x000C) == FC_MGMT)
-                mgmt_input(f, flen, rssi, now);
-            else if ((fc & 0x000C) == FC_DATA && state >= S_ASSOC) {
-                /* The MAC pads a header whose length is not a multiple of 4
-                 * (QoS data: 26 bytes) with 2 bytes before the body, as
-                 * ath9k_cmn_rx_skb_postprocess describes ("Remove pad"; padsize =
-                 * padpos & 3, only when a payload follows). Close the gap. */
-                size_t hl = hdr_len(fc), pad = hl & 3;
-                if (pad && flen >= hl + pad) {
-                    memmove(f + hl, f + hl + pad, flen - hl - pad);
-                    flen -= pad;
-                }
-                data_input(f, flen);
-            }
-        }
-        ar9285_rx_desc_init(d, rxd_addr((rx_next + 1) % NRX), (uint32_t)rxbuf_phys[rx_next], BUFSZ);
-        rx_next = (rx_next + 1) % NRX;
-    }
-    if (now - last_rx_tick > 3000 && state != S_IDLE) {   /* receiver stalled: restart it */
-        last_rx_tick = now;
-        ar9285_rx_start(&hw, rxd_addr(rx_next));
-    }
 }
 
 /* ---- the state machine, every timer tick ---- */
@@ -1245,8 +1007,6 @@ void wifi_poll(void)
     if (!present)
         return;
     uint64_t now = timer_ticks();
-    rx_poll(now);
-    tx_reap();
     /* link supervision: counts only time in which this function ran (see wifi_sup.h) */
     int sv = wsup_poll(&sup, now);
     if (state == S_UP) {
@@ -1285,9 +1045,6 @@ void wifi_poll(void)
         return;
     switch (state) {
     case S_SCAN:
-        if (use_iwl)
-            break;
-        scan_next(now);
         break;
     case S_IDLE:
         deadline = now + 1000;
@@ -1388,7 +1145,7 @@ int wifi_ctl(int op, void *arg, size_t count)
             debug_line(dbg, sizeof dbg);
             ksnprintf(s->message, sizeof s->message, "%s | %s", message, dbg);
         }
-        strlcpy(s->chip, use_iwl ? "Intel AX201" : "Atheros AR9285", sizeof s->chip);
+        strlcpy(s->chip, "Intel AX201", sizeof s->chip);
         {
             unsigned disc, offer, ack;
             net_dhcp_counts(&disc, &offer, &ack);
@@ -1560,45 +1317,6 @@ static void diag_fail(const char *fmt, ...)
     boot_warn("%s", diag);
 }
 
-/* PCIe Link Control register (capability 0x10, offset 0x10) or -1 if the
- * function has no PCI Express capability. */
-static int pcie_link_control(const struct pci_dev *p)
-{
-    if (!(pci_read16(p, 0x06) & 0x10))
-        return -1;
-    uint8_t cap = pci_read8(p, 0x34) & 0xfc;
-    for (int n = 0; cap && n < 48; n++) {
-        if (pci_read8(p, cap) == 0x10)
-            return pci_read16(p, cap + 0x10);
-        cap = pci_read8(p, cap + 1) & 0xfc;
-    }
-    return -1;
-}
-
-/* ath_pci_aspm_init (ath9k pci.c:819-875): ASPM counts as enabled when the
- * parent bridge's Link Control has L0s or L1 on. The parent is the PCI
- * bridge whose secondary bus is the card's bus; if it cannot be found the
- * card's own Link Control is used instead. */
-static int aspm_enabled_on_link(const struct pci_dev *p)
-{
-    int lc = -1;
-    for (int i = 0; i < pci_count(); i++) {
-        const struct pci_info *e = pci_info_at(i);
-        if (e->dev.class_code == 0x06 && e->dev.subclass == 0x04 &&
-            pci_read8(&e->dev, 0x19) == p->bus) {
-            lc = pcie_link_control(&e->dev);
-            kprintf("wifi: parent bridge %02x:%02x.%x PCIe Link Control %#x\n", e->dev.bus, e->dev.slot,
-                    e->dev.func, lc < 0 ? 0 : lc);
-            break;
-        }
-    }
-    if (lc < 0) {
-        lc = pcie_link_control(p);
-        kprintf("wifi: no parent bridge found, own PCIe Link Control %#x\n", lc < 0 ? 0 : lc);
-    }
-    return lc >= 0 && (lc & 0x3) != 0;
-}
-
 void wifi_init(void)
 {
     /* any 0x0280 function ("other network controller") is a wireless card */
@@ -1641,103 +1359,11 @@ void wifi_init(void)
             set_state(S_IDLE, "ready");
             boot_ok("Wi-Fi: Intel AX201, MAC %02x:%02x:%02x:%02x:%02x:%02x", hw.mac[0], hw.mac[1], hw.mac[2],
                     hw.mac[3], hw.mac[4], hw.mac[5]);
+        } else {
+            diag_fail("%s", iwl_diag());
         }
         return;
     }
-    if (wl->dev.vendor != 0x168C || wl->dev.device != 0x002B) {
-        diag_fail("wifi: found %04x:%04x %s, no Monis driver for this chip", wl->dev.vendor,
-                  wl->dev.device, vendor_name(wl->dev.vendor));
-        return;
-    }
-    struct pci_dev dev = wl->dev, *p = &dev;
-    uint32_t raw0 = pci_read32(p, 0x10), raw1 = pci_read32(p, 0x14);
-    uint64_t bar = pci_bar(p, 0);
-    kprintf("wifi: Atheros AR9285 %04x:%04x at %02x:%02x.%x, class %02x%02x%02x, BAR0 raw %#x BAR1 raw %#x "
-            "-> address %#lx, PCI command %#x\n", dev.vendor, dev.device, dev.bus, dev.slot, dev.func,
-            dev.class_code, dev.subclass, dev.prog_if, raw0, raw1, (unsigned long)bar, pci_read16(p, 0x04));
-    pci_claim(p, "ar9285");
-    if (!bar) {
-        diag_fail("wifi: AR9285 BAR0 empty (raw %#x): BIOS did not assign it", raw0);
-        return;
-    }
-    if (raw0 & 1) {
-        diag_fail("wifi: AR9285 BAR0 is an I/O port BAR (raw %#x), expected memory", raw0);
-        return;
-    }
-    pci_enable_dma(p);
-    kprintf("wifi: PCI command after enable: %#x\n", pci_read16(p, 0x04));
-    /* pci_enable_device: make sure the function is in D0 (PM capability). */
-    if (pci_read16(p, 0x06) & 0x10) {
-        uint8_t cap = pci_read8(p, 0x34) & 0xfc;
-        for (int n = 0; cap && n < 48; n++) {
-            if (pci_read8(p, cap) == 0x01) {
-                uint16_t pmcsr = pci_read16(p, cap + 4);
-                kprintf("wifi: PCI power state D%u\n", pmcsr & 3);
-                if (pmcsr & 3) {
-                    pci_write16(p, cap + 4, pmcsr & ~3);
-                    mdelay(10);
-                }
-                break;
-            }
-            cap = pci_read8(p, cap + 1) & 0xfc;
-        }
-    }
-    /* ath_pci_probe: clear the RETRY_TIMEOUT byte (config 0x41) so PCI
-     * retries do not interfere with C3 CPU state. */
-    {
-        uint32_t v = pci_read32(p, 0x40);
-        if (v & 0x0000ff00)
-            pci_write32(p, 0x40, v & 0xffff00ff);
-    }
-    volatile uint8_t *regs = mmio_map(bar, 0x10000);
-    kprintf("wifi: mmio_map(%#lx, 64K) -> %p\n", (unsigned long)bar, (void *)regs);
-    if (!regs) {
-        diag_fail("wifi: AR9285 mmio_map(%#lx) failed (cannot map the registers)", (unsigned long)bar);
-        return;
-    }
-    if (ar9285_attach(&hw, regs, aspm_enabled_on_link(p)) < 0) {
-        diag_fail("wifi: AR9285 init failed: %s", hw.err);
-        return;
-    }
-    rxd_phys = dma_alloc_page();
-    txd_phys = dma_alloc_page();
-    if (!rxd_phys || !txd_phys) {
-        diag_fail("wifi: Atheros AR9285 init failed: out of DMA memory for descriptors");
-        return;
-    }
-    rxd = P2V(rxd_phys);
-    txd = P2V(txd_phys);
-    for (int i = 0; i < NRX; i += 2) {
-        uint64_t a = dma_alloc_page();
-        if (!a) {
-            diag_fail("wifi: Atheros AR9285 init failed: out of DMA memory for RX buffers");
-            return;
-        }
-        rxbuf_phys[i] = a;
-        rxbuf_phys[i + 1] = a + BUFSZ;
-        rxbuf[i] = P2V(a);
-        rxbuf[i + 1] = P2V(a + BUFSZ);
-    }
-    for (int i = 0; i < NTX; i += 2) {
-        uint64_t a = dma_alloc_page();
-        if (!a) {
-            diag_fail("wifi: Atheros AR9285 init failed: out of DMA memory for TX buffers");
-            return;
-        }
-        txbuf_phys[i] = a;
-        txbuf_phys[i + 1] = a + BUFSZ;
-        txbuf[i] = P2V(a);
-        txbuf[i + 1] = P2V(a + BUFSZ);
-    }
-    memcpy(wdev.mac, hw.mac, 6);
-    strlcpy(wdev.name, "Wi-Fi (not connected)", sizeof wdev.name);
-    wdev.link_up = wdev_link;
-    wdev.send = wdev_send;
-    wdev.poll = wdev_poll;
-    present = true;
-    set_state(S_IDLE, "ready");
-    boot_ok("Wi-Fi: Atheros AR9285, MAC %02x:%02x:%02x:%02x:%02x:%02x", hw.mac[0], hw.mac[1], hw.mac[2],
-            hw.mac[3], hw.mac[4], hw.mac[5]);
-    if (!tune(6))
-        boot_warn("Wi-Fi: the radio did not start: %s", hw.err);
+    diag_fail("wifi: found %04x:%04x %s, no Monis driver for this chip", wl->dev.vendor,
+              wl->dev.device, vendor_name(wl->dev.vendor));
 }
