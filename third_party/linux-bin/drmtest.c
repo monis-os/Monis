@@ -96,6 +96,7 @@ struct drm_virtgpu_getparam {
 #define DRM_IOCTL_MODE_DESTROY_DUMB _IOWR('d', 0xB4, struct drm_mode_destroy_dumb)
 #define DRM_IOCTL_MODE_GETPLANERESOURCES _IOWR('d', 0xB5, struct drm_mode_get_plane_res)
 #define DRM_IOCTL_MODE_GETPLANE    _IOWR('d', 0xB6, struct drm_mode_get_plane)
+#define DRM_IOCTL_MODE_ADDFB2      _IOWR('d', 0xB8, struct drm_mode_fb_cmd2)
 #define DRM_IOCTL_PRIME_HANDLE_TO_FD _IOWR('d', 0x2D, struct drm_prime_handle)
 #define DRM_IOCTL_PRIME_FD_TO_HANDLE _IOWR('d', 0x2E, struct drm_prime_handle)
 #define DRM_IOCTL_NOUVEAU_GETPARAM _IOWR('d', 0x40, struct drm_nouveau_getparam)
@@ -110,6 +111,12 @@ struct drm_mode_get_plane_res {
 struct drm_mode_get_plane {
     uint32_t plane_id, crtc_id, fb_id, possible_crtcs, gamma_size, count_format_types;
     uint64_t format_type_ptr;
+};
+
+struct drm_mode_fb_cmd2 {
+    uint32_t fb_id, width, height, pixel_format, flags;
+    uint32_t handles[4], pitches[4], offsets[4];
+    uint64_t modifier[4];
 };
 
 struct drm_prime_handle {
@@ -206,6 +213,19 @@ int main(void)
         fprintf(stderr, "drmtest: ADDFB failed\n");
         return 9;
     }
+
+    struct drm_mode_fb_cmd2 fb2 = {
+        .width = cd.width, .height = cd.height,
+        .pixel_format = 0x34325258U, /* XRGB8888 */
+        .handles = { cd.handle, 0, 0, 0 },
+        .pitches = { cd.pitch, 0, 0, 0 },
+    };
+    if (ioctl(fd, DRM_IOCTL_MODE_ADDFB2, &fb2) != 0 || !fb2.fb_id) {
+        fprintf(stderr, "drmtest: ADDFB2 failed\n");
+        return 18;
+    }
+    unsigned int rmf2 = fb2.fb_id;
+    ioctl(fd, DRM_IOCTL_MODE_RMFB, &rmf2);
 
     struct drm_mode_crtc_page_flip pf = {
         .crtc_id = crtcs[0],

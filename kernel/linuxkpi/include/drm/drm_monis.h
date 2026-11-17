@@ -31,6 +31,7 @@
 #define DRM_NR_MODE_DESTROY_DUMB    0xB4
 #define DRM_NR_MODE_GETPLANERESOURCES 0xB5
 #define DRM_NR_MODE_GETPLANE        0xB6
+#define DRM_NR_MODE_ADDFB2          0xB8
 #define DRM_NR_MODE_CURSOR2         0xBB
 
 #define DRM_CAP_DUMB_BUFFER         0x01

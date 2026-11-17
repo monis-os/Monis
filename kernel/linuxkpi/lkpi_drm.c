@@ -481,6 +481,35 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         memcpy((void *)arg, &fb, sizeof(fb));
         return 0;
     }
+    case DRM_NR_MODE_ADDFB2: {
+        struct {
+            uint32_t fb_id, width, height, pixel_format, flags;
+            uint32_t handles[4], pitches[4], offsets[4];
+            uint64_t modifier[4];
+        } fb2;
+        if (!arg || !lx_ok(arg, sizeof(fb2), true))
+            return -EFAULT;
+        memcpy(&fb2, (const void *)arg, sizeof(fb2));
+        if (!gem_find(fb2.handles[0]))
+            return -ENOENT;
+        int slot = -1;
+        for (int i = 0; i < MAX_DRM_FBS; i++) {
+            if (!drm_fbs[i].used) { slot = i; break; }
+        }
+        if (slot < 0)
+            return -ENOSPC;
+        drm_fbs[slot].used = true;
+        drm_fbs[slot].fb_id = next_fb_id++;
+        drm_fbs[slot].width = fb2.width;
+        drm_fbs[slot].height = fb2.height;
+        drm_fbs[slot].pitch = fb2.pitches[0] ? fb2.pitches[0] : fb2.width * 4U;
+        drm_fbs[slot].bpp = 32;
+        drm_fbs[slot].depth = 24;
+        drm_fbs[slot].handle = fb2.handles[0];
+        fb2.fb_id = drm_fbs[slot].fb_id;
+        memcpy((void *)arg, &fb2, sizeof(fb2));
+        return 0;
+    }
     case DRM_NR_MODE_RMFB: {
         uint32_t fbid = 0;
         if (!arg || !lx_ok(arg, 4, false))
