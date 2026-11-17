@@ -157,6 +157,32 @@ static struct drm_gem_obj *gem_find(uint32_t handle)
     return NULL;
 }
 
+int drm_alloc_gem(uint64_t size, uint32_t *out_handle)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_GEM_OBJS; i++) {
+        if (!gem_objs[i].used) { slot = i; break; }
+    }
+    if (slot < 0)
+        return -ENOSPC;
+    uint64_t sz = ALIGN_UP(size ? size : PAGE_SIZE, PAGE_SIZE);
+    struct shm *shm = shm_new(0);
+    if (!shm)
+        return -ENOMEM;
+    if (shm_resize(shm, sz) < 0) {
+        shm_unref(shm);
+        return -ENOMEM;
+    }
+    gem_objs[slot].used = true;
+    gem_objs[slot].handle = next_handle++;
+    gem_objs[slot].size = sz;
+    gem_objs[slot].shm = shm;
+    if (out_handle)
+        *out_handle = gem_objs[slot].handle;
+    drm_publish();
+    return 0;
+}
+
 static void drm_release(struct file *f)
 {
     if (f && f->priv) {
@@ -575,8 +601,16 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         /* Driver-specific 3D / GEM ioctls (DRM_COMMAND_BASE = 0x40 .. 0x9F) */
         if (nr >= 0x40 && nr < 0xA0) {
             uint32_t drv_nr = nr - 0x40;
-            if (active_drv.drv_ioctl)
-                return active_drv.drv_ioctl(drv_nr, arg);
+            if (active_drv.drv_ioctl) {
+                int64_t rc = active_drv.drv_ioctl(drv_nr, arg);
+                if (rc == 0 && drv_nr == 0x42 && arg && lx_ok(arg, 4, false)) {
+                    uint32_t h = 0;
+                    memcpy(&h, (const void *)arg, 4);
+                    if (gem_find(h))
+                        fp->last_map_handle = h;
+                }
+                return rc;
+            }
             if (active_drv.name && strcmp(active_drv.name, "virtio_gpu") == 0) {
                 if (drv_nr == 0x00 && arg && lx_ok(arg, 16, true)) {
                     /* VIRTGPU_MAP */

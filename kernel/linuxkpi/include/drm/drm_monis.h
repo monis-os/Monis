@@ -179,6 +179,7 @@ struct monis_drm_driver {
 };
 
 void drm_register_driver(const struct monis_drm_driver *drv);
+int  drm_alloc_gem(uint64_t size, uint32_t *out_handle);
 void drm_init(void);
 int  virtio_gpu_init(void);
 int  nvidia_turing_init(void);

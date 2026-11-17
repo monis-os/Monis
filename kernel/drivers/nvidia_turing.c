@@ -53,7 +53,6 @@ static uint64_t nv_vram_bytes = 256ULL << 20;
 static uint64_t nv_vram_cursor = 0x100000ULL; /* reserve first 1 MiB */
 static bool nv_gsp_fw_present;
 static struct nv_bo nv_bos[NV_MAX_BOS];
-static uint32_t nv_next_bo = 1;
 static struct nv_channel nv_channels[NV_MAX_CHANNELS];
 static uint32_t nv_next_chan = 1;
 extern bool lx_ok(uint64_t p, uint64_t n, bool write);
@@ -111,11 +110,14 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         if (slot < 0) return -28;
         uint64_t off = nv_vram_alloc(sz, req.align ? req.align : 4096);
         if (!off) return -12;
+        uint32_t gem_h = 0;
+        if (drm_alloc_gem(sz, &gem_h) != 0 || !gem_h)
+            return -12;
         nv_bos[slot].used = true;
-        nv_bos[slot].handle = nv_next_bo++;
+        nv_bos[slot].handle = gem_h;
         nv_bos[slot].size = sz;
         nv_bos[slot].vram_off = off;
-        nv_bos[slot].map_handle = off;
+        nv_bos[slot].map_handle = (uint64_t)gem_h << 12;
         nv_bos[slot].domain = req.domain ? req.domain : 2; /* VRAM */
         req.handle = nv_bos[slot].handle;
         req.offset = off;
