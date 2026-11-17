@@ -544,7 +544,17 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
             if (active_drv.drv_ioctl)
                 return active_drv.drv_ioctl(drv_nr, arg);
             if (active_drv.name && strcmp(active_drv.name, "virtio_gpu") == 0) {
-                uint32_t drv_nr = nr - 0x40;
+                if (drv_nr == 0x00 && arg && lx_ok(arg, 16, true)) {
+                    /* VIRTGPU_MAP */
+                    struct { uint64_t offset; uint32_t handle, pad; } vm;
+                    memcpy(&vm, (const void *)arg, sizeof(vm));
+                    struct drm_gem_obj *g = gem_find(vm.handle);
+                    if (!g) return -ENOENT;
+                    fp->last_map_handle = g->handle;
+                    vm.offset = (uint64_t)g->handle << 12;
+                    memcpy((void *)arg, &vm, sizeof(vm));
+                    return 0;
+                }
                 if (drv_nr == 0x03 && arg && lx_ok(arg, 16, true)) {
                     /* VIRTGPU_GETPARAM */
                     struct { uint64_t param, value; } gp;
@@ -552,6 +562,52 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
                     uint64_t val = (gp.param == 1) ? !!(active_drv.features & DRM_DRIVER_VIRGL) : 1;
                     if (gp.value && lx_ok(gp.value, 8, true))
                         memcpy((void *)gp.value, &val, 8);
+                    return 0;
+                }
+                if (drv_nr == 0x04 && arg && lx_ok(arg, 56, true)) {
+                    /* VIRTGPU_RESOURCE_CREATE */
+                    struct {
+                        uint32_t target, format, bind, width, height, depth;
+                        uint32_t array_size, last_level, nr_samples, flags;
+                        uint32_t bo_handle, res_handle, size, stride;
+                    } rc;
+                    memcpy(&rc, (const void *)arg, sizeof(rc));
+                    int slot = -1;
+                    for (int i = 0; i < MAX_GEM_OBJS; i++) {
+                        if (!gem_objs[i].used) { slot = i; break; }
+                    }
+                    if (slot < 0) return -ENOSPC;
+                    uint64_t req_sz = rc.size ? rc.size : (uint64_t)(rc.width ? rc.width : 64) * (rc.height ? rc.height : 64) * 4ULL;
+                    uint64_t sz = ALIGN_UP(req_sz, PAGE_SIZE);
+                    struct shm *shm = shm_new(0);
+                    if (!shm) return -ENOMEM;
+                    if (shm_resize(shm, sz) < 0) { shm_unref(shm); return -ENOMEM; }
+                    gem_objs[slot].used = true;
+                    gem_objs[slot].handle = next_handle++;
+                    gem_objs[slot].width = rc.width;
+                    gem_objs[slot].height = rc.height;
+                    gem_objs[slot].pitch = rc.stride ? rc.stride : rc.width * 4U;
+                    gem_objs[slot].bpp = 32;
+                    gem_objs[slot].size = sz;
+                    gem_objs[slot].shm = shm;
+                    rc.bo_handle = gem_objs[slot].handle;
+                    rc.res_handle = gem_objs[slot].handle;
+                    rc.size = (uint32_t)sz;
+                    rc.stride = gem_objs[slot].pitch;
+                    memcpy((void *)arg, &rc, sizeof(rc));
+                    drm_publish();
+                    return 0;
+                }
+                if (drv_nr == 0x05 && arg && lx_ok(arg, 16, true)) {
+                    /* VIRTGPU_RESOURCE_INFO */
+                    struct { uint32_t bo_handle, res_handle, size, blob_mem; } ri;
+                    memcpy(&ri, (const void *)arg, sizeof(ri));
+                    struct drm_gem_obj *g = gem_find(ri.bo_handle);
+                    if (!g) return -ENOENT;
+                    ri.res_handle = g->handle;
+                    ri.size = (uint32_t)g->size;
+                    ri.blob_mem = 0;
+                    memcpy((void *)arg, &ri, sizeof(ri));
                     return 0;
                 }
                 if (drv_nr == 0x02 && active_drv.virgl_submit && arg && lx_ok(arg, 32, false)) {
@@ -562,8 +618,9 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
                         return active_drv.virgl_submit(1, (const void *)eb.command, eb.size);
                     return 0;
                 }
-                if (drv_nr == 0x0A || drv_nr == 0x05 || drv_nr == 0x01)
-                    return 0; /* CONTEXT_INIT / WAIT / MAP */
+                if (drv_nr == 0x01 || drv_nr == 0x06 || drv_nr == 0x07 ||
+                    drv_nr == 0x08 || drv_nr == 0x09 || drv_nr == 0x0A || drv_nr == 0x0B)
+                    return 0; /* RESOURCE_MAP / TRANSFER / WAIT / GET_CAPS / CONTEXT_INIT */
             }
             if (active_drv.name && strcmp(active_drv.name, "nouveau") == 0) {
                 uint32_t drv_nr = nr - 0x40;
