@@ -94,10 +94,23 @@ struct drm_virtgpu_getparam {
 #define DRM_IOCTL_MODE_CREATE_DUMB _IOWR('d', 0xB2, struct drm_mode_create_dumb)
 #define DRM_IOCTL_MODE_MAP_DUMB    _IOWR('d', 0xB3, struct drm_mode_map_dumb)
 #define DRM_IOCTL_MODE_DESTROY_DUMB _IOWR('d', 0xB4, struct drm_mode_destroy_dumb)
+#define DRM_IOCTL_MODE_GETPLANERESOURCES _IOWR('d', 0xB5, struct drm_mode_get_plane_res)
+#define DRM_IOCTL_MODE_GETPLANE    _IOWR('d', 0xB6, struct drm_mode_get_plane)
 #define DRM_IOCTL_PRIME_HANDLE_TO_FD _IOWR('d', 0x2D, struct drm_prime_handle)
 #define DRM_IOCTL_PRIME_FD_TO_HANDLE _IOWR('d', 0x2E, struct drm_prime_handle)
 #define DRM_IOCTL_NOUVEAU_GETPARAM _IOWR('d', 0x40, struct drm_nouveau_getparam)
 #define DRM_IOCTL_VIRTGPU_GETPARAM _IOWR('d', 0x49, struct drm_virtgpu_getparam)
+
+struct drm_mode_get_plane_res {
+    uint64_t plane_id_ptr;
+    uint32_t count_planes;
+    uint32_t pad;
+};
+
+struct drm_mode_get_plane {
+    uint32_t plane_id, crtc_id, fb_id, possible_crtcs, gamma_size, count_format_types;
+    uint64_t format_type_ptr;
+};
 
 struct drm_prime_handle {
     uint32_t handle;
@@ -145,6 +158,19 @@ int main(void)
     if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0 || res.count_crtcs < 1) {
         fprintf(stderr, "drmtest: GETRESOURCES failed\n");
         return 4;
+    }
+
+    uint32_t planes[4] = {0};
+    struct drm_mode_get_plane_res pres = { .plane_id_ptr = (uint64_t)(uintptr_t)planes, .count_planes = 4 };
+    if (ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres) != 0 || pres.count_planes < 1) {
+        fprintf(stderr, "drmtest: GETPLANERESOURCES failed\n");
+        return 16;
+    }
+    uint32_t fmts[4] = {0};
+    struct drm_mode_get_plane pl = { .plane_id = planes[0], .count_format_types = 4, .format_type_ptr = (uint64_t)(uintptr_t)fmts };
+    if (ioctl(fd, DRM_IOCTL_MODE_GETPLANE, &pl) != 0 || pl.count_format_types < 1) {
+        fprintf(stderr, "drmtest: GETPLANE failed\n");
+        return 17;
     }
 
     struct drm_mode_create_dumb cd = { .width = 128, .height = 128, .bpp = 32 };

@@ -494,7 +494,41 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         return 0;
     }
     case DRM_NR_MODE_DIRTYFB:
+    case DRM_NR_MODE_CURSOR:
+    case DRM_NR_MODE_CURSOR2:
         return 0;
+    case DRM_NR_MODE_GETPLANERESOURCES: {
+        struct { uint64_t plane_id_ptr; uint32_t count_planes; uint32_t pad; } pr;
+        if (!arg || !lx_ok(arg, sizeof(pr), true))
+            return -EFAULT;
+        memcpy(&pr, (const void *)arg, sizeof(pr));
+        uint32_t pid = 40;
+        if (pr.plane_id_ptr && pr.count_planes >= 1 && lx_ok(pr.plane_id_ptr, 4, true))
+            memcpy((void *)pr.plane_id_ptr, &pid, 4);
+        pr.count_planes = 1;
+        memcpy((void *)arg, &pr, sizeof(pr));
+        return 0;
+    }
+    case DRM_NR_MODE_GETPLANE: {
+        struct {
+            uint32_t plane_id, crtc_id, fb_id, possible_crtcs, gamma_size, count_format_types;
+            uint64_t format_type_ptr;
+        } pl;
+        if (!arg || !lx_ok(arg, sizeof(pl), true))
+            return -EFAULT;
+        memcpy(&pl, (const void *)arg, sizeof(pl));
+        static const uint32_t fmts[2] = { 0x34325258U /* XRGB8888 */, 0x34325241U /* ARGB8888 */ };
+        if (pl.format_type_ptr && pl.count_format_types >= 2 && lx_ok(pl.format_type_ptr, sizeof(fmts), true))
+            memcpy((void *)pl.format_type_ptr, fmts, sizeof(fmts));
+        pl.plane_id = 40;
+        pl.crtc_id = 10;
+        pl.fb_id = active_fb_id;
+        pl.possible_crtcs = 1;
+        pl.gamma_size = 0;
+        pl.count_format_types = 2;
+        memcpy((void *)arg, &pl, sizeof(pl));
+        return 0;
+    }
     case DRM_NR_PRIME_HANDLE_TO_FD: {
         struct { uint32_t handle, flags; int32_t fd; } ph;
         if (!arg || !lx_ok(arg, sizeof(ph), true))

@@ -19,6 +19,7 @@
 #define DRM_NR_MODE_GETRESOURCES    0xA0
 #define DRM_NR_MODE_GETCRTC         0xA1
 #define DRM_NR_MODE_SETCRTC         0xA2
+#define DRM_NR_MODE_CURSOR          0xA3
 #define DRM_NR_MODE_GETENCODER      0xA6
 #define DRM_NR_MODE_GETCONNECTOR    0xA7
 #define DRM_NR_MODE_ADDFB           0xAE
@@ -28,6 +29,9 @@
 #define DRM_NR_MODE_CREATE_DUMB     0xB2
 #define DRM_NR_MODE_MAP_DUMB        0xB3
 #define DRM_NR_MODE_DESTROY_DUMB    0xB4
+#define DRM_NR_MODE_GETPLANERESOURCES 0xB5
+#define DRM_NR_MODE_GETPLANE        0xB6
+#define DRM_NR_MODE_CURSOR2         0xBB
 
 #define DRM_CAP_DUMB_BUFFER         0x01
 #define DRM_CAP_VBLANK_HIGH_CRTC    0x02
