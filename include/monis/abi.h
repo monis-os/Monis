@@ -531,6 +531,7 @@ struct win_event {
 #define WINCTL_LANG      16  /* id 0, arg = 0 English, 1 Turkish (WP-291): switches the whole UI now */
 #define WINCTL_SET_RESOLUTION 17 /* id 0, arg = (width << 16) | height (WP-305) */
 #define WINCTL_DATE_FORMAT 18 /* id 0, arg = DATE_FMT_* (WP-315) */
+#define WINCTL_BRIGHTNESS  19 /* id 0, arg = 200..1000 (0 = query current) */
 
 #define DATE_FMT_MDY 0   /* MM/DD/YYYY */
 #define DATE_FMT_DMY 1   /* DD/MM/YYYY */

@@ -4461,6 +4461,16 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         add_damage((struct rect){ 0, 0, W, H });
         return 0;
     }
+    if (op == WINCTL_BRIGHTNESS) {
+        if (arg == 0)
+            return brightness_level;
+        if (arg < 200) arg = 200;
+        if (arg > 1000) arg = 1000;
+        brightness_level = (int)arg;
+        fb_set_brightness(brightness_level);
+        add_damage((struct rect){ 0, 0, W, H });
+        return brightness_level;
+    }
     if (op == WINCTL_NOTIFY) {
         const struct win_notify *n = (const struct win_notify *)arg;
         /* WP-293: the toast sound follows the level the caller gave (0 = plain notification) */
