@@ -242,7 +242,7 @@ static bool status_closing;
 static uint64_t status_close_t0;
 /* Status sheet slider values, 0..1000 (kernel code has no SSE/FPU access,
  * so these are fixed-point rather than float). */
-static int brightness_level = 800;             /* Display brightness slider (150..1000) */
+static int brightness_level = 1000;            /* Display brightness slider (150..1000); 1000 = native full brightness */
 static int date_format = DATE_FMT_MDY;         /* Global / settings date format (WP-315) */
 static bool shutdown_dialog_active = false;
 static uint64_t shutdown_dialog_t0 = 0;
@@ -3484,6 +3484,46 @@ static void compose_inner(struct rect r)
     }
     if (ws_sliding && timer_ticks() - ws_anim_t0 >= WS_ANIM_MS)
         ws_sliding = false;
+    /* Fast path: dirty rect lies wholly inside the opaque interior of the topmost
+     * window and no shell overlay/toast/OSD/drag covers it. Skips wallpaper copy,
+     * lower windows, shadow blur, and rounded-corner masking during Firefox video/scroll. */
+    if (!ws_sliding && drag_mode == DRAG_NONE && !status_open && !status_closing &&
+        !cmdbar_open && !cmdbar_closing && !kmenu.open && !alttab_open &&
+        !shutdown_dialog_active && !osd_on && nz > 0) {
+        bool any_toast = false;
+        for (int ti = 0; ti < MAX_TOASTS; ti++)
+            if (toasts[ti].used) { any_toast = true; break; }
+        struct gwin *tw = &wins[zorder[nz - 1]];
+        if (!any_toast && shown(tw) && !tw->anim && !tw->closing &&
+            (tw->kind != WIN_APP || tw->presented) &&
+            rect_empty(rect_intersect(r, rail_rect()))) {
+            int th = title_h(tw);
+            int pad = tw->maximized ? 0 : (RADIUS + 2);
+            struct rect opaque = {
+                tw->x + pad,
+                tw->y + th + (tw->borderless ? pad : 0),
+                tw->w - 2 * pad,
+                tw->h - th - (tw->borderless ? 2 * pad : pad)
+            };
+            if (opaque.w > 0 && opaque.h > 0 &&
+                r.x >= opaque.x && r.y >= opaque.y &&
+                r.x + r.w <= opaque.x + opaque.w &&
+                r.y + r.h <= opaque.y + opaque.h) {
+                int sx = r.x - tw->x;
+                int sy = r.y - (tw->y + th);
+                for (int y = 0; y < r.h; y++)
+                    memcpy(&back->px[(size_t)(r.y + y) * back->stride + r.x],
+                           &tw->content.px[(size_t)(sy + y) * tw->content.stride + sx],
+                           (size_t)r.w * 4);
+                struct rect cr = cursor_rect();
+                if (!rect_empty(rect_intersect(cr, r)))
+                    gfx_image(back, cr.x, cr.y, cursor_img(), 255);
+                back->clip = (struct rect){ 0, 0, W, H };
+                fb_blit(r);
+                return;
+            }
+        }
+    }
     if (ws_sliding) {
         int e = ws_anim_progress();
         int off = W * e / 256;
@@ -4365,8 +4405,11 @@ int gui_app_present(int id, const struct win_blit *b)
         add_damage(cursor_rect());
     }
     w->presented = true;
-    if (shown(w))
+    if (shown(w)) {
         add_damage((struct rect){ w->x + r.x, w->y + title_h(w) + r.y, r.w, r.h });
+        if (kcompositor_task && timer_ticks() - last_frame >= FRAME_MS)
+            wakeup(&gui_launch_chan);
+    }
     return 0;
 }
 

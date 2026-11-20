@@ -457,6 +457,26 @@ int fb_get_brightness(void)
     return fb_brightness;
 }
 
+static void fb_copy_line_wc(uint8_t *dst, const uint32_t *src, size_t n)
+{
+    if (cpu.sse2 && n >= 128 && !fb_tune_old) {
+        size_t head = (size_t)(-(uintptr_t)dst & 15);
+        if (head) {
+            memcpy(dst, src, head);
+            dst += head;
+            src = (const uint32_t *)((const uint8_t *)src + head);
+            n -= head;
+        }
+        size_t body = n & ~(size_t)63;
+        fb_copy_nt(dst, src, body);
+        dst += body;
+        src = (const uint32_t *)((const uint8_t *)src + body);
+        n -= body;
+    }
+    if (n)
+        memcpy(dst, src, n);
+}
+
 void fb_blit(struct rect r)
 {
     if (!present || !back.px)
@@ -467,44 +487,41 @@ void fb_blit(struct rect r)
     int b_lvl = fb_brightness;
     if (b_lvl < 150) b_lvl = 150;
     if (b_lvl > 1000) b_lvl = 1000;
+    /* When Intel hardware PWM backlight is mapped, hardware dims the panel directly
+     * so we never touch pixels in software. Even when software dimming is used,
+     * scale into an L1-cached row buffer first so VRAM always gets 16-byte WC bursts. */
+    bool sw_dim = (!intel_mmio && b_lvl < 1000);
     uint32_t b_q8 = (uint32_t)b_lvl * 256 / 1000;
+    static uint32_t dim_row[4096];
     uint64_t t0 = rdtsc();
     for (int y = r.y; y < r.y + r.h; y++) {
         const uint32_t *src = back.px + (size_t)y * back.stride + r.x;
         uint8_t *dst = front + (size_t)y * pitch + (size_t)r.x * bytespp;
         if (std32) {
-            if (b_lvl >= 1000) {
-                /* WP-242: 16-byte non-temporal stores fill whole write-combining lines; head and tail by hand */
-                size_t n = (size_t)r.w * 4;
-                if (cpu.sse2 && n >= 128 && !fb_tune_old) {
-                    size_t head = (size_t)(-(uintptr_t)dst & 15);
-                    if (head) {
-                        memcpy(dst, src, head);
-                        dst += head;
-                        src = (const uint32_t *)((const uint8_t *)src + head);
-                        n -= head;
-                    }
-                    size_t body = n & ~(size_t)63;
-                    fb_copy_nt(dst, src, body);
-                    dst += body;
-                    src = (const uint32_t *)((const uint8_t *)src + body);
-                    n -= body;
-                }
-                memcpy(dst, src, n);
+            if (!sw_dim) {
+                fb_copy_line_wc(dst, src, (size_t)r.w * 4);
             } else {
-                /* Real-time display brightness scaling */
-                uint32_t *d32 = (uint32_t *)dst;
-                for (int i = 0; i < r.w; i++) {
-                    uint32_t c = src[i];
-                    uint32_t rb = ((c & 0x00FF00FF) * b_q8 >> 8) & 0x00FF00FF;
-                    uint32_t g  = ((c & 0x0000FF00) * b_q8 >> 8) & 0x0000FF00;
-                    d32[i] = (c & 0xFF000000) | rb | g;
+                int rem = r.w;
+                const uint32_t *sp = src;
+                uint8_t *dp = dst;
+                while (rem > 0) {
+                    int chunk = rem > 4096 ? 4096 : rem;
+                    for (int i = 0; i < chunk; i++) {
+                        uint32_t c = sp[i];
+                        uint32_t rb = ((c & 0x00FF00FF) * b_q8 >> 8) & 0x00FF00FF;
+                        uint32_t g  = ((c & 0x0000FF00) * b_q8 >> 8) & 0x0000FF00;
+                        dim_row[i] = (c & 0xFF000000) | rb | g;
+                    }
+                    fb_copy_line_wc(dp, dim_row, (size_t)chunk * 4);
+                    sp += chunk;
+                    dp += (size_t)chunk * 4;
+                    rem -= chunk;
                 }
             }
         } else {
             for (int i = 0; i < r.w; i++) {
                 uint32_t c = src[i];
-                if (b_lvl < 1000) {
+                if (sw_dim) {
                     uint32_t rb = ((c & 0x00FF00FF) * b_q8 >> 8) & 0x00FF00FF;
                     uint32_t g  = ((c & 0x0000FF00) * b_q8 >> 8) & 0x0000FF00;
                     c = (c & 0xFF000000) | rb | g;
