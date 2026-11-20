@@ -24,26 +24,14 @@ BASE_CFLAGS := -std=gnu11 -O2 $(WARN) -ffreestanding -nostdinc -isystem $(GCC_IN
                -fno-tree-loop-distribute-patterns -MMD -MP -Iinclude
 KCFLAGS := $(BASE_CFLAGS) -Ikernel/include/kcompat -g -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse \
            -mno-sse2 -mno-80387 -fno-omit-frame-pointer -Ikernel/include
-UCFLAGS := $(BASE_CFLAGS) -Iuser/libc/include
+UCFLAGS := $(BASE_CFLAGS) -ffunction-sections -fdata-sections -Iuser/libc/include
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack --build-id=none \
            --no-warn-rwx-segments
 
 KERNEL_SRC := $(sort $(shell find kernel -name '*.c' -o -name '*.asm'))
 KERNEL_OBJ := $(KERNEL_SRC:%=$(B)/%.o)
 
-IWL_FILES  := iwl-io.c iwl-drv.c iwl-debug.c iwl-eeprom-read.c iwl-eeprom-parse.c \
-              iwl-phy-db.c iwl-nvm-parse.c pcie/drv.c pcie/rx.c pcie/tx.c pcie/trans.c \
-              pcie/ctxt-info.c pcie/ctxt-info-gen3.c pcie/trans-gen2.c pcie/tx-gen2.c \
-              cfg/7000.c cfg/8000.c cfg/9000.c cfg/22000.c cfg/ax210.c cfg/bz.c cfg/sc.c \
-              iwl-dbg-tlv.c iwl-trans.c queue/tx.c fw/img.c fw/notif-wait.c fw/rs.c \
-              fw/dbg.c fw/pnvm.c fw/dump.c fw/paging.c fw/smem.c fw/init.c \
-              mvm/fw.c mvm/mac80211.c mvm/nvm.c mvm/ops.c mvm/phy-ctxt.c mvm/mac-ctxt.c \
-              mvm/utils.c mvm/rx.c mvm/rxmq.c mvm/tx.c mvm/binding.c mvm/quota.c \
-              mvm/sta.c mvm/sf.c mvm/scan.c mvm/time-event.c mvm/rs.c mvm/rs-fw.c \
-              mvm/power.c mvm/coex.c mvm/tt.c mvm/offloading.c mvm/tdls.c \
-              mvm/ftm-responder.c mvm/ftm-initiator.c mvm/rfi.c mvm/mld-key.c \
-              mvm/mld-mac.c mvm/link.c mvm/mld-sta.c mvm/mld-mac80211.c mvm/ptp.c \
-              mvm/time-sync.c
+IWL_FILES  :=
 IWL_SRC    := $(IWL_FILES:%=third_party/linux-iwlwifi/%)
 IWL_OBJ    := $(IWL_SRC:%=$(B)/%.o)
 IWL_CFLAGS := $(BASE_CFLAGS) -g -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse -mno-sse2 -mno-80387 \
@@ -591,7 +579,7 @@ $(B)/libgui.a: $(LIBGUI_OBJ)
 $(B)/bin/%: $(B)/user/bin/%.c.o $(CRT0) $(B)/libgui.a $(B)/libc.a user/linker.ld
 > @mkdir -p $(@D)
 > @echo "  LD      $@"
-> @$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
+> @$(LD) $(LDFLAGS) --gc-sections -T user/linker.ld -o $@ $(CRT0) $< $(B)/libgui.a $(B)/libc.a
 > @strip --strip-all $@
 
 third_party/linux-bin/smpstress: third_party/linux-bin/smpstress.c
@@ -689,9 +677,9 @@ $(TEST_ISO): $(B)/monis.elf $(B)/initrd.tar boot/grub.cfg
 > @sed -e '/payload/d' -e 's/^set timeout=.*/set timeout=0/' -e 's/^set default=.*/set default=6/' -e 's|^\(    multiboot2 /boot/monis.elf text autotest.*\)$$|\1 $(TEST_CMDLINE)|' boot/grub.cfg > $(B)/iso-test/boot/grub/grub.cfg
 > @grub-mkrescue -o $@ $(B)/iso-test > $(B)/grub-mkrescue-test.log 2>&1 || (cat $(B)/grub-mkrescue-test.log; exit 1)
 
-$(USB_IMG): $(BIOS_ISO) $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkusbimg.py
+$(USB_IMG): $(B)/BOOTX64.EFI $(PAYLOAD) scripts/mkespimg.py
 > @echo "  USBIMG  $@"
-> @python3 scripts/mkusbimg.py $(BIOS_ISO) $@ --efi $(B)/BOOTX64.EFI --payload $(PAYLOAD)
+> @python3 scripts/mkespimg.py $(B)/BOOTX64.EFI $@ --data-mb 64 --payload $(PAYLOAD)
 
 # The emulated USB stick keeps its saved files until the image is rebuilt.
 $(RUN_IMG): $(USB_IMG)

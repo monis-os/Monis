@@ -12,7 +12,7 @@ SECTIONS
     . = 0x400000;
     .text : { *(.text .text.*) } :text
     .rodata ALIGN(4K) : { *(.rodata .rodata.*) } :text
-    .note.monis : { *(.note.monis) } :text :note
+    .note.monis : { KEEP(*(.note.monis)) } :text :note
     .data ALIGN(4K) : { *(.data .data.*) } :text
     .bss : { *(COMMON) *(.bss .bss.*) } :text
     /DISCARD/ : { *(.comment) *(.eh_frame*) }

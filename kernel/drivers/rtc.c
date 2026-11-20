@@ -8,6 +8,7 @@
 
 static uint64_t boot_epoch, boot_ms;     /* UTC epoch seconds at tick boot_ms (wall clock base) */
 static uint64_t last_sync;               /* UTC epoch of the last SNTP sync, 0 = never */
+static bool cmos_tz_applied;             /* true once CMOS local time has been converted to UTC */
 /* WP-224: the zone is a TZif file read from the initrd. Two buffers: a new zone is parsed in
  * the idle one and then published by flipping the index, so readers never see a half-loaded zone. */
 #define TZ_BUF 16384
@@ -143,18 +144,11 @@ static uint8_t to_bcd(uint8_t v)
     return (uint8_t)((v / 10) << 4 | (v % 10));
 }
 
-/* WP-223: sets the wall clock (UTC) and writes it back to the CMOS RTC (24 h mode). */
-void rtc_set(uint64_t epoch, bool from_ntp)
+static void cmos_write_local(uint64_t utc_epoch)
 {
-    boot_epoch = epoch;
-    boot_ms = timer_ticks();
-    vdso_wall_changed();
-    if (from_ntp) {
-        last_sync = epoch;
-        return; /* leave hardware CMOS RTC untouched so Windows local-time dual-boot isn't shifted */
-    }
+    uint64_t local_ep = rtc_local(utc_epoch);
     struct rtc_time t;
-    rtc_to_time(epoch, &t);
+    rtc_to_time(local_ep, &t);
     uint8_t regb = cmos(0x0B);
     uint8_t v[7] = { t.second, t.minute, t.hour, t.day, t.month, (uint8_t)(t.year % 100), (uint8_t)(t.year / 100) };
     if (!(regb & 0x04))
@@ -169,6 +163,19 @@ void rtc_set(uint64_t epoch, bool from_ntp)
     }
     outb(0x70, 0x0B);
     outb(0x71, (uint8_t)(regb & ~0x80));
+}
+
+/* WP-223: sets the wall clock (UTC) and writes Local Time back to the CMOS RTC
+ * (matching Windows, which reads/writes the hardware CMOS RTC in local time). */
+void rtc_set(uint64_t epoch, bool from_ntp)
+{
+    boot_epoch = epoch;
+    boot_ms = timer_ticks();
+    cmos_tz_applied = true;
+    vdso_wall_changed();
+    if (from_ntp)
+        last_sync = epoch;
+    cmos_write_local(epoch);
 }
 
 uint64_t rtc_last_sync(void)
@@ -194,8 +201,22 @@ static int tz_load(const char *name)
     file_close(f);
     if (tzif_parse(&tz_data[slot], tz_buf[slot], n) < 0)
         return -EINVAL;
+    int prev = tz_cur;
     strlcpy(tz_names[slot], name, TZ_NAME_MAX);
     tz_cur = slot;
+    if (!cmos_tz_applied && !last_sync) {
+        int off = tzif_offset(&tz_data[slot], (int64_t)boot_epoch, NULL);
+        boot_epoch = (uint64_t)((int64_t)boot_epoch - off);
+        cmos_tz_applied = true;
+        vdso_wall_changed();
+    } else if (prev >= 0 && !last_sync) {
+        int old_off = tzif_offset(&tz_data[prev], (int64_t)boot_epoch, NULL);
+        int new_off = tzif_offset(&tz_data[slot], (int64_t)boot_epoch, NULL);
+        boot_epoch = (uint64_t)((int64_t)boot_epoch + old_off - new_off);
+        vdso_wall_changed();
+    } else if (last_sync) {
+        cmos_write_local(rtc_now());
+    }
     return 0;
 }
 

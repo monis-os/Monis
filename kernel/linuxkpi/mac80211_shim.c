@@ -1,7 +1,9 @@
 /*
  * Monis mac80211 Shim + iwl.h Bridge.
- * Bridges upstream Linux iwlwifi/iwlmvm (ieee80211_ops) to Monis kernel/net/wifi/wifi.c.
+ * Disabled in favor of hardware-verified kernel/net/iwlwifi/iwl.c for Intel AX201.
  */
+void lkpi_napi_poll_all(void) {}
+#if 0
 #include <net/mac80211.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
@@ -552,3 +554,4 @@ int iwl_tx_frame(const void *mpdu, size_t len) {
     g_iwl_depth--;
     return 0;
 }
+#endif

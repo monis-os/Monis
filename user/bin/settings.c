@@ -579,7 +579,7 @@ static void page_network(struct cc *c)
     memset(&st, 0, sizeof st);
     wifi(WIFI_STATUS, &st, 1);
     if (st.state == WIFI_S_NONE) {
-        card(c, 68, T("Wi-Fi"), strstr(st.message, "AX201") ? st.message : T("No Wi-Fi card was found on this computer."), 0);
+        card(c, 68, T("Wi-Fi"), st.message[0] ? st.message : T("No Wi-Fi card was found on this computer."), 0);
         return;
     }
     char line[128];
@@ -668,44 +668,6 @@ static void page_network(struct cc *c)
             }
         }
     }
-
-    /* Bluetooth card */
-    struct bt_status bst;
-    memset(&bst, 0, sizeof bst);
-    bt_sys(BT_STATUS, &bst, 1);
-    char btsub[96];
-    if (bst.active)
-        snprintf(btsub, sizeof btsub, "%s (%02X:%02X:%02X:%02X:%02X:%02X)%s",
-                 bst.chip, bst.bdaddr[5], bst.bdaddr[4], bst.bdaddr[3],
-                 bst.bdaddr[2], bst.bdaddr[1], bst.bdaddr[0],
-                 bst.scanning ? " - scanning..." : "");
-    else
-        snprintf(btsub, sizeof btsub, "%s", bst.chip[0] ? bst.chip : T("No USB Bluetooth controller"));
-    struct rect btr = card(c, 68, "Bluetooth", btsub, 96);
-    if (ui_button(ui, 720, (struct rect){ btr.x + btr.w - 20 - 96, btr.y + (btr.h - 34) / 2, 96, 34 },
-                  bst.scanning ? T("Scanning...") : T("Scan"), false) && bst.active && !bst.scanning) {
-        bt_sys(BT_SCAN, NULL, 0);
-    }
-    struct bt_peer_info bpeers[8];
-    int nbp = bt_sys(BT_RESULTS, bpeers, 8);
-    if (nbp > 0) {
-        struct rect plr = card_box(c, 16 + nbp * 46);
-        for (int i = 0; i < nbp; i++) {
-            struct rect row = { plr.x + 8, plr.y + 8 + i * 46, plr.w - 16, 46 };
-            char label[80];
-            snprintf(label, sizeof label, "%s  (%02X:%02X:%02X:%02X:%02X:%02X)", bpeers[i].name,
-                     bpeers[i].bdaddr[5], bpeers[i].bdaddr[4], bpeers[i].bdaddr[3],
-                     bpeers[i].bdaddr[2], bpeers[i].bdaddr[1], bpeers[i].bdaddr[0]);
-            text_draw_fit(c->s, row.x + 12, row.y + (row.h - font_ui.line_h) / 2, row.w - 130, &font_ui, label, THEME_TEXT_HI);
-            if (ui_button(ui, 730 + i, (struct rect){ row.x + row.w - 104, row.y + 6, 92, 34 },
-                          bpeers[i].connected ? T("Disconnect") : T("Connect"), false)) {
-                if (bpeers[i].connected)
-                    bt_sys(BT_DISCONNECT, bpeers[i].bdaddr, 6);
-                else
-                    bt_sys(BT_CONNECT, bpeers[i].bdaddr, 6);
-            }
-        }
-    }
 }
 
 static void page_personal(struct cc *c)
@@ -762,6 +724,7 @@ static void page_apps(struct cc *c)
         { N_("Calculator"), N_("Quick calculations"), "/bin/calculator", ICON_CALC },
         { N_("System Monitor"), N_("Processes, memory and network"), "/bin/monitor", ICON_MONITOR },
         { N_("GPU Benchmark"), N_("Live 3D wireframe & DRM/KMS benchmark"), "/bin/gpubench", ICON_MONITOR },
+        { N_("Minecraft 1.18"), N_("Launch Minecraft Java Edition 1.18"), "/bin/minecraft", ICON_SNAKE },
         { N_("Snake"), N_("A small game for a short break"), "/bin/snake", ICON_SNAKE },
         { N_("Monis Setup"), N_("Live Desktop or Install Monis setup wizard"), "/bin/setup", ICON_SETTINGS },
     };

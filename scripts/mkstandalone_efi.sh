@@ -20,11 +20,15 @@ PAYLOAD="${6:-}"
 EXTRA=()
 [ -n "$PAYLOAD" ] && EXTRA=("boot/payload.img=$PAYLOAD")
 
-exec grub-mkstandalone \
+STRIPPED_KERNEL="$(mktemp "${OUT}.kernel.XXXXXX")"
+trap 'rm -f "$STRIPPED_KERNEL"' EXIT
+objcopy --strip-debug "$KERNEL" "$STRIPPED_KERNEL"
+
+grub-mkstandalone \
   -O x86_64-efi \
   -d "$GRUBDIR/x86_64-efi" \
   --modules="part_gpt part_msdos fat multiboot2 efi_gop efi_uga all_video video video_fb gfxterm memdisk tar keystatus normal terminal configfile" \
   -o "$OUT" \
   "boot/grub/grub.cfg=$CFG" \
-  "boot/monis.elf=$KERNEL" \
+  "boot/monis.elf=$STRIPPED_KERNEL" \
   "boot/initrd.tar=$INITRD" "${EXTRA[@]}"

@@ -157,13 +157,8 @@ static const struct bt_usb_id *bt_lookup_id(uint16_t vendor, uint16_t product)
 
 bool bt_is_device(struct usb_dev *d, uint8_t if_cls, uint8_t if_sub, uint8_t if_proto)
 {
-    if (if_cls == 0xE0 && if_sub == 0x01 && if_proto == 0x01)
-        return true;
-    if (d->dev_class == 0xE0 && if_cls == 0xFF)
-        return true;
-    if (bt_lookup_id(d->vendor, d->product) != NULL)
-        return true;
-    return false;
+    (void)d; (void)if_cls; (void)if_sub; (void)if_proto;
+    return false; /* Bluetooth disabled: do not claim or poke CNVi shared RF Bluetooth (8087:0026) */
 }
 
 static const char *hci_ver_str(uint8_t v, const char *fallback)

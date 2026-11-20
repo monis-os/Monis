@@ -113,6 +113,8 @@ static struct {
     unsigned fail_logged;
 } cnt;
 static bool rx_pn_reset_pending;
+static bool anonce_valid;
+static bool fast_reauth;
 static bool tx_next_data;                       /* the frame tx_frame() is about to queue is a data frame */
 static uint8_t rsn_ie[22];
 
@@ -488,6 +490,7 @@ static void fail(const char *why)
         aid = 0;
     }
     have_ptk = have_gtk = false;
+    fast_reauth = false;
     set_state(S_IDLE, why);
     persist_mark_logs_dirty();
     auto_schedule(timer_ticks());
@@ -540,7 +543,7 @@ static void begin_connect(uint64_t now)
         if (rate_ok[i] && rates[i].kbps <= 12000)
             rate_idx = i;
     rate_fail = rate_good = 0;
-    have_ptk = have_gtk = replay_seen = false;
+    have_ptk = have_gtk = replay_seen = anonce_valid = false;
     tx_pn = 1;
     memset(rx_pn_min, 0, sizeof rx_pn_min);
     memset(rx_gpn_min, 0, sizeof rx_gpn_min);
@@ -562,6 +565,9 @@ static void begin_connect(uint64_t now)
 
 static void connected(void)
 {
+    if (use_iwl && aid != 0)
+        iwl_set_assoc(cur.bssid, aid);
+    fast_reauth = false;
     if (state == S_UP) {                       /* a repeated message 3 or a PTK rekey: the link stayed up */
         wlog("keys installed again (rekey)");
         return;
@@ -712,7 +718,7 @@ static void eapol_mic(uint8_t *frame, size_t len, uint8_t mic[16])
     memcpy(mic, full, 16);
 }
 
-static void send_eapol(uint16_t info, const uint8_t replay[8], const uint8_t *nonce, const uint8_t *data, size_t dlen, uint16_t keylen)
+static void send_eapol(uint16_t info, const uint8_t replay[8], const uint8_t *nonce, const uint8_t *data, size_t dlen, uint16_t keylen, bool encrypt)
 {
     uint8_t f[sizeof(struct eapol_key) + 64];
     memset(f, 0, sizeof f);
@@ -733,7 +739,7 @@ static void send_eapol(uint16_t info, const uint8_t replay[8], const uint8_t *no
     uint8_t mic[16];
     eapol_mic(f, total, mic);
     memcpy(k->mic, mic, 16);
-    send_data(cur.bssid, 0x888E, f, total, have_ptk);
+    send_data(cur.bssid, 0x888E, f, total, encrypt);
 }
 
 static void derive_ptk(void)
@@ -774,7 +780,7 @@ static bool take_gtk(const uint8_t *d, size_t n)
     return false;
 }
 
-static void eapol_input(uint8_t *f, size_t len)
+static void eapol_input(uint8_t *f, size_t len, bool rx_protected)
 {
     if (len < sizeof(struct eapol_key) || f[1] != 3)
         return;
@@ -786,23 +792,27 @@ static void eapol_input(uint8_t *f, size_t len)
     uint16_t info = be16(k->info);
     if ((info & KI_VERSION) != 2)
         return;                                /* only HMAC-SHA1 / AES key wrap */
-    if (replay_seen && memcmp(k->replay, last_replay, 8) <= 0)
-        return;
     uint8_t *data = f + sizeof *k;
     if ((info & KI_PAIRWISE) && (info & KI_ACK) && !(info & KI_MIC)) {          /* message 1 */
-        memcpy(anonce, k->nonce, 32);
-        random_bytes(snonce, 32);
+        if (!anonce_valid || memcmp(anonce, k->nonce, 32) != 0) {
+            memcpy(anonce, k->nonce, 32);
+            random_bytes(snonce, 32);
+            anonce_valid = true;
+        }
         derive_ptk();
         memcpy(last_replay, k->replay, 8);
         replay_seen = true;
         if (state == S_UP) {
             wlog("PTK rekey message 1: link kept up");
             rx_pn_reset_pending = true;
+        } else if (fast_reauth) {
+            state = S_KEYS;
+            deadline = timer_ticks() + 4000;
         } else {
             set_state(S_KEYS, "authenticating (WPA2)");
-            deadline = timer_ticks() + 3000;
+            deadline = timer_ticks() + 4000;
         }
-        send_eapol(KI_PAIRWISE | KI_MIC | 2, k->replay, snonce, rsn_ie, sizeof rsn_ie, be16(k->keylen));
+        send_eapol(KI_PAIRWISE | KI_MIC | 2, k->replay, snonce, rsn_ie, sizeof rsn_ie, be16(k->keylen), rx_protected && have_ptk);
         return;
     }
     if (!(info & KI_MIC))
@@ -816,6 +826,7 @@ static void eapol_input(uint8_t *f, size_t len)
         return;
     }
     memcpy(last_replay, k->replay, 8);
+    replay_seen = true;
     uint8_t plain[256];
     size_t plen = 0;
     if ((info & KI_ENCDATA) && dlen >= 16 && dlen <= sizeof plain + 8 && dlen % 8 == 0) {
@@ -830,7 +841,7 @@ static void eapol_input(uint8_t *f, size_t len)
             kprintf("wifi: message 3 carried no group key\n");
             wlog("handshake: message 3 carried no group key");
         }
-        send_eapol(KI_PAIRWISE | KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0);
+        send_eapol(KI_PAIRWISE | KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0, rx_protected && have_ptk);
         memcpy(tk, pending_tk, 16);
         have_ptk = true;
         if (rx_pn_reset_pending) {             /* a rekeyed PTK restarts the AP's packet numbers */
@@ -841,7 +852,7 @@ static void eapol_input(uint8_t *f, size_t len)
         connected();
     } else if (!(info & KI_PAIRWISE) && (info & KI_ACK)) {                    /* group key update */
         if (take_gtk(plain, plen)) {
-            send_eapol(KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0);
+            send_eapol(KI_MIC | KI_SECURE | 2, k->replay, NULL, NULL, 0, 0, rx_protected && have_ptk);
             wlog("group key update ok (id %d)", gtk_id);
         } else {
             wlog("handshake: group key update carried no key");
@@ -908,7 +919,7 @@ static void data_input(uint8_t *f, size_t len)
         return;
     uint16_t type = be16(b + 6);
     if (type == 0x888E) {
-        eapol_input(b + 8, blen - 8);
+        eapol_input(b + 8, blen - 8, (fc & FC_PROTECTED) != 0);
         return;
     }
     if (state != S_UP || net_active() != &wdev)
@@ -965,10 +976,14 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
         aid = (uint16_t)((body[4] | body[5] << 8) & 0x3FFF);
         lk_assoc_ok++;
         wlog("assoc ok, aid %u, %s", aid, secure ? "waiting for keys" : "open network");
-        iwl_set_assoc(cur.bssid, aid);
         if (secure) {
-            set_state(S_KEYS, "waiting for the access point's keys");
-            deadline = now + 4000;
+            if (fast_reauth) {
+                state = S_KEYS;
+                deadline = now + 4000;
+            } else if (state != S_UP) {
+                set_state(S_KEYS, "waiting for the access point's keys");
+                deadline = now + 4000;
+            }
         } else {
             connected();
         }
@@ -978,6 +993,31 @@ static void mgmt_input(uint8_t *f, size_t len, int rssi, uint64_t now)
         lk_deauth++;
         wlog("%s rx, reason %u, was state %d, %u ms since beacon", st == ST_DEAUTH ? "deauth" : "disassoc", reason,
              state, (unsigned)(now - last_beacon));
+        if (want_ssid[0] && cur.channel) {
+            /* Instant in-place re-auth/re-assoc on the current channel without dropping to S_IDLE */
+            bool was_up = (state == S_UP || fast_reauth);
+            have_ptk = have_gtk = replay_seen = anonce_valid = false;
+            rx_pn_reset_pending = false;
+            tx_pn = 1;
+            memset(rx_pn_min, 0, sizeof rx_pn_min);
+            memset(rx_gpn_min, 0, sizeof rx_gpn_min);
+            aid = 0;
+            if (tune(cur.channel)) {
+                tries = 0;
+                last_beacon = now;
+                if (was_up) {
+                    fast_reauth = true;
+                    state = S_AUTH;
+                    sup.armed = false;
+                } else {
+                    ksnprintf(msg, sizeof msg, "reconnecting to %s (channel %d)", cur.ssid, cur.channel);
+                    set_state(S_AUTH, msg);
+                }
+                send_auth();
+                deadline = now + 300;
+                return;
+            }
+        }
         ksnprintf(msg, sizeof msg, "disconnected by the access point (reason %u)", reason);
         link_drop(msg);
     }
@@ -1010,6 +1050,11 @@ void wifi_poll(void)
     /* link supervision: counts only time in which this function ran (see wifi_sup.h) */
     int sv = wsup_poll(&sup, now);
     if (state == S_UP) {
+        static uint64_t last_ka;
+        if (now - last_ka >= 15000) {
+            last_ka = now;
+            probe_ap(); /* periodic Null-Data keep-alive so AP never drops for inactivity */
+        }
         if (sv == WSUP_PROBE) {
             wlog("silent %u ms (%u beacon intervals), max poll gap %u: probe %u", sup.silent_ms,
                  sup.silent_ms / sup.beacon_ms, sup.max_gap, sup.probes);
@@ -1095,7 +1140,7 @@ void wifi_poll(void)
 static bool wdev_link(struct netdev *d)
 {
     (void)d;
-    return state == S_UP;
+    return state == S_UP || fast_reauth;
 }
 
 static int wdev_send(struct netdev *d, const void *frame, size_t len)
@@ -1126,8 +1171,9 @@ int wifi_ctl(int op, void *arg, size_t count)
     case WIFI_STATUS: {
         struct wifi_status *s = arg;
         memset(s, 0, sizeof *s);
+        bool up = (state == S_UP || fast_reauth);
         s->state = state == S_IDLE ? WIFI_S_IDLE : state == S_SCAN ? WIFI_S_SCANNING :
-                   state == S_UP ? WIFI_S_CONNECTED : WIFI_S_CONNECTING;
+                   up ? WIFI_S_CONNECTED : WIFI_S_CONNECTING;
         if (state >= S_AUTH) {
             strlcpy(s->ssid, cur.ssid, sizeof s->ssid);
             memcpy(s->bssid, cur.bssid, 6);
@@ -1137,8 +1183,8 @@ int wifi_ctl(int op, void *arg, size_t count)
         for (int i = 0; i < nbss; i++)
             if (state >= S_AUTH && !memcmp(bsses[i].bssid, cur.bssid, 6))
                 s->rssi = bsses[i].rssi;
-        s->rate_kbps = state == S_UP ? rates[rate_idx].kbps : 0;
-        if (state == S_UP) {
+        s->rate_kbps = up ? rates[rate_idx].kbps : 0;
+        if (up) {
             strlcpy(s->message, message, sizeof s->message);
         } else {                               /* `wifi status` doubles as `wifi debug`: add the counters */
             char dbg[96];

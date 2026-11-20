@@ -1579,7 +1579,7 @@ void gui_menu_char(uint32_t cp)
 #define KMENU_ANIM_MS 120
 
 #define CINNAMON_W 330
-#define CINNAMON_H 390
+#define CINNAMON_H 430
 #define CINNAMON_ACTION_W 44
 #define CINNAMON_SEARCH_H 32
 #define CINNAMON_ROW_H 52
@@ -1596,6 +1596,7 @@ struct cinnamon_app_def {
 };
 
 static const struct cinnamon_app_def cinnamon_apps[] = {
+    { N_("Firefox"),               N_("Web Browser"),             ICON_BROWSER,  APP_FIREFOX,   NULL },
     { N_("Terminal"),              N_("Command Shell"),          ICON_TERMINAL, APP_TERMINAL,  NULL },
     { N_("Text Editor"),           N_("Notes and documents"),     ICON_EDITOR,   APP_NOTES,     NULL },
     { N_("Calculator"),            N_("Basic & scientific math"), ICON_CALC,     APP_CALC,      NULL },
@@ -1634,26 +1635,6 @@ static struct {
 
 static bool kmenu_is_open(void) { return kmenu.open; }
 
-static inline char to_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
-
-static bool str_contains_ci(const char *haystack, const char *needle)
-{
-    if (!needle || !*needle)
-        return true;
-    if (!haystack)
-        return false;
-    for (; *haystack; haystack++) {
-        const char *h = haystack, *n = needle;
-        while (*h && *n && to_lower(*h) == to_lower(*n)) {
-            h++;
-            n++;
-        }
-        if (!*n)
-            return true;
-    }
-    return false;
-}
-
 static void kmenu_filter(void)
 {
     kmenu.filtered_n = 0;
@@ -1665,7 +1646,7 @@ static void kmenu_filter(void)
     for (int i = 0; i < CINNAMON_APP_COUNT; i++) {
         const char *t = T(cinnamon_apps[i].title);
         const char *d = T(cinnamon_apps[i].desc);
-        if (str_contains_ci(t, kmenu.query) || str_contains_ci(d, kmenu.query)) {
+        if (contains_ci(t, kmenu.query) || contains_ci(d, kmenu.query)) {
             kmenu.filtered[kmenu.filtered_n++] = i;
         }
     }
@@ -2891,10 +2872,12 @@ static struct rect status_row(int y, int h)
     struct rect r = status_sheet_rect();
     return (struct rect){ r.x + STATUS_PAD, r.y + y, r.w - 2 * STATUS_PAD, h };
 }
-static struct rect status_tile_rect(int i)       /* three 92x66 tiles, gap 6 */
+static struct rect status_tile_rect(int i)       /* two 141x66 tiles, gap 6 */
 {
     struct rect r = status_row(14, 66);
-    return (struct rect){ r.x + i * 98, r.y, 92, 66 };
+    int gap = 6;
+    int tw = (r.w - gap) / 2;
+    return (struct rect){ r.x + i * (tw + gap), r.y, tw, 66 };
 }
 static struct rect status_sound_slider(void) { return status_row(115, 18); }
 static struct rect status_disp_slider(void)  { return status_row(165, 18); }
@@ -2911,8 +2894,8 @@ static void status_set_hint(const char *msg)
     status_hint_t0 = timer_ticks();
 }
 
-/* Quick-settings tile click: 0 Wi-Fi (disconnect / reconnect to the saved network), 1 Bluetooth
- * (not supported yet), 2 Airplane mode (Wi-Fi radio off / on). */
+/* Quick-settings tile click: 0 Wi-Fi (disconnect / reconnect to the saved network),
+ * 1 Airplane mode (Wi-Fi radio off / on). */
 static void status_tile_click(int i)
 {
     ui_snd(SND_CLICK);
@@ -2920,8 +2903,6 @@ static void status_tile_click(int i)
     memset(&wst, 0, sizeof wst);
     int rc = wifi_ctl(WIFI_STATUS, &wst, 1);
     if (i == 1) {
-        status_set_hint(T("Bluetooth: not supported yet"));
-    } else if (i == 2) {
         int on = airplane_mode;                  /* airplane on -> radio on */
         if (rc < 0 || wst.state == WIFI_S_NONE) {
             status_set_hint(T("No Wi-Fi card found"));
@@ -3104,17 +3085,17 @@ static void draw_status_sheet(struct surface *s)
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     int wrc = wifi_ctl(WIFI_STATUS, &wst, 1);
-    static const char *const tile_names[3] = { N_("Wi-Fi"), N_("Bluetooth"), N_("Airplane") };
-    for (int i = 0; i < 3; i++) {
+    static const char *const tile_names[2] = { N_("Wi-Fi"), N_("Airplane") };
+    for (int i = 0; i < 2; i++) {
         struct rect tr = status_tile_rect(i);
         tr.x += dx;
         bool hv = hot.kind == T_STATUS_TILE && hot.index == i;
-        bool on = i == 0 ? (wrc >= 0 && wst.state == WIFI_S_CONNECTED && !airplane_mode) : i == 2 ? airplane_mode : false;
+        bool on = i == 0 ? (wrc >= 0 && wst.state == WIFI_S_CONNECTED && !airplane_mode) : airplane_mode;
         uint32_t bg = on ? rgb_mix(RAISED_BG, ACCENT, 70) : RAISED_BG;
         gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 16, bg, hv ? 255 : 215);
         if (on)
             gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 16, ACCENT, 140);
-        uint32_t fg = i == 1 ? TEXT_FAINT : on ? ACCENT : hv ? TEXT_HI : TEXT;
+        uint32_t fg = on ? ACCENT : hv ? TEXT_HI : TEXT;
         int icon;
         if (i == 0) {
             if (wst.state == WIFI_S_CONNECTED) {
@@ -3134,11 +3115,11 @@ static void draw_status_sheet(struct surface *s)
                 icon = ICON_WIFI0;
             }
         } else {
-            icon = (i == 1) ? ICON_BLUETOOTH : ICON_PLANE;
+            icon = ICON_PLANE;
         }
         gfx_image_tint(s, tr.x + (tr.w - 24) / 2, tr.y + 10, &icons[icon][ICON_40], fg, 255);
         text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, T(tile_names[i]),
-                         i == 1 ? TEXT_FAINT : on ? ACCENT : TEXT_DIM);
+                         on ? ACCENT : TEXT_DIM);
     }
 
     struct audio_info ainfo;
@@ -3553,7 +3534,7 @@ static struct target hit_test(int x, int y)
         for (int i = 0; i < 3; i++)
             if (rect_contains(status_power_row(i), x, y))
                 return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 2; i++)
             if (rect_contains(status_tile_rect(i), x, y))
                 return (struct target){ T_STATUS_TILE, i, 0, 0, status_tile_rect(i) };
         if (rect_contains(rect_inset(status_sound_slider(), -6), x, y))
