@@ -1020,7 +1020,18 @@ static void push_state_event(struct gwin *w)
 
 static void push_toast(const char *title, const char *body, uint32_t accent);
 
-static int launch_app(int app, const char *arg)
+#define LAUNCH_Q_SIZE 8
+struct pending_launch {
+    bool is_term;
+    int app;
+    bool has_arg;
+    char arg[128];
+};
+static struct pending_launch launch_q[LAUNCH_Q_SIZE];
+static int launch_qh, launch_qt;
+static int gui_launch_chan;
+
+static int launch_app_now(int app, const char *arg)
 {
     if (!active || app < 0 || app >= APP_COUNT)
         return -1;
@@ -1114,6 +1125,28 @@ static int launch_app(int app, const char *arg)
     w->tty->owner_pid = pid;
     w->tty->fg_pgid = pid;
     return wi;
+}
+
+static int launch_app(int app, const char *arg)
+{
+    if (!active || app < 0 || app >= APP_COUNT)
+        return -1;
+    if (kcompositor_task && current != kcompositor_task) {
+        int next = (launch_qt + 1) % LAUNCH_Q_SIZE;
+        if (next != launch_qh) {
+            launch_q[launch_qt].is_term = false;
+            launch_q[launch_qt].app = app;
+            launch_q[launch_qt].has_arg = arg != NULL;
+            if (arg)
+                strlcpy(launch_q[launch_qt].arg, arg, sizeof launch_q[launch_qt].arg);
+            else
+                launch_q[launch_qt].arg[0] = 0;
+            launch_qt = next;
+            wakeup(&gui_launch_chan);
+        }
+        return 0;
+    }
+    return launch_app_now(app, arg);
 }
 
 int gui_launch(int app)
@@ -1404,7 +1437,7 @@ static void power_action(int which)
     add_damage((struct rect){ 0, 0, W, H });
 }
 
-static void launch_terminal_cmd(const char *cmd)
+static void launch_terminal_cmd_now(const char *cmd)
 {
     int wi = -1;
     for (int i = 0; i < MAXWIN; i++)
@@ -1441,6 +1474,25 @@ static void launch_terminal_cmd(const char *cmd)
         w->tty->owner_pid = pid;
         w->tty->fg_pgid = pid;
     }
+}
+
+static void launch_terminal_cmd(const char *cmd)
+{
+    if (!active || !cmd)
+        return;
+    if (kcompositor_task && current != kcompositor_task) {
+        int next = (launch_qt + 1) % LAUNCH_Q_SIZE;
+        if (next != launch_qh) {
+            launch_q[launch_qt].is_term = true;
+            launch_q[launch_qt].app = APP_TERMINAL;
+            launch_q[launch_qt].has_arg = true;
+            strlcpy(launch_q[launch_qt].arg, cmd, sizeof launch_q[launch_qt].arg);
+            launch_qt = next;
+            wakeup(&gui_launch_chan);
+        }
+        return;
+    }
+    launch_terminal_cmd_now(cmd);
 }
 
 static void launch_selected(void)
@@ -4197,14 +4249,29 @@ void gui_init(void)
 /* WP-313: Preemptible kernel compositor thread */
 struct task *kcompositor_task = NULL;
 
+static void gui_drain_launches(void)
+{
+    while (launch_qh != launch_qt) {
+        struct pending_launch item = launch_q[launch_qh];
+        launch_qh = (launch_qh + 1) % LAUNCH_Q_SIZE;
+        if (item.is_term)
+            launch_terminal_cmd_now(item.arg);
+        else
+            launch_app_now(item.app, item.has_arg ? item.arg : NULL);
+    }
+}
+
 static int gui_thread_worker(void *arg)
 {
     (void)arg;
     for (;;) {
-        bkl_enter(BKL_CTX_SYS);
+        gui_drain_launches();
         gui_tick();
-        bkl_exit();
-        sleep_ms(16);                               /* ~60 FPS rate limiting */
+        if (launch_qh != launch_qt)
+            continue;
+        current->wake_tick = timer_ticks() + 16;    /* ~60 FPS rate limiting, wakes immediately on launch */
+        sleep_on(&gui_launch_chan);
+        current->wake_tick = 0;
     }
     return 0;
 }

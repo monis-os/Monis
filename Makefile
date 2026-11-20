@@ -621,7 +621,7 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 
 # WP-216: the payload image (Firefox, CJK font, big sysroot libraries). Not unpacked at boot.
 PAYLOAD      := $(B)/payload.img
-PAYLOAD_KEEP := third_party/linux-bin/monis-wayland
+PAYLOAD_KEEP := third_party/linux-bin/monis-wayland third_party/linux-sysroot/bin/bash
 LANGPACK     := $(wildcard third_party/firefox-langpack/langpack-tr@firefox.mozilla.org.xpi)   # WP-290: Turkish Firefox UI (scripts/fetch-firefox-langpack.sh)
 IWL_FW       := $(wildcard third_party/iwlwifi-fw/*.ucode)   # WP-260: Intel Wi-Fi firmware, read lazily from /linux/lib/firmware
 PAYLOAD_SRC  := $(shell find third_party/firefox-esr/ third_party/cjk-font/ third_party/linux-sysroot -type f 2>/dev/null) $(IWL_FW) $(LANGPACK)

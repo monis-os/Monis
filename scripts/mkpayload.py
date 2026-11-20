@@ -80,6 +80,10 @@ def closure(sysroot, roots):
     """Real (symlink-resolved) relative paths of every file the roots need at run time."""
     keep, todo = set(), list(roots)
     sysroot_real = os.path.realpath(sysroot)
+    for r in roots:
+        real = os.path.realpath(r)
+        if real.startswith(sysroot_real):
+            keep.add(real)
     while todo:
         p = todo.pop()
         needed, interp = needed_and_interp(p)
