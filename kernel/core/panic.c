@@ -100,6 +100,21 @@ static void details_clear(void)
     screen_text(0, 31, "MONIS KERNEL PANIC", 0x70);
 }
 
+static bool to_msod;
+static char msod_buf[4096];
+static size_t msod_len;
+static volatile bool msod_saving;
+
+static void msod_append(const char *s, size_t n)
+{
+    if (msod_len + n + 2 > sizeof(msod_buf))
+        return;
+    memcpy(msod_buf + msod_len, s, n);
+    msod_len += n;
+    msod_buf[msod_len++] = '\n';
+    msod_buf[msod_len] = '\0';
+}
+
 static void pline(uint8_t a, const char *fmt, ...)
 {
     char buf[128];
@@ -110,10 +125,13 @@ static void pline(uint8_t a, const char *fmt, ...)
     if (line < 25)
         screen_text(line, 2, buf, a);
     line++;
+    size_t blen = strlen(buf);
     if (to_serial) {
-        serial_write(buf, strlen(buf));
+        serial_write(buf, blen);
         serial_write("\n", 1);
     }
+    if (to_msod)
+        msod_append(buf, blen);
 }
 
 static bool frame_ok(uint64_t rbp)
@@ -367,10 +385,21 @@ static NORETURN void panic_screen(struct regs *r, const char *msg)
     serial_write("\n*** MONIS KERNEL PANIC ***\n", 28);
     to_screen = false;
     to_serial = true;
+    to_msod = true;
+    msod_len = 0;
     dump(r, msg);
     line = 22;
     pline(0x4F, "The system has been halted to protect your data.");
     to_serial = false;
+    to_msod = false;
+
+    if (!__atomic_exchange_n(&msod_saving, true, __ATOMIC_ACQ_REL) && msod_len > 0) {
+        extern int persist_write_panic(const char *buf, size_t len);
+        int sr = persist_write_panic(msod_buf, msod_len);
+        serial_write(sr == 0 ? "MSOD: saved raw MSODLOG1 to USB\n"
+                             : "MSOD: persist_write_panic skipped/failed\n",
+                     sr == 0 ? 31 : 40);
+    }
 
     bool egg = pick_egg();
     bool details = false;

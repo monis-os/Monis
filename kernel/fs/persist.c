@@ -240,6 +240,25 @@ int persist_save(void)
     return r;
 }
 
+/* Lock-free, zero-allocation raw MSOD crash writer safe under cli() in panic_screen(). */
+int persist_write_panic(const char *buf, size_t len)
+{
+    if (!ready || !buf || !len || part.sectors < 16)
+        return -ENODEV;
+    static uint8_t pbuf[4096];
+    memset(pbuf, 0, sizeof(pbuf));
+    size_t max_pay = sizeof(pbuf) - 16;
+    if (len > max_pay)
+        len = max_pay;
+    memcpy(pbuf, "MSODLOG1", 8);
+    uint32_t ulen = (uint32_t)len;
+    uint32_t ucrc = crc32((const uint8_t *)buf, len);
+    memcpy(pbuf + 8, &ulen, 4);
+    memcpy(pbuf + 12, &ucrc, 4);
+    memcpy(pbuf + 16, buf, len);
+    return part_write(&part, part.sectors - 8, 8, pbuf);
+}
+
 /* WP-247/WP-292: lock-free hint for the idle loop: would persist_tick() save something right now?
  * The scheduler state is only touched here and in persist_tick (BSP idle loop, BKL held). */
 bool persist_tick_due(void)

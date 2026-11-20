@@ -1040,7 +1040,7 @@ void linux_syscall(struct regs *r)
         if ((uint64_t)len + 1 > a2) { ret = -ERANGE; break; }
         if (!lok(a1, (uint64_t)len + 1, true)) { ret = -EFAULT; break; }
         memcpy((void *)a1, tmp, (size_t)len + 1);
-        ret = (int64_t)a1;
+        ret = (int64_t)(len + 1);
         break;
     }
     case LINUX_SYS_fork:
@@ -1397,6 +1397,8 @@ void linux_syscall(struct regs *r)
         struct linux_sysinfo si;
         memset(&si, 0, sizeof si);
         si.uptime = (int64_t)(timer_ticks() / 1000);
+        si.totalram = pmm_total_pages() * 4096ULL;
+        si.freeram = pmm_free_pages() * 4096ULL;
         si.mem_unit = 1;
         si.procs = (uint16_t)task_count();
         memcpy((void *)a1, &si, sizeof si);
