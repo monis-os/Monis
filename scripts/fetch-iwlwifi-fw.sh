@@ -30,6 +30,9 @@ WANT=(
     "iwlwifi-QuZ-a0-jf-b0-$API.ucode"
     "iwlwifi-Qu-c0-jf-b0-$API.ucode"
     "iwlwifi-Qu-b0-jf-b0-$API.ucode"
+    "iwlwifi-cc-a0-$API.ucode"
+    "iwlwifi-9260-th-b0-jf-b0-46.ucode"
+    "iwlwifi-9000-pu-b0-jf-b0-46.ucode"
 )
 # the first three are required for the "already present" shortcut; the jf files are best effort
 REQUIRED=3

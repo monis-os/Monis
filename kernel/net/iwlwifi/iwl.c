@@ -1228,34 +1228,58 @@ static const char *const qu_fw_names[6] = {
     "iwlwifi-Qu-b0-jf-b0-" IWL_QU_API ".ucode",
 };
 
+static const char *const cc_fw_names[1] = {
+    "iwlwifi-cc-a0-" IWL_QU_API ".ucode",
+};
+static const char *const f9000_fw_names[2] = {
+    "iwlwifi-9260-th-b0-jf-b0-46.ucode",
+    "iwlwifi-9000-pu-b0-jf-b0-46.ucode",
+};
+
 static int stage_firmware(void)
 {
     const char *const *names = qu_fw_names;
-    unsigned type = (g.hw_rev & 0xfff0) >> 4;
-    unsigned rftype = (g.hw_rf_id >> 12) & 0xfff;      /* CSR_HW_RFID_TYPE: 0x105 = Jf, 0x10a/0x10c = Hr */
-    int pref = -1;                                     /* which silicon: 0 QuZ, 1 Qu C0, 2 Qu B0 */
-    if (g.hw_rev == 0x351 || type == 0x35)
-        pref = 0;
-    else if (g.hw_rev == 0x332)
-        pref = 1;
-    else if (g.hw_rev == 0x331)
-        pref = 2;
-    int set = rftype == 0x105 ? 1 : 0;                 /* 0 = hr names, 1 = jf names */
     int order[6];
     int n = 0;
-    for (int s = 0; s < 2; s++) {                      /* the chosen radio set first, then the other as a last resort */
-        int rs = s == 0 ? set : 1 - set;
-        if (pref >= 0)
-            order[n++] = rs * 3 + pref;
-        for (int k = 0; k < 3; k++)
-            if (k != pref)
-                order[n++] = rs * 3 + k;
+
+    if (g.fam == FAM_CC) {
+        names = cc_fw_names;
+        order[0] = 0;
+        n = 1;
+        ilog("firmware choice: AX200 (Cc), trying %s", names[0]);
+    } else if (g.fam == FAM_9000) {
+        names = f9000_fw_names;
+        /* Discrete 9260 (0x2526/0x271b/0x271c) prefers 9260-th; CNVi 9560/9462 prefers 9000-pu */
+        bool is_9260 = (g.dev == 0x2526 || g.dev == 0x271b || g.dev == 0x271c);
+        order[0] = is_9260 ? 0 : 1;
+        order[1] = is_9260 ? 1 : 0;
+        n = 2;
+        ilog("firmware choice: Intel 9000 (%04x), first try %s", g.dev, names[order[0]]);
+    } else {
+        unsigned type = (g.hw_rev & 0xfff0) >> 4;
+        unsigned rftype = (g.hw_rf_id >> 12) & 0xfff;      /* CSR_HW_RFID_TYPE: 0x105 = Jf, 0x10a/0x10c = Hr */
+        int pref = -1;                                     /* which silicon: 0 QuZ, 1 Qu C0, 2 Qu B0 */
+        if (g.hw_rev == 0x351 || type == 0x35)
+            pref = 0;
+        else if (g.hw_rev == 0x332)
+            pref = 1;
+        else if (g.hw_rev == 0x331)
+            pref = 2;
+        int set = rftype == 0x105 ? 1 : 0;                 /* 0 = hr names, 1 = jf names */
+        for (int s = 0; s < 2; s++) {                      /* the chosen radio set first, then the other as a last resort */
+            int rs = s == 0 ? set : 1 - set;
+            if (pref >= 0)
+                order[n++] = rs * 3 + pref;
+            for (int k = 0; k < 3; k++)
+                if (k != pref)
+                    order[n++] = rs * 3 + k;
+        }
+        if (pref < 0)
+            ilog("unknown HW_REV %08x: trying every Qu firmware file", g.hw_rev);
+        ilog("firmware choice: HW_REV %08x (%s), RF type %03x (%s), first try %s", g.hw_rev,
+             pref == 0 ? "QuZ" : pref == 1 ? "Qu C0" : pref == 2 ? "Qu B0" : "unknown", rftype,
+             rftype == 0x105 ? "Jf" : rftype == 0x10a || rftype == 0x10c ? "Hr" : "unknown, assuming Hr", names[order[0]]);
     }
-    if (pref < 0)
-        ilog("unknown HW_REV %08x: trying every Qu firmware file", g.hw_rev);
-    ilog("firmware choice: HW_REV %08x (%s), RF type %03x (%s), first try %s", g.hw_rev,
-         pref == 0 ? "QuZ" : pref == 1 ? "Qu C0" : pref == 2 ? "Qu B0" : "unknown", rftype,
-         rftype == 0x105 ? "Jf" : rftype == 0x10a || rftype == 0x10c ? "Hr" : "unknown, assuming Hr", names[order[0]]);
     int err = 0, tried = 0;
     for (int i = 0; i < n && !fwbuf; i++) {
         char path[96];
@@ -1685,12 +1709,12 @@ void iwl_probe(const struct pci_info *e)
         return;
     }
     ilog("Intel Wi-Fi %04x:%04x (%s), Monis iwlwifi stage A", e->dev.vendor, e->dev.device, g.name);
-    step("chip family supported by stage A");
-    if (g.fam != FAM_QU) {
-        ilog("this chip family needs a different context info (gen3) or firmware; stage A leaves it alone");
+    step("chip family supported (Qu/AX201, Cc/AX200, 9000/9260/9560)");
+    if (g.fam != FAM_QU && g.fam != FAM_CC && g.fam != FAM_9000) {
+        ilog("this chip family needs context info gen3 (AX210/BE200); leaving it alone");
         pci_claim(&e->dev, "iwlwifi");
-        fail("family %d (%s) recognised but not supported in stage A", g.fam, g.name);
-        boot_warn("Wi-Fi: Intel %s (%04x:%04x) recognised, no driver for this family yet", g.name, e->dev.vendor,
+        fail("family %d (%s) recognised (needs Gen3 context info)", g.fam, g.name);
+        boot_warn("Wi-Fi: Intel %s (%04x:%04x) recognised, Gen3 driver planned for V2", g.name, e->dev.vendor,
                   e->dev.device);
         return;
     }
