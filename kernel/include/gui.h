@@ -20,6 +20,7 @@ void gui_bootscreen(int permille);     /* WP-216: Rail boot screen + progress li
 bool gui_active(void);
 void gui_tick(void);
 void gui_mouse(int dx, int dy, uint8_t buttons);
+void gui_cycle_mouse_sens(int dir);
 void gui_mouse_abs(int x, int y, uint8_t buttons);   /* WP-233: tablets, screen coordinates */
 void gui_wheel(int dz);             /* dz > 0: wheel turned towards the user */
 struct tty *gui_focus_tty(void);

@@ -128,12 +128,7 @@ static void kbd_report(struct hid *h, const uint8_t *r, int len)
 
 static int accel(int d)
 {
-    int a = d < 0 ? -d : d;
-    if (a > 12)
-        return d * 3;
-    if (a > 5)
-        return d * 2;
-    return d;
+    return d; /* Raw 1:1 deltas; user-configurable sensitivity lives in gui.c (WINCTL_MOUSE_SENS) */
 }
 
 static int32_t get_bits(const uint8_t *r, int len, int off, int size, bool sign)
@@ -150,10 +145,23 @@ static int32_t get_bits(const uint8_t *r, int len, int off, int size, bool sign)
     return (int32_t)v;
 }
 
+static uint8_t prev_dpi_btn;
+
+static void check_dpi_buttons(uint8_t extra)
+{
+    uint8_t rising = extra & ~prev_dpi_btn;
+    prev_dpi_btn = extra;
+    if (rising & (1u << 0))      /* HID button 6 (index 5): DPI cycle / DPI+ */
+        gui_cycle_mouse_sens(+1);
+    else if (rising & (1u << 1)) /* HID button 7 (index 6): DPI- */
+        gui_cycle_mouse_sens(-1);
+}
+
 static void boot_mouse_report(const uint8_t *r, int len)
 {
     if (len < 3)
         return;
+    check_dpi_buttons((r[0] >> 5) & 3u);
     gui_mouse(accel((int8_t)r[1]), accel((int8_t)r[2]), r[0] & 7);
     if (len >= 4 && (int8_t)r[3])
         gui_wheel(-(int8_t)r[3]);
@@ -167,10 +175,16 @@ static void pointer_report(struct hid *h, const uint8_t *r, int len)
             return;
         base = 8;
     }
-    uint8_t b = 0;
-    for (int i = 0; i < h->nbtn && i < 3; i++)
-        if (get_bits(r, len, base + h->btn_off + i, 1, false))
-            b |= (uint8_t)(1u << i);
+    uint8_t b = 0, extra = 0;
+    for (int i = 0; i < h->nbtn && i < 8; i++) {
+        if (get_bits(r, len, base + h->btn_off + i, 1, false)) {
+            if (i < 3)
+                b |= (uint8_t)(1u << i);
+            else if (i >= 5)
+                extra |= (uint8_t)(1u << (i - 5));
+        }
+    }
+    check_dpi_buttons(extra);
     int wheel = h->wheel.valid ? get_bits(r, len, base + h->wheel.off, h->wheel.size, true) : 0;
     if (h->x.rel) {
         int dx = get_bits(r, len, base + h->x.off, h->x.size, true);

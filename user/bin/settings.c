@@ -458,6 +458,17 @@ static void page_display(struct cc *c)
         int nb = 200 + (int)(bf * 800.0f + 0.5f);
         sys_win_ctl(0, WINCTL_BRIGHTNESS, (unsigned long)nb);
     }
+    long ms_cur = sys_win_ctl(0, WINCTL_MOUSE_SENS, 0);
+    if (ms_cur < 20 || ms_cur > 200) ms_cur = 65;
+    char ms_sub[64];
+    snprintf(ms_sub, sizeof ms_sub, "Pointer & mouse-look speed (%ld%%)", ms_cur);
+    r = card(c, 68, T("Cursor sensitivity"), ms_sub, 260);
+    float msf = (float)(ms_cur - 20) / 180.0f;
+    struct rect msl = ctrl(r, 180, 20);
+    if (ui_slider(c->ui, 1621, msl, &msf, true)) {
+        int ns = 20 + (int)(msf * 180.0f + 0.5f);
+        sys_win_ctl(0, WINCTL_MOUSE_SENS, (unsigned long)ns);
+    }
     r = card(c, 68, T("Scale"), T("Size of text and apps"), 200);
     value_text(c, r, "100%", THEME_TEXT);
     r = card(c, 68, T("Night light"), T("Warmer colours in the evening. Coming soon."), 200);

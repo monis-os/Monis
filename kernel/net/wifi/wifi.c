@@ -451,6 +451,9 @@ static void debug_line(char *buf, size_t n)
     ksnprintf(buf, n, "rx %u tx %u/%u (AX201)", hw.rx_frames, hw.tx_ok, hw.tx_tries);
 }
 
+static void auto_schedule(uint64_t now);
+static void begin_connect(uint64_t now);
+
 static void start_scan(void)
 {
     for (int i = 0; i < nbss; i++)             /* forget networks not heard for a minute */
@@ -459,8 +462,16 @@ static void start_scan(void)
     set_state(S_SCAN, "scanning");
     scan_ch = 1;
     if (iwl_start_scan() != 0) {
+        bool want_ret = scan_return != 0;
         scan_return = 0;
+        if (want_ret && want_ssid[0] && cur.ssid[0] && !strcmp(cur.ssid, want_ssid)) {
+            wlog("scan failed during reconnect; retrying known AP %s directly", cur.ssid);
+            begin_connect(timer_ticks());
+            return;
+        }
         set_state(S_IDLE, "scan failed");
+        if (auto_active && want_ssid[0])
+            auto_schedule(timer_ticks());
         return;
     }
     deadline = timer_ticks() + 8000;

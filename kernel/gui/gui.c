@@ -209,6 +209,8 @@ static uint64_t last_frame, last_minute = ~0ULL, last_blink;
 static bool blink_on = true;
 
 static int mx, my;
+static int mouse_sens = 65;                  /* WINCTL_MOUSE_SENS: 20..200% (default 65%) */
+static int ms_acc_x, ms_acc_y;               /* sub-pixel fractional accumulator (units of 1/100 px) */
 static uint8_t mbuttons;
 static int cursor_shape = CURSOR_ARROW;
 static struct target hot;
@@ -4048,13 +4050,48 @@ static void rclick(void)
     }
 }
 
+static void gui_mouse_raw(int dx, int dy, uint8_t buttons);
+
 /* WP-233: a tablet reports where the pointer is, not how far it moved. */
 void gui_mouse_abs(int x, int y, uint8_t buttons)
 {
-    gui_mouse(clampi(x, 0, W - 1) - mx, clampi(y, 0, H - 1) - my, buttons);
+    gui_mouse_raw(clampi(x, 0, W - 1) - mx, clampi(y, 0, H - 1) - my, buttons);
+}
+
+void gui_cycle_mouse_sens(int dir)
+{
+    static const int steps[] = { 35, 65, 100, 145 };
+    int best = 0, best_d = 999;
+    for (int i = 0; i < 4; i++) {
+        int d = steps[i] - mouse_sens;
+        if (d < 0) d = -d;
+        if (d < best_d) { best_d = d; best = i; }
+    }
+    int next = (best + (dir < 0 ? 3 : 1)) & 3;
+    mouse_sens = steps[next];
+    ms_acc_x = ms_acc_y = 0;
+    if (active) {
+        char body[32];
+        ksnprintf(body, sizeof body, "Sensitivity: %d%%", mouse_sens);
+        toast_snd = SND_CLICK;
+        push_toast("Mouse DPI", body, ACCENT);
+    }
 }
 
 void gui_mouse(int dx, int dy, uint8_t buttons)
+{
+    if (dx || dy) {
+        ms_acc_x += dx * mouse_sens;
+        ms_acc_y += dy * mouse_sens;
+        dx = ms_acc_x / 100;
+        dy = ms_acc_y / 100;
+        ms_acc_x -= dx * 100;
+        ms_acc_y -= dy * 100;
+    }
+    gui_mouse_raw(dx, dy, buttons);
+}
+
+static void gui_mouse_raw(int dx, int dy, uint8_t buttons)
 {
     if (!active)
         return;
@@ -4736,6 +4773,15 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         fb_set_brightness(brightness_level);
         add_damage((struct rect){ 0, 0, W, H });
         return brightness_level;
+    }
+    if (op == WINCTL_MOUSE_SENS) {
+        if (arg == 0)
+            return mouse_sens;
+        if (arg < 20) arg = 20;
+        if (arg > 200) arg = 200;
+        mouse_sens = (int)arg;
+        ms_acc_x = ms_acc_y = 0;
+        return mouse_sens;
     }
     if (op == WINCTL_NOTIFY) {
         const struct win_notify *n = (const struct win_notify *)arg;

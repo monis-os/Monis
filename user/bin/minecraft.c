@@ -24,7 +24,7 @@ static void ensure_default_options(int chunk_threads)
                 "ao:0\n"
                 "biomeBlendRadius:0\n"
                 "renderClouds:false\n"
-                "renderDistance:8\n"
+                "renderDistance:6\n"
                 "simulationDistance:6\n"
                 "entityDistanceScaling:0.75\n"
                 "maxFps:60\n"
@@ -80,7 +80,7 @@ int main(int argc, char **argv)
     memset(&si, 0, sizeof si);
     sysinfo(&si);
     int ncpu = si.ncpus > 0 ? (int)si.ncpus : 4;
-    int lp_threads = ncpu >= 8 ? ncpu - 2 : (ncpu > 2 ? ncpu - 1 : 2);
+    int lp_threads = ncpu >= 8 ? ncpu / 2 : (ncpu > 2 ? ncpu - 1 : 2);
     int chunk_threads = ncpu >= 8 ? 3 : 2;
     uint64_t ram_mib = si.total_ram >> 20;
     const char *xmx = ram_mib >= 8192 ? "3G" : (ram_mib >= 3584 ? "2G" : "1G");

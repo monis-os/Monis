@@ -143,7 +143,7 @@ static bool detect_ps2_touchpad(void)
     return b1 == 0x47 || b1 == 0x3C;
 }
 
-static int accel(int d)
+static int __attribute__((unused)) accel(int d)
 {
     int a = d < 0 ? -d : d;
     if (a > 12)
@@ -173,7 +173,7 @@ void mouse_byte(uint8_t b)
         return;
     int dx = (int)packet[1] - (int)((packet[0] << 4) & 0x100);
     int dy = (int)packet[2] - (int)((packet[0] << 3) & 0x100);
-    gui_mouse(accel(dx), -accel(dy), packet[0] & 7);
+    gui_mouse(dx, -dy, packet[0] & 7);
     if (packet_len == 4) {
         int dz = (mouse_id == 4) ? ((int8_t)(uint8_t)(packet[3] << 4) >> 4) : (int)(int8_t)packet[3];
         if (dz)
