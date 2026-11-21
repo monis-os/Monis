@@ -279,6 +279,20 @@ struct gsp_arguments_cached {
     uint64_t profiler_size;
 } __attribute__((packed));
 
+/* GSP-RM 535.113.01 PACKED_REGISTRY_TABLE (required right after GSP_SET_SYSTEM_INFO!) */
+struct gsp_packed_registry_entry {
+    uint32_t name_offset;
+    uint8_t  type; /* 1 = DWORD */
+    uint8_t  pad[3];
+    uint32_t data;
+    uint32_t length;
+} __attribute__((packed));
+
+struct gsp_packed_registry_table {
+    uint32_t size;
+    uint32_t num_entries;
+} __attribute__((packed));
+
 /* Exact 535.113.01 GSP_SET_SYSTEM_INFO payload (PCI/BAR/Bus topology) */
 struct gsp_system_info {
     uint64_t gpu_phys_addr;

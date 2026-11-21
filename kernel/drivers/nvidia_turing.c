@@ -80,6 +80,8 @@ static bool nv_gsp_init_done;
 static bool nv_rm_objects_ready;
 static uint32_t nv_sec2_mbox0, nv_sec2_mbox1;
 static uint32_t nv_wpr2_lo, nv_wpr2_hi;
+static uint64_t nv_wpr2_verified;
+static bool nv_msi_cap_found;
 static uint32_t nv_rpc_seq = 1;
 static uint32_t nv_h_client    = 0xC1000001U;
 static uint32_t nv_h_device    = 0xD0000001U;
@@ -232,8 +234,8 @@ static void nv_publish_proc(void)
         "BAR1     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "BAR2     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
-        "WPR2     : lo=0x%08x hi=0x%08x  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x)\n"
-        "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
+        "WPR2     : lo=0x%08x hi=0x%08x  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
+        "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
@@ -245,8 +247,8 @@ static void nv_publish_proc(void)
         (unsigned long)nv_bar2_pa, (unsigned long)(nv_bar2_sz >> 20), (unsigned long)(nv_bar2_map_sz >> 20),
         (unsigned long)(nv_vram_bytes >> 20), (unsigned long)(nv_vram_usable_top >> 20),
         (unsigned long)(nv_vram_cursor >> 20),
-        nv_wpr2_lo, nv_wpr2_hi, nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1,
-        nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0,
+        nv_wpr2_lo, nv_wpr2_hi, nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
+        nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
         nv_fence_seq,
@@ -269,7 +271,8 @@ static void nv_pci_wake_d0(const struct pci_dev *d)
                     pci_write16(d, cap + 4, (uint16_t)(pmcsr & ~3U));
                     nv_delay_ms(12);
                 }
-                break;
+            } else if (id == 0x05) { /* PCI MSI Capability */
+                nv_msi_cap_found = true;
             }
             cap = next;
         }
@@ -278,6 +281,28 @@ static void nv_pci_wake_d0(const struct pci_dev *d)
 }
 
 /* ---- Milestone 2: PRAMIN 1 MiB Sliding VRAM Window + VMM v2 49-bit Page Tables ---- */
+static void nv_pramin_read(uint64_t vram_addr, void *dst_buf, size_t len)
+{
+    if (nv_sim_mode) {
+        memset(dst_buf, 0, len);
+        return;
+    }
+    uint8_t *p = (uint8_t *)dst_buf;
+    while (len > 0) {
+        uint64_t win_base = vram_addr & ~0xFFFFULL;
+        uint32_t win_off = (uint32_t)(vram_addr - win_base);
+        size_t chunk = MIN(len, (size_t)(NV_PRAMIN_SIZE - win_off));
+        nv_wr32(NV_PBUS_BAR0_WINDOW, (uint32_t)(win_base >> 16));
+        (void)nv_rd32(NV_PBUS_BAR0_WINDOW);
+        volatile uint8_t *src = (volatile uint8_t *)nv_bar0 + NV_PRAMIN_BASE + win_off;
+        for (size_t i = 0; i < chunk; i++)
+            p[i] = src[i];
+        vram_addr += chunk;
+        p += chunk;
+        len -= chunk;
+    }
+}
+
 static void nv_pramin_write(uint64_t vram_addr, const void *src, size_t len)
 {
     if (nv_sim_mode)
@@ -980,6 +1005,13 @@ void nvidia_turing_post_payload_init(void)
     nv_pramin_write(nv_wpr_meta_va->gsp_fw_wpr_start, nv_wpr_meta_va, sizeof(*nv_wpr_meta_va));
 
     nv_sec2_wpr2_ok = nv_sec2_run_booter(booter, booter_sz, nv_wpr_meta_pa);
+    if (nv_sim_mode) {
+        nv_wpr2_verified = nv_wpr_meta_va->verified;
+    } else if (nv_sec2_wpr2_ok) {
+        struct gsp_fw_wpr_meta rb;
+        nv_pramin_read(nv_wpr_meta_va->gsp_fw_wpr_start, &rb, sizeof(rb));
+        nv_wpr2_verified = rb.verified;
+    }
     if (!nv_sec2_wpr2_ok) {
         ksnprintf(nv_status_msg, sizeof(nv_status_msg),
                   "SEC2 booter_load failed (mbox0=0x%08x wpr2=%08x..%08x)",
@@ -1065,6 +1097,12 @@ void nvidia_turing_post_payload_init(void)
         si.b_is_primary = 0;
         si.b_is_display_enabled = 1;
         nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
+
+        /* Mandatory 2nd boot RPC: SET_REGISTRY (packed registry table required before GSP_INIT_DONE!) */
+        struct gsp_packed_registry_table reg_tbl;
+        reg_tbl.size = (uint32_t)sizeof(reg_tbl);
+        reg_tbl.num_entries = 0;
+        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_SET_REGISTRY, &reg_tbl, sizeof(reg_tbl));
 
         for (int i = 0; i < 400; i++) {
             uint32_t fn = nv_gsp_poll_msgq();

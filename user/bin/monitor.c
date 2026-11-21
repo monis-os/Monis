@@ -65,6 +65,23 @@ static void sample(void)
         fclose(df);
     }
 
+    FILE *nvf = fopen("/proc/nv", "r");
+    if (nvf) {
+        char nline[160];
+        while (fgets(nline, sizeof nline, nvf)) {
+            nline[strcspn(nline, "\r\n")] = 0;
+            if (strncmp(nline, "GPU      : ", 11) == 0) {
+                char *par = strchr(nline + 11, '(');
+                if (par && par > nline + 11) par[-1] = 0;
+                snprintf(gpu_drv, sizeof gpu_drv, "%s", nline + 11);
+            } else if (strncmp(nline, "Status   : ", 11) == 0) {
+                if (strstr(nline + 11, "ONLINE"))
+                    snprintf(gpu_stats, sizeof gpu_stats, "GSP-RM Online");
+            }
+        }
+        fclose(nvf);
+    }
+
     cpu_temp_str[0] = 0;
     FILE *tf = fopen("/proc/thermal", "r");
     if (tf) {
