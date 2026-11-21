@@ -678,8 +678,8 @@ static int builtin(struct cmd *c)
                        "           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\n"
                        "Keys:      Tab completes, Up/Down browse history, Ctrl+C cancels,\n"
                        "           Ctrl+L clears the screen, Shift+PgUp/PgDn scroll back.\n\n"
-                       "Programs live in /bin; try:  ls /bin   fetch   edit notes.txt   snake\n"
-                       "                             ps   free   dmesg | tail   cat /proc/cpuinfo\n"));
+                       "Programs live in /bin; try:  ls /bin   fetch   lsblk   sensors   df   cal\n"
+                       "                             ps   free   dmesg | tail   btctl   wifi\n"));
         return 0;
     }
     return 127;

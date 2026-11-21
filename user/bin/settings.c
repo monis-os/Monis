@@ -490,7 +490,7 @@ static void page_display(struct cc *c)
     value_text(c, r, T("32-bit"), THEME_TEXT);
     long br_cur = sys_win_ctl(0, WINCTL_BRIGHTNESS, 0);
     if (br_cur < 200 || br_cur > 1000) br_cur = 1000;
-    r = card(c, 68, T("Brightness"), T("Display luminance (20% - 100%)"), 260);
+    r = card(c, 68, T("Brightness"), T("Adjust screen brightness"), 260);
     float bf = (float)(br_cur - 200) / 800.0f;
     struct rect bsl = ctrl(r, 180, 20);
     if (ui_slider(c->ui, 1620, bsl, &bf, true)) {
