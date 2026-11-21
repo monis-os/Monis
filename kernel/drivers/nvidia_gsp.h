@@ -66,8 +66,77 @@
 #define NV_PGSP_FALCON_OS                (NV_PGSP_BASE + 0x0080U)
 #define NV_PRISCV_RISCV_CPUCTL           (NV_PGSP_BASE + 0x1388U)
 
-/* Usermode channel doorbell */
+/* Usermode channel doorbell & PTIMER */
+#define NV_PTIMER_TIME_0                 0x009400U
+#define NV_PTIMER_TIME_1                 0x009410U
 #define NV_USERMODE_NOTIFY_CHANNEL       0x810090U
+
+/* NVIDIA GPU Engine Object Classes (Turing -> Ampere -> Ada -> Blackwell) */
+#define NV01_ROOT_CLIENT                 0x00000000U
+#define NV01_DEVICE_0                    0x00000080U
+#define NV20_SUBDEVICE_0                 0x00002080U
+#define FERMI_VASPACE_A                  0x000090F1U
+
+#define TURING_CHANNEL_GPFIFO_A          0x0000C46FU
+#define AMPERE_CHANNEL_GPFIFO_A          0x0000C56FU
+#define BLACKWELL_CHANNEL_GPFIFO_A       0x0000C96FU
+
+#define TURING_A_3D                      0x0000C597U
+#define AMPERE_B_3D                      0x0000C797U
+#define ADA_A_3D                         0x0000C997U
+#define BLACKWELL_A_3D                   0x0000CD97U
+
+#define TURING_DMA_COPY_A                0x0000C5B5U
+#define AMPERE_DMA_COPY_B                0x0000C7B5U
+#define ADA_DMA_COPY_A                   0x0000C9B5U
+#define BLACKWELL_DMA_COPY_A             0x0000CDB5U
+
+/* GSP-RM 535.113.01 RM_ALLOC / RM_CONTROL RPC Function IDs */
+#define NV_VGPU_MSG_FUNCTION_ALLOC_ROOT             14U
+#define NV_VGPU_MSG_FUNCTION_ALLOC_OBJECT           17U
+#define NV_VGPU_MSG_FUNCTION_FREE                   18U
+#define NV_VGPU_MSG_FUNCTION_RM_CONTROL             25U
+
+struct gsp_rm_alloc_req {
+    uint32_t h_root;
+    uint32_t h_parent;
+    uint32_t h_object_new;
+    uint32_t h_class;
+    uint32_t status;
+    uint32_t params_size;
+    uint32_t flags;
+    uint32_t pad;
+} __attribute__((packed));
+
+struct gsp_rm_ctrl_req {
+    uint32_t h_client;
+    uint32_t h_object;
+    uint32_t cmd;
+    uint32_t status;
+    uint32_t params_size;
+    uint32_t flags;
+} __attribute__((packed));
+
+struct gsp_channel_alloc_params {
+    uint32_t h_object_error;
+    uint32_t h_object_buffer;
+    uint64_t gp_fifo_offset;
+    uint32_t gp_fifo_entries;
+    uint32_t flags;
+    uint32_t h_context_share;
+    uint32_t h_va_space;
+    uint32_t h_userd_memory;
+    uint64_t userd_offset;
+    uint32_t engine_type;
+    uint32_t subdevice_id;
+} __attribute__((packed));
+
+/* Turing/Ampere/Ada/Blackwell VMM v2 Page Table Entry bits */
+#define NV_VMM_PTE_VALID                 (1ULL << 0)
+#define NV_VMM_PTE_APERTURE_VRAM         (0ULL << 1)
+#define NV_VMM_PTE_APERTURE_SYS_COH      (2ULL << 1)
+#define NV_VMM_PTE_VOLATILE              (1ULL << 3)
+#define NV_VMM_PTE_ADDR_SHIFT            8U
 
 /* ---- Firmware Container Binary Headers (linux-firmware nvidia/tu102/gsp) ---- */
 #define NVFW_BIN_MAGIC                   0x000010DEU

@@ -23,8 +23,28 @@ static char cp_buf[65536];
 
 static char cfg_user[32] = "MonisPlayer";
 static int  cfg_ram_gb = 3;
-static int  cfg_render_dist = 5;
-static int  cfg_perf_mode = 0; /* 0 = 540p Turbo (2x FS), 1 = 720p, 2 = Native */
+static int  cfg_render_dist = 8;
+static int  cfg_perf_mode = 0; /* 0 = 1080p Native, 1 = 720p, 2 = 540p */
+static bool nv_hw_ready = false;
+static char nv_gpu_label[64] = "";
+
+static void detect_nvidia_hw(void)
+{
+    nv_hw_ready = false;
+    nv_gpu_label[0] = 0;
+    FILE *f = fopen("/proc/nv", "r");
+    if (!f)
+        return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (strncmp(line, "GPU      : ", 11) == 0)
+            snprintf(nv_gpu_label, sizeof nv_gpu_label, "%s", line + 11);
+        if (strstr(line, "GSP-RM 535.113.01 ONLINE"))
+            nv_hw_ready = true;
+    }
+    fclose(f);
+}
 
 /* Verified Microsoft account state */
 static bool acc_signed_in = false;
@@ -94,13 +114,12 @@ static void save_launcher_cfg(void)
 
 static void ensure_default_options(int chunk_threads, int render_dist, int perf_mode)
 {
-    int ow = (perf_mode == 0) ? 640 : (perf_mode == 1 ? 960 : 1280);
-    int oh = (perf_mode == 0) ? 360 : (perf_mode == 1 ? 540 : 720);
-    int sim_dist = render_dist < 5 ? 5 : (render_dist > 5 ? 5 : render_dist);
-    /* Always keep /tmp/mc-scale2x in sync with perf_mode (3 = 3x FS, 2 = 2x FS) */
-    if (perf_mode == 0 || perf_mode == 1) {
+    int ow = (perf_mode == 0) ? 1920 : (perf_mode == 1 ? 1280 : 960);
+    int oh = (perf_mode == 0) ? 1080 : (perf_mode == 1 ? 720 : 540);
+    int sim_dist = nv_hw_ready ? render_dist : 5;
+    if (perf_mode == 2) {
         FILE *tf = fopen("/tmp/mc-scale2x", "w");
-        if (tf) { fprintf(tf, "%d\n", perf_mode == 0 ? 3 : 2); fclose(tf); }
+        if (tf) { fputs("2\n", tf); fclose(tf); }
     } else {
         unlink("/tmp/mc-scale2x");
     }
@@ -126,11 +145,11 @@ static void ensure_default_options(int chunk_threads, int render_dist, int perf_
                 "particles:2\n"
                 "overrideWidth:%d\n"
                 "overrideHeight:%d\n"
-                "guiScale:%d\n"
+                "guiScale:2\n"
                 "narrator:0\n"
                 "skipMultiplayerWarning:true\n"
                 "tutorialStep:none\n",
-                render_dist, sim_dist, ow, oh, perf_mode == 0 ? 1 : 2);
+                render_dist, sim_dist, ow, oh);
             fclose(f);
         }
     }
@@ -146,7 +165,7 @@ static void ensure_default_options(int chunk_threads, int render_dist, int perf_
             "  },\n"
             "  \"advanced\": {\n"
             "    \"enable_memory_tracing\": false,\n"
-            "    \"use_advanced_staging_buffers\": false,\n"
+            "    \"use_advanced_staging_buffers\": %s,\n"
             "    \"disable_incompatible_mod_warnings\": true\n"
             "  },\n"
             "  \"performance\": {\n"
@@ -161,6 +180,7 @@ static void ensure_default_options(int chunk_threads, int render_dist, int perf_
             "    \"use_no_error_g_l_context\": true\n"
             "  }\n"
             "}\n",
+            nv_hw_ready ? "true" : "false",
             chunk_threads);
         fclose(sf);
     }
@@ -185,6 +205,7 @@ static const char *find_mc_root(int *out_fabric)
 
 static int launch_minecraft(const char *user, int ram_gb, int render_dist)
 {
+    detect_nvidia_hw();
     int use_fabric = 0;
     const char *mc_root = find_mc_root(&use_fabric);
     if (!mc_root)
@@ -250,8 +271,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "export WAYLAND_DISPLAY=wayland-0\n"
         "export XCOMPOSEFILE=/tmp/.XCompose\n"
         "export EGL_PLATFORM=wayland\n"
-        "export LIBGL_ALWAYS_SOFTWARE=1\n"
-        "export GALLIUM_DRIVER=llvmpipe\n"
+        "%s"
         "export LP_NUM_THREADS=%d\n"
         "export LP_PERF=no_mipmap,no_mip_linear,no_rho_approx,no_linear\n"
         "export LIBGL_DRIVERS_PATH=/linux/usr/lib/x86_64-linux-gnu/dri\n"
@@ -286,6 +306,8 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "  --accessToken '%s' \\\n"
         "  --userType %s\n",
         mc_root, mc_root, mc_root, mc_root,
+        nv_hw_ready ? "export GALLIUM_DRIVER=nouveau\nexport MESA_LOADER_DRIVER_OVERRIDE=nouveau\n"
+                    : "export LIBGL_ALWAYS_SOFTWARE=1\nexport GALLIUM_DRIVER=llvmpipe\n",
         lp_threads, xmx,
         acc_signed_in ? "" :
             "  -Dminecraft.api.auth.host=http://127.0.0.1:1 \\\n"
@@ -315,7 +337,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
                 "export LD_LIBRARY_PATH=/tmp/mc-glfw:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu:/linux/opt/minecraft/natives\n"
                 "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64\n"
                 "export XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-0 XCOMPOSEFILE=/tmp/.XCompose\n"
-                "export EGL_PLATFORM=wayland LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=%d LP_PERF=no_mipmap,no_mip_linear,no_rho_approx,no_linear\n"
+                "export EGL_PLATFORM=wayland %s LP_NUM_THREADS=%d LP_PERF=no_mipmap,no_mip_linear,no_rho_approx,no_linear\n"
                 "export LIBGL_DRIVERS_PATH=/linux/usr/lib/x86_64-linux-gnu/dri __EGL_VENDOR_LIBRARY_FILENAMES=/linux/usr/share/glvnd/egl_vendor.d/50_mesa.json\n"
                 "export MESA_GL_VERSION_OVERRIDE=4.5 MESA_GLSL_VERSION_OVERRIDE=450 MESA_NO_ERROR=1 MESA_SHADER_CACHE_DIR=/home/minecraft/.mesa_cache ALSOFT_DRIVERS=alsa HOME=/home\n"
                 "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx%s -Xms512M -XX:+ErrorFileToStderr -XX:+UseG1GC -XX:MaxGCPauseMillis=15 -XX:+ParallelRefProcEnabled -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=25 -XX:G1ReservePercent=20 -XX:G1HeapRegionSize=8M \\\n"
@@ -323,6 +345,8 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
                 "  -Dorg.lwjgl.glfw.libname=/linux/usr/lib/x86_64-linux-gnu/libglfw_monis.so -Dorg.lwjgl.openal.libname=/linux/usr/lib/x86_64-linux-gnu/libopenal.so.1 \\\n"
                 "  -Dorg.lwjgl.opengl.libname=/linux/usr/lib/x86_64-linux-gnu/libGL.so.1 -Dorg.lwjgl.util.NoChecks=true \\\n"
                 "  %s @/tmp/mc.args %s --version 1.18 --gameDir /home/minecraft --assetsDir %s/assets --assetIndex 1.18 --username '%s' --uuid '%s' --accessToken '%s' --userType msa\n",
+                nv_hw_ready ? "GALLIUM_DRIVER=nouveau MESA_LOADER_DRIVER_OVERRIDE=nouveau"
+                            : "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe",
                 lp_threads, xmx,
                 use_fabric ? "-Dfabric.gameJarPath=/linux/opt/minecraft/versions/1.18/1.18.jar -Dfabric.addMods=/linux/opt/minecraft/mods -Dfabric.skipMcProvider=false" : "",
                 use_fabric ? "net.fabricmc.loader.impl.launch.knot.KnotClient" : "net.minecraft.client.main.Main",
@@ -491,6 +515,7 @@ int main(int argc, char **argv)
     int def_ram = ram_mib >= 8192 ? 3 : (ram_mib >= 3584 ? 2 : 1);
     load_launcher_cfg(def_ram);
     load_account_cfg();
+    detect_nvidia_hw();
 
     if (argc > 1 && strcmp(argv[1], "--direct") == 0) {
         const char *u = (argc > 2 && argv[2][0]) ? argv[2] : cfg_user;
@@ -522,9 +547,10 @@ int main(int argc, char **argv)
         draw_monis_cube_logo(s, hdr.x + 16, hdr.y + 16);
         text_draw(s, hdr.x + 82, hdr.y + 16, &font_large, "Minecraft 1.18", THEME_TEXT_HI);
         text_draw(s, hdr.x + 82, hdr.y + 52, &font_ui,
-                  has_fabric ? "Monis Optimized  |  Java 21 + Fabric + Sodium"
-                             : "Monis Optimized  |  Java 21 + Mesa llvmpipe",
-                  THEME_TEXT_DIM);
+                  nv_hw_ready ? (nv_gpu_label[0] ? nv_gpu_label : "NVIDIA Hardware Acceleration (GSP-RM)")
+                              : (has_fabric ? "Monis Optimized  |  Java 21 + Fabric + Sodium"
+                                            : "Monis Optimized  |  Java 21 + Mesa llvmpipe"),
+                  nv_hw_ready ? THEME_OK : THEME_TEXT_DIM);
         const char *badge = ready ? "Ready" : (dl_pid > 0 ? "Downloading" : "Not Installed");
         uint32_t bcol = ready ? THEME_OK : THEME_ACCENT;
         int bw = text_width(&font_ui_bold, badge) + 22;
@@ -593,14 +619,14 @@ int main(int argc, char **argv)
         }
 
         gfx_fill(s, sc.x + 16, sc.y + 188, sc.w - 32, 1, THEME_LINE);
-        text_draw(s, sc.x + 20, sc.y + 200, &font_ui_bold, "Performance mode", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 200, &font_ui_bold, "Resolution", THEME_TEXT_HI);
         text_draw(s, sc.x + 20, sc.y + 220, &font_ui,
-                  cfg_perf_mode == 0 ? "640x360 + 3x crisp fullscreen (30-60 FPS)"
-                  : (cfg_perf_mode == 1 ? "960x540 + 2x crisp fullscreen (25-35 FPS)" : "1280x720 balanced software GL"),
+                  cfg_perf_mode == 0 ? "1920x1080 Native Full HD (NVIDIA HW Accel)"
+                  : (cfg_perf_mode == 1 ? "1280x720 HD" : "960x540 + 2x fullscreen"),
                   THEME_TEXT_DIM);
-        static const char *const perf_lbl[3] = { "360p Max", "540p", "720p" };
-        static const int perf_w[3] = { 80, 56, 56 };
-        int px = sc.x + sc.w - 210;
+        static const char *const perf_lbl[3] = { "1080p", "720p", "540p" };
+        static const int perf_w[3] = { 66, 56, 56 };
+        int px = sc.x + sc.w - 196;
         for (int i = 0; i < 3; i++) {
             struct rect pb_btn = { px, sc.y + 202, perf_w[i], 30 };
             if (ui_button(&ui, 350 + i, pb_btn, perf_lbl[i], cfg_perf_mode == i)) {

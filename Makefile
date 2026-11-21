@@ -629,7 +629,7 @@ PAYLOAD      := $(B)/payload.img
 PAYLOAD_KEEP := third_party/linux-bin/monis-wayland third_party/linux-sysroot/bin/bash
 LANGPACK     := $(wildcard third_party/firefox-langpack/langpack-tr@firefox.mozilla.org.xpi)   # WP-290: Turkish Firefox UI (scripts/fetch-firefox-langpack.sh)
 IWL_FW       := $(wildcard third_party/iwlwifi-fw/*.ucode)   # WP-260: Intel Wi-Fi firmware, read lazily from /linux/lib/firmware
-NV_FW        := $(wildcard third_party/nvidia-fw/tu102/gsp/*.bin) # NVIDIA Turing GSP-RM 535.113.01 firmware
+NV_FW        := $(wildcard third_party/nvidia-fw/*/gsp/*.bin) # NVIDIA Turing/Ampere/Ada GSP-RM 535.113.01 firmware
 PUBLIC_BETA  ?= 0
 PAYLOAD_SRC  := $(wildcard third_party/firefox-esr/firefox third_party/firefox-esr/distribution/policies.json third_party/cjk-font/NotoSansCJK-Regular.ttc third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61 third_party/mesa-gl/libEGL.so.1 third_party/openjdk-21/java-21-openjdk-amd64/release third_party/linux-sysroot/usr/share/monis/McDownload118.java third_party/linux-sysroot/usr/share/monis/McAuth.java third_party/linux-sysroot/etc/ssl/certs/ca-certificates.crt $(if $(filter 0,$(PUBLIC_BETA)),third_party/minecraft-1.18/classpath.txt third_party/minecraft-1.18/fabric_classpath.txt third_party/minecraft-1.18/fabric_cache/remappedJars/minecraft-1.18-0.20.1/client-intermediary.jar)) $(IWL_FW) $(NV_FW) $(LANGPACK)
 $(PAYLOAD): scripts/mkpayload.py $(PAYLOAD_KEEP) $(PAYLOAD_SRC)
@@ -639,7 +639,7 @@ $(PAYLOAD): scripts/mkpayload.py $(PAYLOAD_KEEP) $(PAYLOAD_SRC)
 >   $(if $(wildcard third_party/openjdk-21),--tree /linux/usr/lib/jvm=third_party/openjdk-21) \
 >   $(if $(and $(filter 0,$(PUBLIC_BETA)),$(wildcard third_party/minecraft-1.18)),--tree /linux/opt/minecraft=third_party/minecraft-1.18,$(if $(wildcard third_party/minecraft-1.18/natives),--tree /linux/opt/minecraft/natives=third_party/minecraft-1.18/natives)) \
 >   $(foreach f,$(IWL_FW),--file /linux/lib/firmware/$(notdir $(f))=$(f)) \
->   $(foreach f,$(NV_FW),--file /linux/lib/firmware/nvidia/tu102/gsp/$(notdir $(f))=$(f)) \
+>   $(if $(wildcard third_party/nvidia-fw),--tree /linux/lib/firmware/nvidia=third_party/nvidia-fw) \
 >   $(foreach f,$(LANGPACK),--file /linux/opt/firefox/distribution/extensions/$(notdir $(f))=$(f)) \
 >   --file /linux/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc=third_party/cjk-font/NotoSansCJK-Regular.ttc
 

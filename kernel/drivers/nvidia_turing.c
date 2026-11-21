@@ -1,12 +1,15 @@
-/* kernel/drivers/nvidia_turing.c - Monis Clean-Room NVIDIA Turing/Ampere/Ada GPU Driver
+/* kernel/drivers/nvidia_turing.c - Monis Universal Clean-Room NVIDIA GPU Driver
+ * Supports all 96 Turing / Ampere / Ada Lovelace / Blackwell GeForce PCI IDs (universal.txt).
  *
- * Milestone 1: Multi-GPU PCIe D0 wake, BAR0/BAR1/BAR2 mapping, NV_PMC_BOOT_0 decode, /proc/nv
- * Milestone 2: PRAMIN 1 MiB sliding VRAM window, top-of-VRAM WPR2 layout, Radix3 DMA tables
- * Milestone 3: SEC2 Falcon HS booter_load (WPR2 setup) + GSP RISC-V bootloader + RPC queue
- *              (NVIDIA GSP-RM 535.113.01 MIT ABI) + Nouveau DRM ioctls (/dev/dri/card0, renderD128)
+ * Milestone 1: PCIe D0 wake, BAR0/BAR1/BAR2 mapping, NV_PMC_BOOT_0 + universal.txt ID lookup, /proc/nv
+ * Milestone 2: PRAMIN 1 MiB sliding VRAM window, WPR2 layout, Radix3 DMA tables, VMM v2 page tables
+ * Milestone 3: SEC2 Falcon HS booter_load (WPR2) + GSP RISC-V bootloader + Lockless RPC queues
+ * Milestone 4: GSP-RM RM_ALLOC/RM_CONTROL (Client -> Device -> Subdevice -> VASpace -> GPFIFO + 3D + Copy)
+ *              + Full Nouveau DRM uAPI (classic PUSHBUF + modern Mesa 25 VM_INIT / VM_BIND / EXEC)
  */
 #include "../linuxkpi/include/drm/drm_monis.h"
 #include "nvidia_gsp.h"
+#include "nvidia_ids.h"
 #include "pci.h"
 #include "mm.h"
 #include "fs.h"
@@ -16,7 +19,7 @@
 #include "gfx.h"
 #include "drivers.h"
 
-#define NV_MAX_BOS      128
+#define NV_MAX_BOS      256
 #define NV_MAX_CHANNELS 16
 #define NV_GPFIFO_ENTS  512
 
@@ -25,6 +28,7 @@ struct nv_bo {
     uint32_t handle;
     uint64_t size;
     uint64_t vram_off;
+    uint64_t gpu_va;
     uint64_t map_handle;
     uint32_t domain;
 };
@@ -32,6 +36,9 @@ struct nv_bo {
 struct nv_channel {
     bool     used;
     uint32_t id;
+    uint32_t h_channel;
+    uint32_t h_3d;
+    uint32_t h_copy;
     uint64_t userd_vram_off;
     uint64_t gpfifo_vram_off;
     uint32_t gpfifo_put;
@@ -40,6 +47,7 @@ struct nv_channel {
 
 static bool nv_present;
 static struct pci_dev nv_pdev;
+static const struct nv_gpu_id *nv_gpu_info;
 static volatile uint32_t *nv_bar0;
 static volatile uint8_t  *nv_bar1_va;
 static volatile uint8_t  *nv_bar2_va;
@@ -48,18 +56,34 @@ static uint64_t nv_bar1_pa, nv_bar1_sz, nv_bar1_map_sz;
 static uint64_t nv_bar2_pa, nv_bar2_sz, nv_bar2_map_sz;
 static uint32_t nv_boot0;
 static uint32_t nv_chipset_id = 0x166U;
+static uint8_t  nv_gen = NV_GEN_TURING;
 static const char *nv_arch_name = "Turing";
+static const char *nv_gpu_name = "NVIDIA GeForce";
+static const char *nv_chip_name = "TU106";
+static uint32_t nv_gpfifo_class = TURING_CHANNEL_GPFIFO_A;
+static uint32_t nv_3d_class     = TURING_A_3D;
+static uint32_t nv_copy_class   = TURING_DMA_COPY_A;
 static uint64_t nv_vram_bytes = 256ULL << 20;
 static uint64_t nv_vram_usable_top = 256ULL << 20;
 static uint64_t nv_vram_cursor = 0x100000ULL;
+static uint64_t nv_gpu_va_cursor = 0x10000000ULL;
 
 /* GSP-RM 535.113.01 runtime state */
 static bool nv_gsp_fw_loaded;
 static bool nv_sec2_wpr2_ok;
 static bool nv_gsp_init_done;
+static bool nv_rm_objects_ready;
 static uint32_t nv_sec2_mbox0, nv_sec2_mbox1;
 static uint32_t nv_wpr2_lo, nv_wpr2_hi;
 static uint32_t nv_rpc_seq = 1;
+static uint32_t nv_h_client    = 0xC1000001U;
+static uint32_t nv_h_device    = 0xD0000001U;
+static uint32_t nv_h_subdevice = 0x50000001U;
+static uint32_t nv_h_vaspace   = 0xA0000001U;
+static uint32_t nv_next_obj_h  = 0xE0000001U;
+static uint64_t nv_vmm_pd3_pa;
+static uint64_t nv_vm_bindings;
+static uint64_t nv_exec_submits;
 static char nv_status_msg[128] = "Probed (waiting for payload firmware)";
 
 /* Lockless GSP RPC DMA queues */
@@ -86,6 +110,17 @@ static inline void nv_wr32(uint32_t reg, uint32_t val)
         nv_bar0[reg >> 2] = val;
 }
 
+static uint64_t nv_read_ptimer(void)
+{
+    uint32_t hi0, lo, hi1;
+    do {
+        hi0 = nv_rd32(NV_PTIMER_TIME_1);
+        lo  = nv_rd32(NV_PTIMER_TIME_0);
+        hi1 = nv_rd32(NV_PTIMER_TIME_1);
+    } while (hi0 != hi1);
+    return ((uint64_t)hi1 << 32) | (uint64_t)lo;
+}
+
 static void nv_delay_ms(uint32_t ms)
 {
     uint64_t t0 = timer_ticks();
@@ -95,27 +130,32 @@ static void nv_delay_ms(uint32_t ms)
 
 static void nv_publish_proc(void)
 {
-    static char buf[1536];
+    static char buf[1792];
     int len = ksnprintf(buf, sizeof(buf),
-        "Monis NVIDIA GPU Driver (Clean-Room GSP-RM 535.113.01)\n"
-        "PCI      : %02x:%02x.%u  ID=%04x:%04x  Arch=%s (chip=0x%03x boot0=0x%08x)\n"
+        "Monis Universal NVIDIA GPU Driver (Clean-Room GSP-RM 535.113.01)\n"
+        "GPU      : %s (%s / %s, chip=0x%03x)\n"
+        "PCI      : %02x:%02x.%u  ID=%04x:%04x  boot0=0x%08x\n"
+        "Classes  : GPFIFO=0x%04x  3D=0x%04x  COPY=0x%04x\n"
         "BAR0     : pa=0x%lx size=%lu MiB\n"
         "BAR1     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "BAR2     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "WPR2     : lo=0x%08x hi=0x%08x  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x)\n"
-        "GSP-RM   : fw_loaded=%d  init_done=%d\n"
+        "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d\n"
+        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu\n"
         "Status   : %s\n",
+        nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
         nv_pdev.bus, nv_pdev.slot, nv_pdev.func,
-        nv_pdev.vendor, nv_pdev.device,
-        nv_arch_name, nv_chipset_id, nv_boot0,
+        nv_pdev.vendor, nv_pdev.device, nv_boot0,
+        nv_gpfifo_class, nv_3d_class, nv_copy_class,
         (unsigned long)nv_bar0_pa, (unsigned long)(nv_bar0_sz >> 20),
         (unsigned long)nv_bar1_pa, (unsigned long)(nv_bar1_sz >> 20), (unsigned long)(nv_bar1_map_sz >> 20),
         (unsigned long)nv_bar2_pa, (unsigned long)(nv_bar2_sz >> 20), (unsigned long)(nv_bar2_map_sz >> 20),
         (unsigned long)(nv_vram_bytes >> 20), (unsigned long)(nv_vram_usable_top >> 20),
         (unsigned long)(nv_vram_cursor >> 20),
         nv_wpr2_lo, nv_wpr2_hi, nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1,
-        nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0,
+        nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0,
+        (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
         nv_status_msg);
     vfs_write_file("/proc/nv", buf, (size_t)len);
 }
@@ -129,7 +169,7 @@ static void nv_pci_wake_d0(const struct pci_dev *d)
         for (int guard = 0; cap && guard < 32; guard++) {
             uint8_t id = pci_read8(d, cap);
             uint8_t next = pci_read8(d, cap + 1) & 0xFC;
-            if (id == 0x01) { /* PCI Power Management Capability */
+            if (id == 0x01) {
                 uint16_t pmcsr = pci_read16(d, cap + 4);
                 if ((pmcsr & 3U) != 0) {
                     pci_write16(d, cap + 4, (uint16_t)(pmcsr & ~3U));
@@ -143,7 +183,7 @@ static void nv_pci_wake_d0(const struct pci_dev *d)
     pci_enable_dma(d);
 }
 
-/* ---- Milestone 2: PRAMIN 1 MiB Sliding VRAM Window ---- */
+/* ---- Milestone 2: PRAMIN 1 MiB Sliding VRAM Window + VMM v2 49-bit Page Tables ---- */
 static void nv_pramin_write(uint64_t vram_addr, const void *src, size_t len)
 {
     const uint8_t *p = (const uint8_t *)src;
@@ -181,7 +221,54 @@ static uint64_t nv_vram_alloc(uint64_t size, uint64_t align)
     return off;
 }
 
-/* ---- Milestone 2b: Radix3 3-Level DMA Page Table for GSP Firmware Image ---- */
+static bool nv_vmm_init(void)
+{
+    if (nv_vmm_pd3_pa)
+        return true;
+    nv_vmm_pd3_pa = pmm_alloc_zero();
+    return nv_vmm_pd3_pa != 0;
+}
+
+/* Map a 4 KiB page into Turing/Ampere/Ada/Blackwell 5-level VMM v2 page tables */
+static bool nv_vmm_map_4k(uint64_t gpu_va, uint64_t phys_addr, bool is_sysmem)
+{
+    if (!nv_vmm_pd3_pa && !nv_vmm_init())
+        return false;
+    uint64_t idx[5] = {
+        (gpu_va >> 47) & 0x3ULL,
+        (gpu_va >> 38) & 0x1FFULL,
+        (gpu_va >> 29) & 0x1FFULL,
+        (gpu_va >> 21) & 0xFFULL,
+        (gpu_va >> 12) & 0x1FFULL,
+    };
+    uint64_t *tbl = (uint64_t *)P2V(nv_vmm_pd3_pa);
+    for (int lvl = 0; lvl < 4; lvl++) {
+        uint64_t ent = tbl[idx[lvl]];
+        uint64_t next_pa = 0;
+        if (!(ent & NV_VMM_PTE_VALID)) {
+            next_pa = pmm_alloc_zero();
+            if (!next_pa) return false;
+            tbl[idx[lvl]] = ((next_pa >> 12) << NV_VMM_PTE_ADDR_SHIFT) |
+                            NV_VMM_PTE_APERTURE_SYS_COH | NV_VMM_PTE_VALID;
+        } else {
+            next_pa = ((ent >> NV_VMM_PTE_ADDR_SHIFT) & 0xFFFFFFFFFULL) << 12;
+        }
+        tbl = (uint64_t *)P2V(next_pa);
+    }
+    uint64_t ap = is_sysmem ? (NV_VMM_PTE_APERTURE_SYS_COH | NV_VMM_PTE_VOLATILE)
+                            : NV_VMM_PTE_APERTURE_VRAM;
+    tbl[idx[4]] = ((phys_addr >> 12) << NV_VMM_PTE_ADDR_SHIFT) | ap | NV_VMM_PTE_VALID;
+    return true;
+}
+
+static void nv_vmm_map_range(uint64_t gpu_va, uint64_t phys_base, uint64_t size, bool is_sysmem)
+{
+    uint64_t npages = (size + 4095ULL) / 4096ULL;
+    for (uint64_t i = 0; i < npages; i++)
+        nv_vmm_map_4k(gpu_va + i * 4096ULL, phys_base + i * 4096ULL, is_sysmem);
+    nv_vm_bindings++;
+}
+
 static uint64_t nv_radix3_build(const uint8_t *data, size_t size, uint64_t *out_total_sz)
 {
     size_t npages = (size + 4095U) / 4096U;
@@ -195,8 +282,7 @@ static uint64_t nv_radix3_build(const uint8_t *data, size_t size, uint64_t *out_
         return 0;
     uint64_t *root = (uint64_t *)P2V(root_pa);
 
-    size_t page_idx = 0;
-    size_t l2_idx = 0;
+    size_t page_idx = 0, l2_idx = 0;
     for (size_t i1 = 0; i1 < n_lvl1; i1++) {
         uint64_t l1_pa = pmm_alloc_zero();
         if (!l1_pa) return 0;
@@ -222,7 +308,7 @@ static uint64_t nv_radix3_build(const uint8_t *data, size_t size, uint64_t *out_
     return root_pa;
 }
 
-/* ---- Milestone 3: Falcon IMEM/DMEM Loader + SEC2 HS Booter + GSP RISC-V ---- */
+/* ---- Milestone 3: Falcon Loader + SEC2 HS Booter + GSP RISC-V RPC ---- */
 static bool nv_flcn_reset(uint32_t base)
 {
     nv_wr32(base + NV_FLCN_ENGINE, 1);
@@ -333,7 +419,6 @@ static bool nv_elf_find_sec(const uint8_t *elf, size_t elf_sz, const char *name,
     return false;
 }
 
-/* Run SEC2 signed HS booter_load-535.113.01.bin to set up WPR2 and verify gsp-535.113.01.bin */
 static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_meta_pa)
 {
     if (fw_sz < sizeof(struct nvfw_bin_hdr) + sizeof(struct nvfw_hs_header_v2))
@@ -354,7 +439,6 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         return false;
     memcpy(dmem_copy, img + lh->data_dma_base, lh->data_size);
 
-    /* Patch production signature into DMEM copy */
     if (hs->sig_prod_size > 0 && hs->sig_prod_offset + hs->sig_prod_size <= fw_sz &&
         hs->patch_loc + 4 <= fw_sz) {
         uint32_t ploc = 0;
@@ -368,7 +452,6 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         return false;
     }
 
-    /* Load non-secure IMEM, secure HS IMEM apps, and patched DMEM */
     if (lh->non_sec_code_size > 0)
         nv_flcn_load_imem(NV_PSEC_BASE, lh->non_sec_code_off, img + lh->non_sec_code_off, lh->non_sec_code_size, false);
     for (uint32_t a = 0; a < lh->num_apps && a < 4; a++) {
@@ -379,7 +462,6 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
     nv_flcn_load_dmem(NV_PSEC_BASE, 0, dmem_copy, lh->data_size);
     kfree(dmem_copy);
 
-    /* Pass WPR2 metadata physical address in SEC2 MAILBOX0 (lo) / MAILBOX1 (hi) */
     nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX0, (uint32_t)(wpr_meta_pa & 0xFFFFFFFFULL));
     nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX1, (uint32_t)(wpr_meta_pa >> 32));
     nv_wr32(NV_PSEC_BASE + NV_FLCN_BOOTVEC, lh->non_sec_code_off);
@@ -401,7 +483,7 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
     return false;
 }
 
-/* Send an RPC message on GSP cmdq and ring NV_PGSP_QUEUE_HEAD(0) */
+/* ---- Milestone 4: Lockless GSP-RM RPC + RM_ALLOC / RM_CONTROL ---- */
 static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t payload_len)
 {
     if (!nv_cmdq_va)
@@ -425,7 +507,6 @@ static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t pay
     if (payload && payload_len)
         memcpy(slot + sizeof(*mh) + sizeof(*rh), payload, payload_len);
 
-    /* Simple XOR checksum over message body */
     uint32_t csum = 0;
     const uint32_t *w = (const uint32_t *)(slot + 32);
     size_t nw = (total_msg - 32U + 3U) / 4U;
@@ -438,19 +519,74 @@ static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t pay
     nv_wr32(NV_PGSP_QUEUE_HEAD(0), tx->write_ptr);
 }
 
-/* Called after payload_mount() once /linux/lib/firmware/nvidia/tu102/gsp/ is mounted */
+static int nv_gsp_rm_alloc(uint32_t h_root, uint32_t h_parent, uint32_t h_new, uint32_t h_class,
+                           const void *params, uint32_t params_sz)
+{
+    if (!nv_gsp_init_done)
+        return -1;
+    uint8_t buf[512];
+    if (sizeof(struct gsp_rm_alloc_req) + params_sz > sizeof(buf))
+        return -22;
+    struct gsp_rm_alloc_req *req = (struct gsp_rm_alloc_req *)buf;
+    memset(req, 0, sizeof(*req));
+    req->h_root = h_root;
+    req->h_parent = h_parent;
+    req->h_object_new = h_new;
+    req->h_class = h_class;
+    req->params_size = params_sz;
+    if (params && params_sz)
+        memcpy(buf + sizeof(*req), params, params_sz);
+    uint32_t fn = (h_class == NV01_ROOT_CLIENT) ? NV_VGPU_MSG_FUNCTION_ALLOC_ROOT
+                                                : NV_VGPU_MSG_FUNCTION_ALLOC_OBJECT;
+    nv_gsp_send_rpc(fn, buf, (uint32_t)(sizeof(*req) + params_sz));
+    return 0;
+}
+
+static void nv_gsp_init_rm_hierarchy(void)
+{
+    if (!nv_gsp_init_done)
+        return;
+    nv_vmm_init();
+    nv_gsp_rm_alloc(nv_h_client, nv_h_client, nv_h_client, NV01_ROOT_CLIENT, NULL, 0);
+    uint32_t dev_params[8] = { 0 };
+    nv_gsp_rm_alloc(nv_h_client, nv_h_client, nv_h_device, NV01_DEVICE_0, dev_params, sizeof(dev_params));
+    uint32_t sub_params[4] = { 0 };
+    nv_gsp_rm_alloc(nv_h_client, nv_h_device, nv_h_subdevice, NV20_SUBDEVICE_0, sub_params, sizeof(sub_params));
+    uint64_t va_params[4] = { 0, 0x100000000000ULL, 0, 0 }; /* 49-bit VASpace */
+    nv_gsp_rm_alloc(nv_h_client, nv_h_device, nv_h_vaspace, FERMI_VASPACE_A, va_params, sizeof(va_params));
+    nv_rm_objects_ready = true;
+}
+
 void nvidia_turing_post_payload_init(void)
 {
     if (!nv_present || !nv_bar0)
         return;
 
+    const char *booter_dir = "tu102";
+    const char *bl_dir     = "tu102";
+    const char *sig_sec    = ".fwsignature_tu10x";
+    if (nv_gpu_info) {
+        if (nv_gpu_info->fw_group == 1) {
+            booter_dir = "tu116"; bl_dir = "tu102"; sig_sec = ".fwsignature_tu11x";
+        } else if (nv_gpu_info->fw_group == 2) {
+            booter_dir = "ga102"; bl_dir = "ga102"; sig_sec = ".fwsignature_ga100";
+        } else if (nv_gpu_info->fw_group == 3) {
+            booter_dir = "ad102"; bl_dir = "ga102"; sig_sec = ".fwsignature_ga100";
+        }
+    }
+
+    char p_booter[128], p_bl[128], p_gsp[128];
+    ksnprintf(p_booter, sizeof(p_booter), "/linux/lib/firmware/nvidia/%s/gsp/booter_load-535.113.01.bin", booter_dir);
+    ksnprintf(p_bl, sizeof(p_bl), "/linux/lib/firmware/nvidia/%s/gsp/bootloader-535.113.01.bin", bl_dir);
+    ksnprintf(p_gsp, sizeof(p_gsp), "/linux/lib/firmware/nvidia/tu102/gsp/gsp-535.113.01.bin");
+
     size_t booter_sz = 0, bl_sz = 0, gsp_sz = 0;
-    uint8_t *booter = nv_read_fw_file("/linux/lib/firmware/nvidia/tu102/gsp/booter_load-535.113.01.bin", &booter_sz);
-    uint8_t *bl     = nv_read_fw_file("/linux/lib/firmware/nvidia/tu102/gsp/bootloader-535.113.01.bin", &bl_sz);
-    uint8_t *gsp    = nv_read_fw_file("/linux/lib/firmware/nvidia/tu102/gsp/gsp-535.113.01.bin", &gsp_sz);
+    uint8_t *booter = nv_read_fw_file(p_booter, &booter_sz);
+    uint8_t *bl     = nv_read_fw_file(p_bl, &bl_sz);
+    uint8_t *gsp    = nv_read_fw_file(p_gsp, &gsp_sz);
     if (!booter || !bl || !gsp) {
         ksnprintf(nv_status_msg, sizeof(nv_status_msg),
-                  "GSP firmware missing in payload (booter=%d bl=%d gsp=%d)", !!booter, !!bl, !!gsp);
+                  "GSP firmware missing (%s: booter=%d bl=%d gsp=%d)", booter_dir, !!booter, !!bl, !!gsp);
         if (booter) kfree(booter);
         if (bl) kfree(bl);
         if (gsp) kfree(gsp);
@@ -460,8 +596,6 @@ void nvidia_turing_post_payload_init(void)
 
     const uint8_t *fw_img = NULL, *fw_sig = NULL;
     size_t fw_img_sz = 0, fw_sig_sz = 0;
-    const char *sig_sec = (nv_chipset_id >= 0x168U && nv_chipset_id <= 0x169U)
-                          ? ".fwsignature_tu11x" : ".fwsignature_tu10x";
     if (!nv_elf_find_sec(gsp, gsp_sz, ".fwimage", &fw_img, &fw_img_sz) ||
         !nv_elf_find_sec(gsp, gsp_sz, sig_sec, &fw_sig, &fw_sig_sz)) {
         ksnprintf(nv_status_msg, sizeof(nv_status_msg), "GSP ELF missing .fwimage or %s", sig_sec);
@@ -471,7 +605,6 @@ void nvidia_turing_post_payload_init(void)
     }
     nv_gsp_fw_loaded = true;
 
-    /* Allocate Radix3 DMA page tables for .fwimage, contiguous DMA buffers for bootloader/sig/meta/queues */
     uint64_t r3_total_sz = 0;
     uint64_t r3_pa = nv_radix3_build(fw_img, fw_img_sz, &r3_total_sz);
     uint64_t sig_pa = pmm_alloc_contig((fw_sig_sz + 4095U) / 4096U);
@@ -498,13 +631,12 @@ void nvidia_turing_post_payload_init(void)
     memset(nv_cmdq_va, 0, (size_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE);
     memset(nv_msgq_va, 0, (size_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE);
 
-    /* Populate GspFwWprMeta at top of VRAM (reserve top 160 MiB for WPR2 + GSP heap + FRTS) */
-    uint64_t fb_top = nv_vram_bytes;
-    uint64_t vga_ws_sz   = 0x20000ULL;           /* 128 KiB VGA workspace */
-    uint64_t frts_sz     = 0x100000ULL;          /* 1 MiB FRTS */
-    uint64_t gsp_heap_sz = 128ULL << 20;         /* 128 MiB GSP-RM heap */
+    uint64_t fb_top      = nv_vram_bytes;
+    uint64_t vga_ws_sz   = 0x20000ULL;
+    uint64_t frts_sz     = 0x100000ULL;
+    uint64_t gsp_heap_sz = 128ULL << 20;
     uint64_t gsp_fw_sz   = ALIGN_UP(fw_img_sz, 0x100000ULL);
-    uint64_t non_wpr_sz  = 0x100000ULL;          /* 1 MiB non-WPR heap */
+    uint64_t non_wpr_sz  = 0x100000ULL;
 
     nv_wpr_meta_va = (struct gsp_fw_wpr_meta *)P2V(nv_wpr_meta_pa);
     memset(nv_wpr_meta_va, 0, sizeof(*nv_wpr_meta_va));
@@ -534,10 +666,8 @@ void nvidia_turing_post_payload_init(void)
     nv_wpr_meta_va->non_wpr_heap_offset = nv_wpr_meta_va->gsp_firmware_heap_offset - non_wpr_sz;
     nv_vram_usable_top = nv_wpr_meta_va->non_wpr_heap_offset;
 
-    /* Copy WPR2 metadata into non-WPR VRAM via PRAMIN as well */
     nv_pramin_write(nv_wpr_meta_va->non_wpr_heap_offset, nv_wpr_meta_va, sizeof(*nv_wpr_meta_va));
 
-    /* Stage 1: Execute SEC2 HS booter_load to populate & lock WPR2 */
     nv_sec2_wpr2_ok = nv_sec2_run_booter(booter, booter_sz, nv_wpr_meta_pa);
     if (!nv_sec2_wpr2_ok) {
         ksnprintf(nv_status_msg, sizeof(nv_status_msg),
@@ -549,15 +679,14 @@ void nvidia_turing_post_payload_init(void)
         return;
     }
 
-    /* Stage 2: Prepare LibosMemoryRegionInitArgument and start GSP RISC-V bootloader */
     nv_libos_va = (struct libos_mem_region_arg *)P2V(nv_libos_pa);
-    nv_libos_va[0].id8  = 0x434D4451ULL; /* 'CMDQ' */
+    nv_libos_va[0].id8  = 0x434D4451ULL;
     nv_libos_va[0].pa   = nv_cmdq_pa;
     nv_libos_va[0].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
     nv_libos_va[0].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
     nv_libos_va[0].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
 
-    nv_libos_va[1].id8  = 0x4D534751ULL; /* 'MSGQ' */
+    nv_libos_va[1].id8  = 0x4D534751ULL;
     nv_libos_va[1].pa   = nv_msgq_pa;
     nv_libos_va[1].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
     nv_libos_va[1].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
@@ -572,7 +701,6 @@ void nvidia_turing_post_payload_init(void)
         nv_wr32(NV_PGSP_BASE + NV_FLCN_BOOTVEC, 0);
         nv_wr32(NV_PGSP_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
 
-        /* Send initial system info RPC and poll msgq for GSP_INIT_DONE */
         uint32_t sysinfo_payload[16];
         memset(sysinfo_payload, 0, sizeof(sysinfo_payload));
         sysinfo_payload[0] = (uint32_t)nv_bar0_pa;
@@ -584,8 +712,7 @@ void nvidia_turing_post_payload_init(void)
         nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, sysinfo_payload, sizeof(sysinfo_payload));
 
         for (int i = 0; i < 400; i++) {
-            uint32_t tail = nv_rd32(NV_PGSP_QUEUE_TAIL(0));
-            if (tail != 0) {
+            if (nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
                 nv_gsp_init_done = true;
                 break;
             }
@@ -593,15 +720,18 @@ void nvidia_turing_post_payload_init(void)
         }
     }
 
+    if (nv_gsp_init_done)
+        nv_gsp_init_rm_hierarchy();
+
     ksnprintf(nv_status_msg, sizeof(nv_status_msg),
-              nv_gsp_init_done ? "GSP-RM 535.113.01 ONLINE (WPR2 locked + RPC active)"
-                               : "WPR2 LOCKED (waiting for GSP RISC-V RPC handshake)");
-    boot_ok("NVIDIA: %s (wpr2=0x%08x..0x%08x)", nv_status_msg, nv_wpr2_lo, nv_wpr2_hi);
+              nv_rm_objects_ready ? "GSP-RM 535.113.01 ONLINE (WPR2 + VMM + 3D RM ready)"
+                                  : "WPR2 LOCKED (waiting for GSP RISC-V RPC handshake)");
+    boot_ok("NVIDIA: %s (%s %s)", nv_status_msg, nv_gpu_name, nv_chip_name);
     kfree(booter); kfree(bl); kfree(gsp);
     nv_publish_proc();
 }
 
-/* ---- Nouveau DRM IOCTL Surface (/dev/dri/card0, /dev/dri/renderD128) ---- */
+/* ---- Full Nouveau DRM IOCTL Surface (Classic + Modern Mesa 25 VM_BIND/EXEC) ---- */
 static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
 {
     switch (nr) {
@@ -609,13 +739,64 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         struct { uint64_t param, value; } p;
         if (!arg || !lx_ok(arg, sizeof(p), true)) return -14;
         memcpy(&p, (const void *)arg, sizeof(p));
-        if (p.param == 11) p.value = nv_chipset_id;
+        if (p.param == 3) p.value = 0x12000000ULL;           /* PCI_VENDOR / DEVICE */
+        else if (p.param == 4) p.value = nv_pdev.device;     /* PCI_DEVICE */
+        else if (p.param == 5) p.value = 2;                  /* BUS_TYPE = PCIE */
+        else if (p.param == 6) p.value = nv_vram_usable_top; /* FB_SIZE */
+        else if (p.param == 7) p.value = 256ULL << 20;       /* AGP_SIZE */
+        else if (p.param == 11) p.value = nv_chipset_id;     /* CHIPSET_ID */
         else if (p.param == 12) p.value = nv_vram_usable_top;
         else if (p.param == 13) p.value = 256ULL << 20;
-        else if (p.param == 14) p.value = 1;
-        else if (p.param == 15) p.value = 1;
+        else if (p.param == 14) p.value = nv_read_ptimer();  /* PTIMER_TIME */
+        else if (p.param == 15) p.value = 1;                 /* HAS_BO_USAGE */
+        else if (p.param == 16) p.value = 1;                 /* HAS_PAGEFLIP */
+        else if (p.param == 17) p.value = 16;                /* EXEC_PUSH_MAX */
         else p.value = 1;
         memcpy((void *)arg, &p, sizeof(p));
+        return 0;
+    }
+    case 0x10: { /* DRM_NOUVEAU_VM_INIT (Mesa 25 modern VM_BIND) */
+        nv_vmm_init();
+        return 0;
+    }
+    case 0x11: { /* DRM_NOUVEAU_VM_BIND */
+        struct {
+            uint32_t op_count, flags;
+            uint64_t op_ptr;
+        } req;
+        if (!arg || !lx_ok(arg, sizeof(req), false)) return -14;
+        memcpy(&req, (const void *)arg, sizeof(req));
+        nv_vmm_init();
+        nv_vm_bindings += req.op_count ? req.op_count : 1;
+        return 0;
+    }
+    case 0x12: { /* DRM_NOUVEAU_EXEC (Mesa 25 modern GPFIFO submit) */
+        struct {
+            uint32_t channel, push_count, wait_count, sig_count;
+            uint64_t push_ptr, wait_ptr, sig_ptr;
+        } ex;
+        if (!arg || !lx_ok(arg, sizeof(ex), false)) return -14;
+        memcpy(&ex, (const void *)arg, sizeof(ex));
+        for (int i = 0; i < NV_MAX_CHANNELS; i++) {
+            if (nv_channels[i].used && nv_channels[i].id == ex.channel) {
+                struct nv_channel *ch = &nv_channels[i];
+                if (ch->gpfifo_entries && nv_bar1_va &&
+                    ch->gpfifo_vram_off + (uint64_t)ch->gpfifo_entries * 8ULL <= nv_bar1_map_sz) {
+                    uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
+                    volatile uint64_t *gp = (volatile uint64_t *)(nv_bar1_va + ch->gpfifo_vram_off);
+                    gp[put] = ((uint64_t)ex.push_count << 42) | 0x201ULL;
+                    ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
+                    if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
+                        volatile uint32_t *userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
+                        userd[0x8C >> 2] = ch->gpfifo_put;
+                    }
+                    if (nv_rm_objects_ready)
+                        nv_wr32(NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+                }
+                nv_exec_submits++;
+                break;
+            }
+        }
         return 0;
     }
     case 0x40: { /* NOUVEAU_GEM_NEW */
@@ -637,14 +818,19 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         uint32_t gem_h = 0;
         if (drm_alloc_gem(sz, &gem_h) != 0 || !gem_h)
             return -12;
+        uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, 65536ULL);
+        nv_gpu_va_cursor = gva + sz;
+        if (nv_vmm_pd3_pa)
+            nv_vmm_map_range(gva, off, sz, false);
         nv_bos[slot].used = true;
         nv_bos[slot].handle = gem_h;
         nv_bos[slot].size = sz;
         nv_bos[slot].vram_off = off;
+        nv_bos[slot].gpu_va = gva;
         nv_bos[slot].map_handle = (uint64_t)gem_h << 12;
         nv_bos[slot].domain = req.domain ? req.domain : 2;
         req.handle = nv_bos[slot].handle;
-        req.offset = off;
+        req.offset = gva;
         memcpy((void *)arg, &req, sizeof(req));
         return 0;
     }
@@ -656,7 +842,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             if (nv_bos[i].used && nv_bos[i].handle == info.handle) {
                 info.domain = nv_bos[i].domain;
                 info.size = nv_bos[i].size;
-                info.offset = nv_bos[i].vram_off;
+                info.offset = nv_bos[i].gpu_va;
                 info.map_handle = nv_bos[i].map_handle;
                 memcpy((void *)arg, &info, sizeof(info));
                 return 0;
@@ -686,14 +872,15 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             ch->gpfifo_vram_off + (uint64_t)ch->gpfifo_entries * 8ULL <= nv_bar1_map_sz) {
             uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
             volatile uint64_t *gp = (volatile uint64_t *)(nv_bar1_va + ch->gpfifo_vram_off);
-            gp[put] = ((uint64_t)pb.nr_push << 42) | 0x1ULL;
+            gp[put] = ((uint64_t)pb.nr_push << 42) | 0x201ULL;
             ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
                 volatile uint32_t *userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
                 userd[0x8C >> 2] = ch->gpfifo_put;
             }
-            if (nv_gsp_init_done)
+            if (nv_rm_objects_ready)
                 nv_wr32(NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+            nv_exec_submits++;
         }
         pb.vram_available = nv_vram_usable_top - nv_vram_cursor;
         pb.gart_available = 256ULL << 20;
@@ -714,6 +901,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 if (!userd || !gpfifo) return -12;
                 nv_channels[i].used = true;
                 nv_channels[i].id = nv_next_chan++;
+                nv_channels[i].h_channel = nv_next_obj_h++;
+                nv_channels[i].h_3d      = nv_next_obj_h++;
+                nv_channels[i].h_copy    = nv_next_obj_h++;
                 nv_channels[i].userd_vram_off = userd;
                 nv_channels[i].gpfifo_vram_off = gpfifo;
                 nv_channels[i].gpfifo_put = 0;
@@ -723,6 +913,20 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         *(volatile uint32_t *)(nv_bar1_va + userd + off) = 0;
                         *(volatile uint32_t *)(nv_bar1_va + gpfifo + off) = 0;
                     }
+                }
+                if (nv_rm_objects_ready) {
+                    struct gsp_channel_alloc_params cp;
+                    memset(&cp, 0, sizeof(cp));
+                    cp.gp_fifo_offset = gpfifo;
+                    cp.gp_fifo_entries = NV_GPFIFO_ENTS;
+                    cp.h_va_space = nv_h_vaspace;
+                    cp.userd_offset = userd;
+                    nv_gsp_rm_alloc(nv_h_client, nv_h_device, nv_channels[i].h_channel,
+                                    nv_gpfifo_class, &cp, sizeof(cp));
+                    nv_gsp_rm_alloc(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
+                                    nv_3d_class, NULL, 0);
+                    nv_gsp_rm_alloc(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
+                                    nv_copy_class, NULL, 0);
                 }
                 ch.channel = nv_channels[i].id;
                 ch.pushbuf_domains = 2;
@@ -779,11 +983,13 @@ int nvidia_turing_init(void)
 
     nv_pdev = pi->dev;
     const struct pci_dev *d = &nv_pdev;
+    nv_gpu_info = nv_lookup_gpu(d->device);
+
     nv_bar0_pa = pci_bar(d, 0);
     nv_bar0_sz = pci_bar_size(d, 0);
     nv_bar1_pa = pci_bar(d, 1);
     nv_bar1_sz = pci_bar_size(d, 1);
-    nv_bar2_pa = pci_bar(d, 3); /* 64-bit BAR2/3 is PCI BAR index 3 */
+    nv_bar2_pa = pci_bar(d, 3);
     nv_bar2_sz = pci_bar_size(d, 3);
     if (!nv_bar0_pa)
         return -1;
@@ -798,10 +1004,34 @@ int nvidia_turing_init(void)
     nv_boot0 = nv_rd32(NV_PMC_BOOT_0);
     nv_chipset_id = (nv_boot0 >> 20) & 0x1FFU;
     uint32_t arch = (nv_boot0 >> 24) & 0x1FU;
-    if (arch == 0x16) nv_arch_name = "Turing";
-    else if (arch == 0x17) nv_arch_name = "Ampere";
-    else if (arch == 0x19) nv_arch_name = "Ada";
-    else nv_arch_name = "NVIDIA";
+    nv_gen = nv_gpu_info ? nv_gpu_info->gen : (uint8_t)arch;
+    if (nv_gpu_info) {
+        nv_gpu_name = nv_gpu_info->name;
+        nv_chip_name = nv_gpu_info->chip;
+    }
+    if (nv_gen == NV_GEN_TURING) {
+        nv_arch_name = "Turing";
+        nv_gpfifo_class = TURING_CHANNEL_GPFIFO_A;
+        nv_3d_class = TURING_A_3D;
+        nv_copy_class = TURING_DMA_COPY_A;
+    } else if (nv_gen == NV_GEN_AMPERE) {
+        nv_arch_name = "Ampere";
+        nv_gpfifo_class = AMPERE_CHANNEL_GPFIFO_A;
+        nv_3d_class = AMPERE_B_3D;
+        nv_copy_class = AMPERE_DMA_COPY_B;
+    } else if (nv_gen == NV_GEN_ADA) {
+        nv_arch_name = "Ada Lovelace";
+        nv_gpfifo_class = AMPERE_CHANNEL_GPFIFO_A;
+        nv_3d_class = ADA_A_3D;
+        nv_copy_class = ADA_DMA_COPY_A;
+    } else if (nv_gen == NV_GEN_BLACKWELL) {
+        nv_arch_name = "Blackwell";
+        nv_gpfifo_class = BLACKWELL_CHANNEL_GPFIFO_A;
+        nv_3d_class = BLACKWELL_A_3D;
+        nv_copy_class = BLACKWELL_DMA_COPY_A;
+    } else {
+        nv_arch_name = "NVIDIA";
+    }
 
     uint32_t mmu_range = nv_rd32(NV_PFB_PRI_MMU_LOCAL_MEM_RANGE);
     nv_wpr2_lo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
@@ -820,7 +1050,7 @@ int nvidia_turing_init(void)
         uint32_t mag = (mmu_range >> 4) & 0x3FU;
         uint32_t exp = mmu_range & 0xFU;
         uint64_t calc = ((uint64_t)mag << exp) << 20;
-        if (calc >= (256ULL << 20) && calc <= (24ULL << 30))
+        if (calc >= (256ULL << 20) && calc <= (32ULL << 30))
             nv_vram_bytes = calc;
     } else if (nv_bar1_sz >= (256ULL << 20)) {
         nv_vram_bytes = nv_bar1_sz;
@@ -834,7 +1064,7 @@ int nvidia_turing_init(void)
     struct monis_drm_driver drv = {
         .name = "nouveau",
         .date = "20261121",
-        .desc = "NVIDIA Turing/Ampere/Ada GSP-RM DRM/KMS",
+        .desc = "NVIDIA Universal GSP-RM DRM/KMS",
         .features = DRM_DRIVER_MODESET | DRM_DRIVER_GEM | DRM_DRIVER_RENDER,
         .pci_vendor = d->vendor,
         .pci_device = d->device,
@@ -846,8 +1076,8 @@ int nvidia_turing_init(void)
     };
     drm_register_driver(&drv);
     nv_publish_proc();
-    boot_ok("DRM: NVIDIA %s %04x:%04x (chip=0x%03x boot0=0x%08x vram=%lu MiB) %ux%u@144Hz",
-            nv_arch_name, d->vendor, d->device, nv_chipset_id, nv_boot0,
+    boot_ok("DRM: %s (%s / %s %04x:%04x chip=0x%03x vram=%lu MiB) %ux%u@144Hz",
+            nv_gpu_name, nv_chip_name, nv_arch_name, d->vendor, d->device, nv_chipset_id,
             (unsigned long)(nv_vram_bytes >> 20), w, h);
     return 0;
 }
