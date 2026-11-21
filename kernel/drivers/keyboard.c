@@ -255,9 +255,17 @@ static void handle_scancode(uint8_t sc)
                 gui_launch(APP_FILES);
         } else if (code == 0x76 || code == 0x77 || code == 0x78) { /* Laptop Fn+Touchpad toggle */
             mouse_touchpad_toggle();
-        } else if (code == 0x37 || code == 0x46 || /* PrintScreen / SysRq, Ctrl+Break */
+        } else if (code == 0x37) {                 /* PrintScreen -> built-in screenshot capture */
+            if (gui_active())
+                gui_take_screenshot();
+        } else if (code == 0x05 || code == 0x4C) { /* Laptop Fn Brightness Down */
+            if (gui_active())
+                gui_brightness_key(-1);
+        } else if (code == 0x06 || code == 0x54) { /* Laptop Fn Brightness Up */
+            if (gui_active())
+                gui_brightness_key(+1);
+        } else if (code == 0x46 ||                 /* Ctrl+Break */
                    code == 0x10 || code == 0x19 || code == 0x22 || code == 0x24 || code == 0x6D || /* Media keys */
-                   code == 0x05 || code == 0x06 || code == 0x4C || code == 0x54 || /* Laptop Fn Brightness Up/Down */
                    code == 0x5E || code == 0x5F || code == 0x63 || /* ACPI Power/Sleep/Wake */
                    (code >= 0x66 && code <= 0x6C)) { /* Browser/Mail hotkeys */
             /* Recognized laptop extended hotkeys: handled silently without dmesg spam */

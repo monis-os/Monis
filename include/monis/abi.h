@@ -540,6 +540,7 @@ struct win_event {
 #define WINCTL_RAW_KEYS    21 /* arg = 1 deliver WEV_RAW_KEY press/release, 0 legacy WEV_KEY */
 #define WINCTL_FULLSCREEN  22 /* arg = 1 borderless fullscreen (0,0,W,H), 0 restore */
 #define WINCTL_MOUSE_SENS  23 /* id 0, arg = 20..200 percent (0 = query current) */
+#define WINCTL_NIGHT_LIGHT 24 /* id 0, arg = 0 off, 1 on, 2 query current */
 
 #define DATE_FMT_MDY 0   /* MM/DD/YYYY */
 #define DATE_FMT_DMY 1   /* DD/MM/YYYY */

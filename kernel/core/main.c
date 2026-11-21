@@ -298,6 +298,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     } else
         boot_warn("Payload: not found on the boot medium (Firefox files unavailable)");
     net_init();
+    nvme_init();                        /* PCIe NVMe 1.4 SSD storage driver (/proc/nvme) */
     i2c_hid_init();
     pci_report();
     hwdiag_run();                       /* WP-295: PCI / Wi-Fi diagnostic report, /proc/pcidiag, `pcidiag` boot option */

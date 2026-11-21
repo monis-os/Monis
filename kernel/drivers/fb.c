@@ -427,6 +427,17 @@ static void intel_backlight_init(void)
 }
 
 static int fb_brightness = 1000;
+static bool fb_night_light = false;
+
+void fb_set_night_light(bool on)
+{
+    fb_night_light = on;
+}
+
+bool fb_get_night_light(void)
+{
+    return fb_night_light;
+}
 
 void fb_set_brightness(int b)
 {
@@ -495,14 +506,18 @@ void fb_blit_src(const uint32_t *src_base, int src_stride, int sx, int sy, struc
      * so we never touch pixels in software. Even when software dimming is used,
      * scale into an L1-cached row buffer first so VRAM always gets 16-byte WC bursts. */
     bool sw_dim = (!intel_mmio && b_lvl < 1000);
-    uint32_t b_q8 = (uint32_t)b_lvl * 256 / 1000;
+    bool warm = fb_night_light;
+    uint32_t b_q8 = sw_dim ? ((uint32_t)b_lvl * 256 / 1000) : 256;
+    uint32_t r_q8 = b_q8;
+    uint32_t g_q8 = warm ? (b_q8 * 224 / 256) : b_q8;
+    uint32_t bl_q8 = warm ? (b_q8 * 168 / 256) : b_q8;
     static uint32_t dim_row[4096];
     uint64_t t0 = rdtsc();
     for (int y = 0; y < r.h; y++) {
         const uint32_t *src = src_base + (size_t)(sy + y) * src_stride + sx;
         uint8_t *dst = front + (size_t)(r.y + y) * pitch + (size_t)r.x * bytespp;
         if (std32) {
-            if (!sw_dim) {
+            if (!sw_dim && !warm) {
                 fb_copy_line_wc(dst, src, (size_t)r.w * 4);
             } else {
                 int rem = r.w;
@@ -512,9 +527,10 @@ void fb_blit_src(const uint32_t *src_base, int src_stride, int sx, int sy, struc
                     int chunk = rem > 4096 ? 4096 : rem;
                     for (int i = 0; i < chunk; i++) {
                         uint32_t c = sp[i];
-                        uint32_t rb = ((c & 0x00FF00FF) * b_q8 >> 8) & 0x00FF00FF;
-                        uint32_t g  = ((c & 0x0000FF00) * b_q8 >> 8) & 0x0000FF00;
-                        dim_row[i] = (c & 0xFF000000) | rb | g;
+                        uint32_t rc = (((c >> 16) & 0xFF) * r_q8 >> 8) << 16;
+                        uint32_t gc = (((c >> 8) & 0xFF) * g_q8 >> 8) << 8;
+                        uint32_t bc = ((c & 0xFF) * bl_q8 >> 8);
+                        dim_row[i] = (c & 0xFF000000) | rc | gc | bc;
                     }
                     fb_copy_line_wc(dp, dim_row, (size_t)chunk * 4);
                     sp += chunk;

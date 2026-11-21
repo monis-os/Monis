@@ -29,6 +29,8 @@ void gui_close_focused(void);
 void gui_toggle_menu(void);
 void gui_notify_sound(const char *title, const char *body, uint32_t accent, int snd);   /* snd: SND_* (abi.h) */
 void gui_volume_key(int dir);   /* +1 / -1 / 0 = mute (keyboard, WP-228) */
+void gui_brightness_key(int dir); /* +1 / -1 laptop Fn brightness step */
+void gui_take_screenshot(void); /* PrintScreen -> /home/Pictures/screenshot-*.bmp */
 void draw_battery(struct surface *s, int x, int y, int percent, bool charging, uint32_t col);
 void gui_set_date_format(int fmt);
 int  gui_get_date_format(void);

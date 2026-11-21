@@ -38,6 +38,9 @@ static int cur_lang = LANG_TR;          /* lang= (WP-291): Turkish unless the fi
 static int cur_date_format = DATE_FMT_MDY;  /* date_format= (WP-315) */
 static int show_icons = 0;
 static int show_clock = 1;
+static int saved_brightness = 1000;
+static int saved_mouse_sens = 65;
+static int cur_night_light = 0;
 static int saved_res_w = 0, saved_res_h = 0;            /* WP-305: optional saved screen resolution */
 static char saved_tz[TZ_NAME_MAX] = "Europe/Istanbul";   /* tz= from the file (boot apply) */
 static int snd_scheme, snd_sysvol = 100;                /* WP-293: sound scheme (SNDSCHEME_*) and system sound volume */
@@ -110,6 +113,14 @@ static void load_settings(void)
             saved_res_w = atoi(line + 6);
         } else if (strncmp(line, "res_h=", 6) == 0) {
             saved_res_h = atoi(line + 6);
+        } else if (strncmp(line, "brightness=", 11) == 0) {
+            int bv = atoi(line + 11);
+            if (bv >= 200 && bv <= 1000) saved_brightness = bv;
+        } else if (strncmp(line, "mouse_sens=", 11) == 0) {
+            int mv = atoi(line + 11);
+            if (mv >= 20 && mv <= 200) saved_mouse_sens = mv;
+        } else if (strncmp(line, "night_light=", 12) == 0) {
+            cur_night_light = atoi(line + 12) != 0;
         } else if (strncmp(line, "volume=", 7) == 0) {
             snd_volume = atoi(line + 7);
             snd_have_cfg = true;
@@ -146,6 +157,7 @@ static void save_settings(void)
     fprintf(f, "date_format=%d\n", cur_date_format);
     if (saved_res_w > 0 && saved_res_h > 0)
         fprintf(f, "res_w=%d\nres_h=%d\n", saved_res_w, saved_res_h);
+    fprintf(f, "brightness=%d\nmouse_sens=%d\nnight_light=%d\n", saved_brightness, saved_mouse_sens, cur_night_light);
     char tzn[TZ_NAME_MAX];
     tz_get_name(tzn, sizeof tzn);
     fprintf(f, "tz=%s\n", tzn);
@@ -208,6 +220,9 @@ static int apply_only(void)
     sys_win_ctl(0, WINCTL_DATE_FORMAT, (unsigned long)cur_date_format);
     if (saved_res_w >= 800 && saved_res_h >= 600)
         sys_win_ctl(0, WINCTL_SET_RESOLUTION, ((unsigned long)saved_res_w << 16) | (unsigned long)saved_res_h);
+    sys_win_ctl(0, WINCTL_BRIGHTNESS, (unsigned long)saved_brightness);
+    sys_win_ctl(0, WINCTL_MOUSE_SENS, (unsigned long)saved_mouse_sens);
+    sys_win_ctl(0, WINCTL_NIGHT_LIGHT, (unsigned long)cur_night_light);
     if (snd_have_cfg) {
         audio(AUDIO_VOLUME, snd_volume < 0 ? 0 : snd_volume > 100 ? 100 : snd_volume, 0);
         audio(AUDIO_MUTE, snd_muted, 0);
@@ -456,7 +471,9 @@ static void page_display(struct cc *c)
     struct rect bsl = ctrl(r, 180, 20);
     if (ui_slider(c->ui, 1620, bsl, &bf, true)) {
         int nb = 200 + (int)(bf * 800.0f + 0.5f);
+        saved_brightness = nb;
         sys_win_ctl(0, WINCTL_BRIGHTNESS, (unsigned long)nb);
+        save_settings();
     }
     long ms_cur = sys_win_ctl(0, WINCTL_MOUSE_SENS, 0);
     if (ms_cur < 20 || ms_cur > 200) ms_cur = 65;
@@ -467,12 +484,18 @@ static void page_display(struct cc *c)
     struct rect msl = ctrl(r, 180, 20);
     if (ui_slider(c->ui, 1621, msl, &msf, true)) {
         int ns = 20 + (int)(msf * 180.0f + 0.5f);
+        saved_mouse_sens = ns;
         sys_win_ctl(0, WINCTL_MOUSE_SENS, (unsigned long)ns);
+        save_settings();
     }
     r = card(c, 68, T("Scale"), T("Size of text and apps"), 200);
     value_text(c, r, "100%", THEME_TEXT);
-    r = card(c, 68, T("Night light"), T("Warmer colours in the evening. Coming soon."), 200);
-    value_text(c, r, T("Off"), THEME_TEXT_FAINT);
+    long nl_cur = sys_win_ctl(0, WINCTL_NIGHT_LIGHT, 2);
+    if (nl_cur == 0 || nl_cur == 1) cur_night_light = (int)nl_cur;
+    if (card_toggle(c, 1622, T("Night light"), T("Warmer amber colours for comfortable evening viewing"), &cur_night_light)) {
+        sys_win_ctl(0, WINCTL_NIGHT_LIGHT, (unsigned long)cur_night_light);
+        save_settings();
+    }
 }
 
 static void page_sound(struct cc *c)

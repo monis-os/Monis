@@ -3139,7 +3139,7 @@ static void qs_bt_refresh(bool allow_scan)
     }
 }
 
-/* Check /home/.wifi for a saved passphrase for `ssid` (format: ssid\tpass\n) */
+/* Check /home/.wifi for a saved passphrase for `ssid` (format: ssid\npass\n, matching settings.c) */
 static bool qs_wifi_load_saved(const char *ssid, char *pass, size_t pass_sz)
 {
     int err = 0;
@@ -3152,17 +3152,18 @@ static bool qs_wifi_load_saved(const char *ssid, char *pass, size_t pass_sz)
     if (n <= 0)
         return false;
     buf[n] = 0;
-    char *tab = NULL;
+    char *sep = NULL;
     for (ssize_t i = 0; i < n; i++) {
-        if (buf[i] == '\t') { tab = &buf[i]; break; }
-        if (buf[i] == '\n' || buf[i] == '\r') { buf[i] = 0; break; }
+        if (buf[i] == '\n' || buf[i] == '\t') { sep = &buf[i]; break; }
     }
-    if (!tab)
+    if (!sep)
         return false;
-    *tab = 0;
+    *sep = 0;
+    if (sep > buf && sep[-1] == '\r')
+        sep[-1] = 0;
     if (strcmp(buf, ssid) != 0)
         return false;
-    char *p = tab + 1;
+    char *p = sep + 1;
     for (char *q = p; *q; q++)
         if (*q == '\n' || *q == '\r') { *q = 0; break; }
     strlcpy(pass, p, pass_sz);
@@ -3172,7 +3173,7 @@ static bool qs_wifi_load_saved(const char *ssid, char *pass, size_t pass_sz)
 static void qs_wifi_save_saved(const char *ssid, const char *pass)
 {
     char buf[160];
-    int len = ksnprintf(buf, sizeof buf, "%s\t%s\n", ssid, pass ? pass : "");
+    int len = ksnprintf(buf, sizeof buf, "%s\n%s\n", ssid, pass ? pass : "");
     if (len > 0)
         vfs_write_file("/home/.wifi", buf, (size_t)len);
 }
@@ -3897,6 +3898,92 @@ void gui_volume_key(int dir)
         add_damage(rail_status_rect());
         if (status_open)
             add_damage(status_sheet_rect());
+    }
+}
+
+void gui_brightness_key(int dir)
+{
+    brightness_level = clampi(brightness_level + dir * 100, 200, 1000);
+    fb_set_brightness(brightness_level);
+    audio_sound(SND_TICK);
+    if (active) {
+        add_damage((struct rect){ 0, 0, W, H });
+        fb_blit((struct rect){ 0, 0, W, H });
+        char msg[40];
+        ksnprintf(msg, sizeof msg, "%d%%", brightness_level / 10);
+        toast_snd = SND_TICK;
+        push_toast(T("Brightness"), msg, ACCENT);
+    }
+}
+
+static volatile bool screenshot_pending;
+
+void gui_take_screenshot(void)
+{
+    screenshot_pending = true;
+}
+
+static void do_save_screenshot(void)
+{
+    screenshot_pending = false;
+    struct surface *b = fb_backbuffer();
+    if (!b || !b->px || b->w <= 0 || b->h <= 0)
+        return;
+    int sw = b->w, sh = b->h;
+    int row_bytes = (sw * 3 + 3) & ~3;
+    size_t img_sz = (size_t)row_bytes * (size_t)sh;
+    size_t total_sz = 54 + img_sz;
+    uint8_t *bmp = kmalloc(total_sz);
+    if (!bmp)
+        return;
+
+    /* 54-byte standard 24-bit uncompressed BMP header (bottom-up BGR) */
+    memset(bmp, 0, 54);
+    bmp[0] = 'B'; bmp[1] = 'M';
+    bmp[2] = (uint8_t)(total_sz & 0xFF);
+    bmp[3] = (uint8_t)((total_sz >> 8) & 0xFF);
+    bmp[4] = (uint8_t)((total_sz >> 16) & 0xFF);
+    bmp[5] = (uint8_t)((total_sz >> 24) & 0xFF);
+    bmp[10] = 54;
+    bmp[14] = 40;
+    bmp[18] = (uint8_t)(sw & 0xFF);
+    bmp[19] = (uint8_t)((sw >> 8) & 0xFF);
+    bmp[22] = (uint8_t)(sh & 0xFF);
+    bmp[23] = (uint8_t)((sh >> 8) & 0xFF);
+    bmp[26] = 1;
+    bmp[28] = 24;
+    bmp[34] = (uint8_t)(img_sz & 0xFF);
+    bmp[35] = (uint8_t)((img_sz >> 8) & 0xFF);
+    bmp[36] = (uint8_t)((img_sz >> 16) & 0xFF);
+    bmp[37] = (uint8_t)((img_sz >> 24) & 0xFF);
+
+    for (int y = 0; y < sh; y++) {
+        const uint32_t *src = b->px + (size_t)(sh - 1 - y) * b->stride;
+        uint8_t *dst = bmp + 54 + (size_t)y * (size_t)row_bytes;
+        for (int x = 0; x < sw; x++) {
+            uint32_t c = src[x];
+            dst[x * 3 + 0] = (uint8_t)(c & 0xFF);         /* B */
+            dst[x * 3 + 1] = (uint8_t)((c >> 8) & 0xFF);  /* G */
+            dst[x * 3 + 2] = (uint8_t)((c >> 16) & 0xFF); /* R */
+        }
+    }
+
+    vfs_mkdir_p("/home/Pictures");
+    struct rtc_time tm;
+    rtc_to_time(rtc_local_now(), &tm);
+    char fname[48], path[80];
+    ksnprintf(fname, sizeof fname, "shot-%04u%02u%02u-%02u%02u%02u.bmp",
+              tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second);
+    ksnprintf(path, sizeof path, "/home/Pictures/%s", fname);
+
+    int rc = vfs_write_file(path, bmp, total_sz);
+    kfree(bmp);
+    if (rc >= 0) {
+        toast_snd = SND_SHOT;
+        push_toast(T("Screenshot saved"), fname, ACCENT);
+    } else {
+        toast_snd = SND_ERROR;
+        push_toast(T("Screenshot failed"), path, 0xF2706B);
     }
 }
 
@@ -4838,6 +4925,8 @@ void gui_tick(void)
         if (show_clock && !locked)
             add_damage(clock_rect());
     }
+    if (screenshot_pending)
+        do_save_screenshot();
     if (boot.state) {
         boot_step(now);
         return;
@@ -5396,6 +5485,14 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         mouse_sens = (int)arg;
         ms_acc_x = ms_acc_y = 0;
         return mouse_sens;
+    }
+    if (op == WINCTL_NIGHT_LIGHT) {
+        if (arg == 2)
+            return fb_get_night_light() ? 1 : 0;
+        fb_set_night_light(arg != 0);
+        add_damage((struct rect){ 0, 0, W, H });
+        fb_blit((struct rect){ 0, 0, W, H });
+        return fb_get_night_light() ? 1 : 0;
     }
     if (op == WINCTL_NOTIFY) {
         const struct win_notify *n = (const struct win_notify *)arg;

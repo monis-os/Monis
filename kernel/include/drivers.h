@@ -42,6 +42,9 @@ void mouse_touchpad_toggle(void);
 void i2c_hid_init(void);
 void i2c_hid_poll(void);
 
+/* nvme.c: PCIe NVMe 1.4 Storage Driver */
+void nvme_init(void);
+
 /* tty.c: see tty.h for the per-terminal API */
 void tty_init(void);
 ssize_t tty_read(struct file *f, void *buf, size_t n);
