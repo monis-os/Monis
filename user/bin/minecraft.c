@@ -1,20 +1,67 @@
-/* user/bin/minecraft.c - Monis launcher for Minecraft Java 1.18 (Fabric + Sodium + Mesa llvmpipe / OpenJDK 21). */
+/* user/bin/minecraft.c - Native Monis Minecraft 1.18 Launcher (Rail GUI + Optimized Java 21 / Fabric+Sodium).
+ *
+ * - Strictly targets Minecraft Java Edition 1.18 (the Monis-optimized version).
+ * - Automatically detects pre-installed dev files (/linux/opt/minecraft) OR user-downloaded
+ *   official Mojang 1.18 files (/tmp/mc-118) via McDownload118.java (zero Mojang JARs needed in PUBLIC_BETA=1).
+ * - Supports `minecraft --direct [username]` to bypass the launcher GUI for automated tests.
+ */
+#include <gui.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <monis.h>
+#include <monis/i18n.h>
 
 static char cp_buf[65536];
 
-static void ensure_default_options(int chunk_threads)
+#define CFG_PATH "/home/minecraft/launcher.cfg"
+
+static char cfg_user[32] = "MonisPlayer";
+static int  cfg_ram_gb = 3;      /* 1, 2, 3, or 4 */
+static int  cfg_render_dist = 6; /* 4..12 */
+
+static void load_launcher_cfg(int default_ram_gb)
+{
+    cfg_ram_gb = default_ram_gb;
+    FILE *f = fopen(CFG_PATH, "r");
+    if (!f)
+        return;
+    char line[64];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (strncmp(line, "user=", 5) == 0 && line[5])
+            snprintf(cfg_user, sizeof cfg_user, "%s", line + 5);
+        else if (strncmp(line, "ram=", 4) == 0) {
+            int r = atoi(line + 4);
+            if (r >= 1 && r <= 4) cfg_ram_gb = r;
+        } else if (strncmp(line, "rd=", 3) == 0) {
+            int rd = atoi(line + 3);
+            if (rd >= 4 && rd <= 12) cfg_render_dist = rd;
+        }
+    }
+    fclose(f);
+}
+
+static void save_launcher_cfg(void)
+{
+    mkdir("/home/minecraft", 0755);
+    FILE *f = fopen(CFG_PATH, "w");
+    if (!f)
+        return;
+    fprintf(f, "user=%s\nram=%d\nrd=%d\n", cfg_user[0] ? cfg_user : "MonisPlayer", cfg_ram_gb, cfg_render_dist);
+    fclose(f);
+}
+
+static void ensure_default_options(int chunk_threads, int render_dist)
 {
     struct stat st;
     if (stat("/home/minecraft/options.txt", &st) != 0) {
         FILE *f = fopen("/home/minecraft/options.txt", "w");
         if (f) {
-            fputs(
+            fprintf(f,
                 "version:2860\n"
                 "autoJump:true\n"
                 "enableVsync:false\n"
@@ -24,8 +71,8 @@ static void ensure_default_options(int chunk_threads)
                 "ao:0\n"
                 "biomeBlendRadius:0\n"
                 "renderClouds:false\n"
-                "renderDistance:6\n"
-                "simulationDistance:6\n"
+                "renderDistance:%d\n"
+                "simulationDistance:%d\n"
                 "entityDistanceScaling:0.75\n"
                 "maxFps:60\n"
                 "mipmapLevels:0\n"
@@ -36,7 +83,7 @@ static void ensure_default_options(int chunk_threads)
                 "narrator:0\n"
                 "skipMultiplayerWarning:true\n"
                 "tutorialStep:none\n",
-                f);
+                render_dist, render_dist);
             fclose(f);
         }
     }
@@ -73,17 +120,41 @@ static void ensure_default_options(int chunk_threads)
     }
 }
 
-int main(int argc, char **argv)
+/* Locate installed Minecraft 1.18 root: dev payload (/linux/opt/minecraft) or on-demand (/tmp/mc-118) */
+static const char *find_mc_root(int *out_fabric)
 {
-    const char *user = (argc > 1 && argv[1][0]) ? argv[1] : "MonisPlayer";
+    struct stat st;
+    if (stat("/linux/opt/minecraft/versions/1.18/1.18.jar", &st) == 0) {
+        if (out_fabric)
+            *out_fabric = (stat("/linux/opt/minecraft/fabric_classpath.txt", &st) == 0) ? 1 : 0;
+        return "/linux/opt/minecraft";
+    }
+    if (stat("/tmp/mc-118/versions/1.18/1.18.jar", &st) == 0 &&
+        stat("/tmp/mc-118/classpath.txt", &st) == 0) {
+        if (out_fabric) *out_fabric = 0;
+        return "/tmp/mc-118";
+    }
+    if (out_fabric) *out_fabric = 0;
+    return NULL;
+}
+
+static int launch_minecraft(const char *user, int ram_gb, int render_dist)
+{
+    int use_fabric = 0;
+    const char *mc_root = find_mc_root(&use_fabric);
+    if (!mc_root) {
+        fprintf(stderr, "minecraft: 1.18 files not installed\n");
+        return 1;
+    }
+
     struct sysinfo si;
     memset(&si, 0, sizeof si);
     sysinfo(&si);
     int ncpu = si.ncpus > 0 ? (int)si.ncpus : 4;
     int lp_threads = ncpu >= 8 ? ncpu / 2 : (ncpu > 2 ? ncpu - 1 : 2);
     int chunk_threads = ncpu >= 8 ? 3 : 2;
-    uint64_t ram_mib = si.total_ram >> 20;
-    const char *xmx = ram_mib >= 8192 ? "3G" : (ram_mib >= 3584 ? "2G" : "1G");
+    char xmx[16];
+    snprintf(xmx, sizeof xmx, "%dG", ram_gb);
 
     mkdir("/home/minecraft", 0755);
     mkdir("/home/minecraft/logs", 0755);
@@ -91,16 +162,14 @@ int main(int argc, char **argv)
     mkdir("/home/minecraft/mods", 0755);
     mkdir("/home/logs", 0755);
     mkdir("/tmp/xdg", 0755);
-    ensure_default_options(chunk_threads);
+    ensure_default_options(chunk_threads, render_dist);
 
-    int use_fabric = 1;
-    FILE *f = fopen("/linux/opt/minecraft/fabric_classpath.txt", "r");
+    char cp_path[128];
+    snprintf(cp_path, sizeof cp_path, "%s/%s", mc_root,
+             use_fabric ? "fabric_classpath.txt" : "classpath.txt");
+    FILE *f = fopen(cp_path, "r");
     if (!f) {
-        use_fabric = 0;
-        f = fopen("/linux/opt/minecraft/classpath.txt", "r");
-    }
-    if (!f) {
-        fprintf(stderr, "minecraft: /linux/opt/minecraft/classpath.txt not found (is USB payload mounted?)\n");
+        fprintf(stderr, "minecraft: %s not found\n", cp_path);
         return 1;
     }
     size_t n = fread(cp_buf, 1, sizeof(cp_buf) - 1, f);
@@ -108,12 +177,9 @@ int main(int argc, char **argv)
     cp_buf[n] = '\0';
     cp_buf[strcspn(cp_buf, "\r\n")] = '\0';
 
-    /* Java 21 @argfile avoids execve per-argument length limits for long -cp */
     FILE *af = fopen("/tmp/mc.args", "w");
-    if (!af) {
-        perror("minecraft: /tmp/mc.args");
+    if (!af)
         return 1;
-    }
     fprintf(af, "-cp\n%s\n", cp_buf);
     fclose(af);
 
@@ -124,20 +190,18 @@ int main(int argc, char **argv)
     }
 
     FILE *sf = fopen("/tmp/mc.sh", "w");
-    if (!sf) {
-        perror("minecraft: /tmp/mc.sh");
+    if (!sf)
         return 1;
-    }
     fprintf(sf,
         "#!/linux/bin/bash\n"
         "cd /home/minecraft\n"
         "/linux/bin/busybox mkdir -p /home/minecraft/.fabric /home/minecraft/logs /home/minecraft/config /home/minecraft/.mesa_cache /tmp/mc-glfw\n"
         "/linux/bin/busybox ln -sf /linux/opt/minecraft/natives/libglfw_wayland.so /tmp/mc-glfw/libglfw.so.3\n"
-        "if [ -d /linux/opt/minecraft/fabric_cache/remappedJars ] && [ ! -e /home/minecraft/.fabric/remappedJars ]; then\n"
-        "  /linux/bin/busybox ln -s /linux/opt/minecraft/fabric_cache/remappedJars /home/minecraft/.fabric/remappedJars\n"
+        "if [ -d %s/fabric_cache/remappedJars ] && [ ! -e /home/minecraft/.fabric/remappedJars ]; then\n"
+        "  /linux/bin/busybox ln -s %s/fabric_cache/remappedJars /home/minecraft/.fabric/remappedJars\n"
         "fi\n"
-        "if [ -d /linux/opt/minecraft/fabric_cache/processedMods ] && [ ! -e /home/minecraft/.fabric/processedMods ]; then\n"
-        "  /linux/bin/busybox ln -s /linux/opt/minecraft/fabric_cache/processedMods /home/minecraft/.fabric/processedMods\n"
+        "if [ -d %s/fabric_cache/processedMods ] && [ ! -e /home/minecraft/.fabric/processedMods ]; then\n"
+        "  /linux/bin/busybox ln -s %s/fabric_cache/processedMods /home/minecraft/.fabric/processedMods\n"
         "fi\n"
         "export LD_LIBRARY_PATH=/tmp/mc-glfw:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu:/linux/opt/minecraft/natives\n"
         "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64\n"
@@ -177,11 +241,12 @@ int main(int argc, char **argv)
         "  %s \\\n"
         "  --version 1.18 \\\n"
         "  --gameDir /home/minecraft \\\n"
-        "  --assetsDir /linux/opt/minecraft/assets \\\n"
+        "  --assetsDir %s/assets \\\n"
         "  --assetIndex 1.18 \\\n"
         "  --username '%s' \\\n"
         "  --accessToken 0 \\\n"
         "  --userType legacy\n",
+        mc_root, mc_root, mc_root, mc_root,
         lp_threads,
         use_fabric ? "Fabric+Sodium" : "Vanilla",
         lp_threads, ncpu, xmx, xmx,
@@ -190,11 +255,203 @@ int main(int argc, char **argv)
             "  -Dfabric.addMods=/linux/opt/minecraft/mods \\\n"
             "  -Dfabric.skipMcProvider=false \\\n" : "",
         use_fabric ? "net.fabricmc.loader.impl.launch.knot.KnotClient" : "net.minecraft.client.main.Main",
-        user);
+        mc_root,
+        user && user[0] ? user : "MonisPlayer");
     fclose(sf);
 
     char *bargv[] = { "/linux/bin/bash", "/tmp/mc.sh", NULL };
     execv("/linux/bin/bash", bargv);
     perror("minecraft: execv /linux/bin/bash");
     return 127;
+}
+
+static pid_t dl_pid = -1;
+static int   dl_pct = 0;
+static char  dl_msg[96] = "";
+
+static void start_download_118(void)
+{
+    if (dl_pid > 0)
+        return;
+    unlink("/tmp/mc-dl-status.txt");
+    dl_pct = 1;
+    snprintf(dl_msg, sizeof dl_msg, "Starting official Mojang 1.18 download...");
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *argv[] = {
+            "/linux/bin/bash",
+            "-c",
+            "export LD_LIBRARY_PATH=/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu; "
+            "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64; "
+            "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java /linux/usr/share/monis/McDownload118.java /tmp/mc-118",
+            NULL
+        };
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    dl_pid = pid;
+}
+
+static void poll_download(void)
+{
+    if (dl_pid <= 0)
+        return;
+    FILE *f = fopen("/tmp/mc-dl-status.txt", "r");
+    if (f) {
+        char line[128];
+        if (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *bar = strchr(line, '|');
+            if (bar) {
+                *bar = 0;
+                dl_pct = atoi(line);
+                snprintf(dl_msg, sizeof dl_msg, "%s", bar + 1);
+            }
+        }
+        fclose(f);
+    }
+    int st = 0;
+    if (waitpid(dl_pid, &st, WNOHANG) > 0) {
+        dl_pid = -1;
+        if (dl_pct == 100)
+            dl_msg[0] = 0;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    struct sysinfo si;
+    memset(&si, 0, sizeof si);
+    sysinfo(&si);
+    uint64_t ram_mib = si.total_ram >> 20;
+    int def_ram = ram_mib >= 8192 ? 3 : (ram_mib >= 3584 ? 2 : 1);
+    load_launcher_cfg(def_ram);
+
+    /* Automated test / CLI bypass: `minecraft --direct [username]` */
+    if (argc > 1 && strcmp(argv[1], "--direct") == 0) {
+        const char *u = (argc > 2 && argv[2][0]) ? argv[2] : cfg_user;
+        return launch_minecraft(u, cfg_ram_gb, cfg_render_dist);
+    }
+
+    struct window w;
+    if (win_open(&w, "Monis Minecraft 1.18 Launcher", 560, 444, ICON_APPS, 0) < 0)
+        return launch_minecraft(cfg_user, cfg_ram_gb, cfg_render_dist);
+
+    struct ui ui = { 0 };
+    ui.win = &w;
+    int want_play = 0;
+
+    for (;;) {
+        poll_download();
+        int has_fabric = 0;
+        const char *mc_root = find_mc_root(&has_fabric);
+        bool ready = (mc_root != NULL && dl_pid <= 0);
+
+        struct surface *s = &w.s;
+        gfx_fill(s, 0, 0, s->w, s->h, THEME_BG_BASE);
+
+        /* 1. Hero Header Card */
+        struct rect hdr = { 20, 18, s->w - 40, 84 };
+        gfx_rrect(s, hdr.x, hdr.y, hdr.w, hdr.h, 14, THEME_SURFACE_WINDOW, 255);
+        gfx_rrect_outline(s, hdr.x, hdr.y, hdr.w, hdr.h, 14, THEME_LINE, 255);
+        text_draw(s, hdr.x + 20, hdr.y + 16, &font_large, "Minecraft 1.18", THEME_TEXT_HI);
+        text_draw(s, hdr.x + 20, hdr.y + 52, &font_ui,
+                  has_fabric ? "Monis Optimized  |  Java 21 + Fabric + Sodium"
+                             : "Monis Optimized  |  Java 21 + Mesa llvmpipe",
+                  THEME_TEXT_DIM);
+        const char *badge = ready ? "Ready" : (dl_pid > 0 ? "Downloading" : "Not Installed");
+        uint32_t bcol = ready ? THEME_OK : THEME_ACCENT;
+        int bw = text_width(&font_ui_bold, badge) + 22;
+        struct rect br = { hdr.x + hdr.w - bw - 16, hdr.y + 18, bw, 26 };
+        gfx_rrect(s, br.x, br.y, br.w, br.h, 13, bcol, 45);
+        gfx_rrect_outline(s, br.x, br.y, br.w, br.h, 13, bcol, 220);
+        text_draw_center(s, (struct rect){ br.x, br.y + (br.h - font_ui_bold.line_h) / 2, br.w, font_ui_bold.line_h },
+                         &font_ui_bold, badge, bcol);
+
+        /* 2. Settings Card: Username, RAM, Render Distance */
+        struct rect sc = { 20, 116, s->w - 40, 210 };
+        gfx_rrect(s, sc.x, sc.y, sc.w, sc.h, 14, THEME_SURFACE_WINDOW, 255);
+        gfx_rrect_outline(s, sc.x, sc.y, sc.w, sc.h, 14, THEME_LINE, 255);
+
+        /* Username */
+        text_draw(s, sc.x + 20, sc.y + 22, &font_ui_bold, "Player name", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 42, &font_ui, "Shown in-game (1.18 only)", THEME_TEXT_DIM);
+        struct rect tb = { sc.x + sc.w - 220, sc.y + 24, 200, 34 };
+        ui_textbox(&ui, 100, tb, cfg_user, sizeof cfg_user, "MonisPlayer");
+
+        /* RAM selector pills */
+        gfx_fill(s, sc.x + 16, sc.y + 74, sc.w - 32, 1, THEME_LINE);
+        text_draw(s, sc.x + 20, sc.y + 92, &font_ui_bold, "Memory (RAM)", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 112, &font_ui, "Java heap allocation", THEME_TEXT_DIM);
+        static const char *const ram_lbl[4] = { "1G", "2G", "3G", "4G" };
+        for (int i = 0; i < 4; i++) {
+            struct rect rb = { sc.x + sc.w - 220 + i * 52, sc.y + 94, 46, 32 };
+            if (ui_button(&ui, 200 + i, rb, ram_lbl[i], cfg_ram_gb == i + 1)) {
+                cfg_ram_gb = i + 1;
+                save_launcher_cfg();
+            }
+        }
+
+        /* Render distance slider */
+        gfx_fill(s, sc.x + 16, sc.y + 142, sc.w - 32, 1, THEME_LINE);
+        char rd_sub[48];
+        snprintf(rd_sub, sizeof rd_sub, "%d chunks (recommended: 6)", cfg_render_dist);
+        text_draw(s, sc.x + 20, sc.y + 158, &font_ui_bold, "Render distance", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 178, &font_ui, rd_sub, THEME_TEXT_DIM);
+        float rdf = (float)(cfg_render_dist - 4) / 8.0f;
+        struct rect rsl = { sc.x + sc.w - 220, sc.y + 168, 200, 20 };
+        if (ui_slider(&ui, 300, rsl, &rdf, true)) {
+            cfg_render_dist = 4 + (int)(rdf * 8.0f + 0.5f);
+            save_launcher_cfg();
+        }
+
+        /* 3. Action Area: Progress bar (if downloading) or Primary Play / Download button */
+        if (dl_pid > 0) {
+            struct rect pb = { 20, 344, s->w - 40, 14 };
+            gfx_rrect(s, pb.x, pb.y, pb.w, pb.h, 7, THEME_SURFACE_WINDOW, 255);
+            int fw = dl_pct > 0 ? (pb.w * (dl_pct > 100 ? 100 : dl_pct)) / 100 : 0;
+            if (fw > 0)
+                gfx_rrect(s, pb.x, pb.y, fw, pb.h, 7, THEME_ACCENT, 255);
+            text_draw_fit(s, 20, 366, s->w - 40, &font_ui, dl_msg, THEME_TEXT_HI);
+        } else {
+            struct rect act = { 20, 342, s->w - 40, 44 };
+            if (ready) {
+                if (ui_button(&ui, 400, act, "Play Minecraft 1.18", true)) {
+                    save_launcher_cfg();
+                    want_play = 1;
+                    break;
+                }
+            } else {
+                if (ui_button(&ui, 401, act, "Download Official Minecraft 1.18", true)) {
+                    save_launcher_cfg();
+                    start_download_118();
+                }
+            }
+            if (dl_pct < 0 && dl_msg[0])
+                text_draw_fit(s, 20, 392, s->w - 40, &font_ui, dl_msg, THEME_DANGER);
+        }
+
+        /* Legal notice footer */
+        text_draw_center(s, (struct rect){ 16, s->h - 26, s->w - 32, font_ui.line_h }, &font_ui,
+                         "Official 1.18 files downloaded on demand. Not an official Minecraft product.",
+                         THEME_TEXT_FAINT);
+
+        ui_end(&ui);
+        win_present(&w);
+
+        struct win_event ev;
+        int r = win_wait(&w, &ev, dl_pid > 0 ? 250 : 1000);
+        if (r < 0)
+            break;
+        if (r > 0) {
+            if (ev.type == WEV_CLOSE || (ev.type == WEV_KEY && ev.key == 27 && dl_pid <= 0))
+                break;
+            ui_feed(&ui, &ev);
+        }
+    }
+
+    win_close(&w);
+    if (want_play)
+        return launch_minecraft(cfg_user, cfg_ram_gb, cfg_render_dist);
+    return 0;
 }

@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Monis OS — GPL / LGPL Compliance Guide (1-Page Print Edition)</title>
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 12mm 14mm 12mm 14mm;
+  }
+  * {
+    box-sizing: border-box;
+    color: #000000 !important;
+    background: #FFFFFF !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+  body {
+    font-family: "Georgia", "Times New Roman", serif;
+    font-size: 9.6pt;
+    line-height: 1.35;
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 0;
+  }
+  header {
+    border-top: 2.5px solid #000;
+    border-bottom: 1.5px solid #000;
+    padding: 7px 0;
+    margin-bottom: 10px;
+  }
+  h1 {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 14pt;
+    margin: 0 0 3px 0;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+  }
+  .sub {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 8.4pt;
+    margin: 0;
+  }
+  h2 {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 10.5pt;
+    border-bottom: 1px solid #000;
+    padding-bottom: 2px;
+    margin: 10px 0 5px 0;
+    text-transform: uppercase;
+  }
+  p { margin: 0 0 6px 0; }
+  ul, ol { margin: 3px 0 7px 0; padding-left: 18px; }
+  li { margin-bottom: 3px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 6px 0 8px 0;
+    font-size: 8.6pt;
+  }
+  th, td {
+    border: 1px solid #000;
+    padding: 4px 6px;
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-weight: bold;
+    border-bottom: 1.5px solid #000;
+  }
+  .box {
+    border: 1px solid #000;
+    border-left: 3.5px solid #000;
+    padding: 6px 9px;
+    margin: 6px 0 8px 0;
+  }
+  .cols {
+    display: flex;
+    gap: 10px;
+    margin: 6px 0;
+  }
+  .col {
+    flex: 1;
+    border: 1px solid #000;
+    padding: 6px 8px;
+  }
+  .col-title {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-weight: bold;
+    font-size: 9.2pt;
+    border-bottom: 1px solid #000;
+    padding-bottom: 2px;
+    margin-bottom: 4px;
+  }
+  .chk li { list-style: none; margin-left: -16px; }
+  .chk li::before { content: "[ ] "; font-family: "Courier New", monospace; font-weight: bold; }
+  footer {
+    margin-top: 8px;
+    padding-top: 5px;
+    border-top: 1px solid #000;
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 7.8pt;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Monis OS — GPL / LGPL Compliance &amp; Zero-Risk Action Sheet</h1>
+  <p class="sub"><strong>One-Page Monochrome Reference</strong> &nbsp;|&nbsp; Prepared Nov 2026 &nbsp;|&nbsp; How to Eliminate GPL/LGPL Lawsuit Risk Before Public Beta</p>
+</header>
+
+<h2>1. The Core Rule (Why Companies Get Sued)</h2>
+<div class="box">
+  <strong>Plain English:</strong> GPL (v2/v3) and LGPL let you use and ship open-source software <strong>for free</strong> — even in a commercial OS — on <strong>one strict condition</strong>: whenever you distribute compiled binaries, you must include their license text AND provide access to the exact <strong>Complete Corresponding Source (CCS)</strong> of those GPL components. Companies like <em>Westinghouse</em> (BusyBox) and <em>Vizio</em> (Linux) were sued because they shipped GPL binaries and refused to supply the source code.
+</div>
+
+<h2>2. Exact GPL / LGPL Components in Monis OS</h2>
+<table>
+  <thead>
+    <tr>
+      <th style="width:19%;">Component</th>
+      <th style="width:17%;">License</th>
+      <th style="width:27%;">Does It Infect Monis Kernel?</th>
+      <th style="width:37%;">Exact Action to Reach 0% Risk</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>GRUB 2</strong> (Bootloader)</td>
+      <td>GPLv3+</td>
+      <td><strong>No</strong> (separate boot binary)</td>
+      <td>Include GPLv3 text + host/link exact GRUB 2.12 source tarball on release page.</td>
+    </tr>
+    <tr>
+      <td><strong>BusyBox &amp; Bash</strong></td>
+      <td>GPLv2 / GPLv3</td>
+      <td><strong>No</strong> (separate userspace tools)</td>
+      <td>Include license texts + host exact BusyBox &amp; Bash source tarballs on release page.</td>
+    </tr>
+    <tr>
+      <td><strong>OpenJDK 21</strong></td>
+      <td>GPLv2 + Classpath Exception</td>
+      <td><strong>No</strong> (Classpath Exception protects apps)</td>
+      <td>Include OpenJDK license + source link alongside the Beta download.</td>
+    </tr>
+    <tr>
+      <td><strong>glibc</strong></td>
+      <td>LGPLv2.1+</td>
+      <td><strong>No</strong> (dynamically linked C library)</td>
+      <td>Include LGPLv2.1 text + exact Debian glibc source archive link.</td>
+    </tr>
+    <tr>
+      <td><strong>Monis Kernel Drivers</strong><br>(<code>iwlwifi</code>, <code>btusb</code>)</td>
+      <td>Monis Original C Code</td>
+      <td><strong>Only if</strong> GPLv2 Linux <code>.c</code> code is directly copy-pasted into the kernel.</td>
+      <td>Keep drivers clean-room (hardware specs / BSD FreeBSD refs) <em>OR</em> license Monis kernel under GPLv2.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>3. Choosing Your Kernel License Strategy (Pick One)</h2>
+<div class="cols">
+  <div class="col">
+    <div class="col-title">Option A: Open-Source Monis under GPLv2 (Like Linux)</div>
+    <ul>
+      <li>Publish Monis kernel source code on GitHub under <strong>GPLv2</strong>.</li>
+      <li>100% compatible with Linux kernel drivers forever.</li>
+      <li>Zero risk of "derivative work" lawsuits (like <em>Hellwig v. VMware</em>).</li>
+      <li>Best for community trust, contributors, and public beta buzz.</li>
+    </ul>
+  </div>
+  <div class="col">
+    <div class="col-title">Option B: Keep Monis Closed-Source or MIT / BSD</div>
+    <ul>
+      <li>Never copy-paste GPLv2 Linux <code>.c</code> source lines into <code>kernel/</code>.</li>
+      <li>Write drivers strictly from public hardware specs or <strong>BSD-licensed</strong> code (e.g., FreeBSD).</li>
+      <li>Keep GRUB, BusyBox, Bash, glibc, and OpenJDK strictly as separate userspace binaries with their source tarballs posted online.</li>
+    </ul>
+  </div>
+</div>
+
+<h2>4. 5-Step Pre-Beta GPL Checklist (Complete Before Uploading ISO/USB)</h2>
+<ul class="chk">
+  <li>Place full license texts (<code>GPL-2.0.txt</code>, <code>GPL-3.0.txt</code>, <code>LGPL-2.1.txt</code>, <code>LICENCE.iwlwifi_firmware</code>) inside <code>/usr/share/doc/licenses/</code>.</li>
+  <li>Upload a <code>monis-thirdparty-sources/</code> archive (or exact Debian <code>.orig.tar.xz</code> + patches) on the same release page as <code>monis-usb.img</code>.</li>
+  <li>Confirm no GPLv2 Linux kernel <code>.c</code> files were pasted into <code>kernel/</code> (or license Monis kernel under GPLv2).</li>
+  <li>Build public releases with <code>make PUBLIC_BETA=1</code> (strips Mojang Minecraft <code>.jar</code>/assets; keeps the 1.18 on-demand launcher).</li>
+  <li>Include a clear <code>LICENSE</code> file and <em>"AS IS / WITHOUT WARRANTY"</em> disclaimer in the release notes and OS installer.</li>
+</ul>
+
+<footer>
+  Monis OS Legal Literacy Summary — Engineering Reference Only (Not Formal Legal Counsel) — Single-Page A4 Monochrome Edition
+</footer>
+
+</body>
+</html>
