@@ -293,8 +293,6 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     if (payload_mount()) {
         boot_stamp("payload mounted");
         usb_stat_log("after payload mount");
-        extern void nvidia_turing_post_payload_init(void);
-        nvidia_turing_post_payload_init();
         if (cmdline_has("usbbench"))
             payload_bench(64);
     } else
@@ -314,6 +312,8 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     gui_bootscreen(850);
 
     kthread_create(kworker_fn, NULL, "kworker");
+    extern int nvidia_turing_kthread(void *arg);
+    kthread_create(nvidia_turing_kthread, NULL, "nvgsp");
 
     char *init_argv[] = { "/bin/init", NULL };
     int pid = proc_spawn("/bin/init", init_argv, 1, tty_console(), 0);

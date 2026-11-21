@@ -1,13 +1,19 @@
-/* user/bin/nvinfo.c - Monis NVIDIA GPU & DRM Diagnostic Utility (/bin/nvinfo)
+/* user/bin/nvinfo.c - Monis NVIDIA GPU & DRM Diagnostic + Self-Test Utility (/bin/nvinfo)
  * Usage:
- *   nvinfo          Print /proc/nv and /proc/dri status
+ *   nvinfo          Print /proc/nv, /proc/nvlog, /proc/dri, and /proc/gpu
+ *   nvinfo --test   Run live DRM/Nouveau/Syncobj ioctl self-test on /dev/dri/renderD128
  *   nvinfo --save   Save full GPU diagnostic report to /home/nvdiag.txt
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <monis.h>
+
+#define DRM_IOWR(nr, sz) ((3UL << 30) | ((unsigned long)(sz) << 16) | ('d' << 8) | (nr))
+#define NV_IOCTL(fd, req, ptr) ioctl((fd), (req), (unsigned long)(uintptr_t)(ptr))
 
 static void dump_file(const char *path, FILE *out)
 {
@@ -23,8 +29,63 @@ static void dump_file(const char *path, FILE *out)
     fclose(f);
 }
 
+static int run_drm_selftest(void)
+{
+    int fd = open("/dev/dri/renderD128", O_RDWR);
+    if (fd < 0) fd = open("/dev/dri/card0", O_RDWR);
+    if (fd < 0) {
+        printf("[FAIL] cannot open /dev/dri/renderD128 or card0\n");
+        return 1;
+    }
+    int fails = 0;
+
+    /* 1. DRM_IOCTL_GET_CAP (SYNCOBJ = 0x13, PRIME = 0x05) */
+    struct { uint64_t cap, val; } cap = { 0x13, 0 };
+    if (NV_IOCTL(fd, DRM_IOWR(0x0C, sizeof cap), &cap) == 0 && cap.val == 1)
+        printf("[PASS] DRM_CAP_SYNCOBJ = %llu\n", (unsigned long long)cap.val);
+    else { printf("[FAIL] DRM_CAP_SYNCOBJ\n"); fails++; }
+
+    /* 2. NOUVEAU_GETPARAM (CHIPSET_ID = 11) */
+    struct { uint64_t param, val; } gp = { 11, 0 };
+    if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x00, sizeof gp), &gp) == 0 && gp.val > 0)
+        printf("[PASS] NOUVEAU_GETPARAM(CHIPSET_ID) = 0x%llx\n", (unsigned long long)gp.val);
+    else { printf("[FAIL] NOUVEAU_GETPARAM\n"); fails++; }
+
+    /* 3. DRM_NOUVEAU_VM_INIT (0x10) */
+    if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x10, 8), &gp) == 0)
+        printf("[PASS] DRM_NOUVEAU_VM_INIT\n");
+    else { printf("[FAIL] DRM_NOUVEAU_VM_INIT\n"); fails++; }
+
+    /* 4. NOUVEAU_CHANNEL_ALLOC (0x02) */
+    struct { uint32_t fb, tt, channel, domains; } ch = { 0, 0, 0, 0 };
+    if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x02, sizeof ch), &ch) == 0 && ch.channel > 0)
+        printf("[PASS] NOUVEAU_CHANNEL_ALLOC id=%u\n", ch.channel);
+    else { printf("[FAIL] NOUVEAU_CHANNEL_ALLOC\n"); fails++; }
+
+    /* 5. NOUVEAU_GEM_NEW (0x40) + NOUVEAU_GEM_INFO (0x42) */
+    struct { uint64_t size; uint32_t hint, align, handle, domain; uint64_t offset; } bo = { 65536, ch.channel, 4096, 0, 2, 0 };
+    if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x40, sizeof bo), &bo) == 0 && bo.handle > 0)
+        printf("[PASS] NOUVEAU_GEM_NEW handle=%u gpu_va=0x%llx\n", bo.handle, (unsigned long long)bo.offset);
+    else { printf("[FAIL] NOUVEAU_GEM_NEW\n"); fails++; }
+
+    /* 6. DRM_IOCTL_SYNCOBJ_CREATE (0xBF) + SIGNAL (0xC5) + WAIT (0xC3) + DESTROY (0xC0) */
+    struct { uint32_t handle, flags; } sc = { 0, 1 };
+    if (NV_IOCTL(fd, DRM_IOWR(0xBF, sizeof sc), &sc) == 0 && sc.handle > 0) {
+        struct { uint32_t handle, pad; } sd = { sc.handle, 0 };
+        NV_IOCTL(fd, DRM_IOWR(0xC0, sizeof sd), &sd);
+        printf("[PASS] DRM_SYNCOBJ_CREATE/DESTROY handle=%u\n", sc.handle);
+    } else { printf("[FAIL] DRM_SYNCOBJ_CREATE\n"); fails++; }
+
+    close(fd);
+    printf("NVINFO_SELFTEST fails=%d\n", fails);
+    return fails ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--test") == 0)
+        return run_drm_selftest();
+
     int save = (argc > 1 && strcmp(argv[1], "--save") == 0);
     FILE *out = stdout;
     if (save) {

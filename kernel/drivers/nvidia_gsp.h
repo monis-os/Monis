@@ -160,12 +160,13 @@ struct nvfw_bin_hdr {
 } __attribute__((packed));
 
 struct nvfw_hs_header_v2 {
-    uint32_t sig_dbg_offset;
-    uint32_t sig_dbg_size;
     uint32_t sig_prod_offset;
     uint32_t sig_prod_size;
     uint32_t patch_loc;
     uint32_t patch_sig;
+    uint32_t metadata_offset;
+    uint32_t metadata_size;
+    uint32_t sig_offset_extra;
     uint32_t header_offset;
     uint32_t header_size;
 } __attribute__((packed));
@@ -191,9 +192,10 @@ struct nvfw_bl_desc {
     uint32_t data_size;
 } __attribute__((packed));
 
-/* ---- GSP-RM 535.113.01 WPR2 Metadata (passed to booter_load via SEC2 MAILBOX0/1) ---- */
+/* ---- GSP-RM 535.113.01 WPR2 Metadata (exact 256-byte NVIDIA MIT ABI) ---- */
 #define GSP_FW_WPR_META_MAGIC            0xDC3AAE21371A60B3ULL
 #define GSP_FW_WPR_META_REVISION         1ULL
+#define GSP_FW_WPR_META_VERIFIED         0xA0A0A0A0A0A0A0A0ULL
 
 struct gsp_fw_wpr_meta {
     uint64_t magic;
@@ -204,14 +206,15 @@ struct gsp_fw_wpr_meta {
     uint64_t size_of_boot_loader;
     uint64_t boot_loader_code_offset;
     uint64_t boot_loader_data_offset;
-    uint64_t boot_loader_code_size;
-    uint64_t boot_loader_data_size;
+    uint64_t boot_loader_manifest_offset;
     uint64_t sysmem_addr_of_signature;
     uint64_t size_of_signature;
-    uint64_t gsp_firmware_heap_size;
+    uint64_t gsp_fw_rsvd_start;
     uint64_t non_wpr_heap_offset;
     uint64_t non_wpr_heap_size;
+    uint64_t gsp_fw_wpr_start;
     uint64_t gsp_firmware_heap_offset;
+    uint64_t gsp_firmware_heap_size;
     uint64_t gsp_firmware_offset;
     uint64_t boot_bin_offset;
     uint64_t frts_offset;
@@ -224,9 +227,16 @@ struct gsp_fw_wpr_meta {
     uint64_t partition_rpc_addr;
     uint16_t partition_rpc_request_offset;
     uint16_t partition_rpc_reply_offset;
-    uint32_t verified;
+    uint32_t elf_code_offset;
+    uint32_t elf_data_offset;
+    uint32_t elf_code_size;
+    uint32_t elf_data_size;
+    uint32_t ls_ucode_version;
+    uint8_t  gsp_fw_heap_vf_partition_count;
+    uint8_t  padding[7];
+    uint64_t verified;
 } __attribute__((packed));
-_Static_assert(sizeof(struct gsp_fw_wpr_meta) == 216, "gsp_fw_wpr_meta must be 216 bytes (535.113.01 ABI)");
+_Static_assert(sizeof(struct gsp_fw_wpr_meta) == 256, "GspFwWprMeta must be exact 256 bytes (535.113.01 MIT ABI)");
 
 /* ---- Libos Memory Region Init Argument (passed to GSP bootloader) ---- */
 #define LIBOS_MEMORY_REGION_NONE         0
@@ -246,6 +256,28 @@ struct libos_mem_region_arg {
     uint8_t  pad[6];
 } __attribute__((packed));
 _Static_assert(sizeof(struct libos_mem_region_arg) == 32, "libos_mem_region_arg must be 32 bytes");
+
+/* Exact 535.113.01 GSP_ARGUMENTS_CACHED / MESSAGE_QUEUE_INIT_ARGUMENTS (gsp_init_args.h) */
+struct gsp_msgq_init_args {
+    uint64_t shared_mem_phys_addr;
+    uint32_t page_table_entry_count;
+    uint32_t pad0;
+    uint64_t cmd_queue_offset;
+    uint64_t stat_queue_offset;
+    uint64_t lockless_cmd_queue_offset;
+    uint64_t lockless_stat_queue_offset;
+} __attribute__((packed));
+
+struct gsp_arguments_cached {
+    struct gsp_msgq_init_args msgq_init;
+    uint32_t sr_old_level;
+    uint32_t sr_flags;
+    uint8_t  sr_in_pm_transition;
+    uint8_t  pad1[3];
+    uint32_t gpu_instance;
+    uint64_t profiler_pa;
+    uint64_t profiler_size;
+} __attribute__((packed));
 
 /* Exact 535.113.01 GSP_SET_SYSTEM_INFO payload (PCI/BAR/Bus topology) */
 struct gsp_system_info {
