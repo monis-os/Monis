@@ -93,7 +93,7 @@ enum { ST_OPEN, ST_SETUP, ST_PREPARED, ST_RUNNING, ST_XRUN, ST_DRAINING, ST_PAUS
 #define RATE         48000u
 #define PS_MIN       32u
 #define PS_MAX       8192u
-#define BS_MAX       16384u            /* the mixer ring holds 16384 frames */
+#define BS_MAX       32768u            /* the mixer ring holds 32768 frames (682 ms at 48 kHz) */
 #define PERIODS_MAX  64u
 
 struct snd_pcm {

@@ -17,12 +17,12 @@
 #include "fs.h"
 #include "mm.h"
 
-#define LEAD_MIN    1920u           /* mixed ahead of the DMA position: 40 ms to start with ... */
-#define LEAD_MAX    3840u           /* ... growing by 10 ms per underrun up to 80 ms */
+#define LEAD_MIN    2880u           /* mixed ahead of the DMA position: 60 ms to start with ... */
+#define LEAD_MAX    7680u           /* ... growing by 10 ms per underrun up to 160 ms */
 #define LEAD_B      (lead_frames * 4u)
 #define IDLE_MS     4000u           /* stop the DMA after this long without any stream data */
 #define STALL_MS    2000u           /* a writer gives up if the hardware does not advance */
-#define SRC_FRAMES  16384u          /* ring per client stream (power of two): 341 ms at 48 kHz */
+#define SRC_FRAMES  32768u          /* ring per client stream (power of two): 682 ms at 48 kHz */
 #define OUT_RATE    48000u
 #define MIXCHUNK    240u
 
@@ -282,8 +282,8 @@ void audio_poll(void)
         last_data_tick = now;
     mix_to(hw + LEAD_B);
     streams_reap(now);
-    if (ks_pollers > 0)
-        wakeup(&poll_chan);                             /* ALSA pollers re-check their free space */
+    if (ks_pollers > 0 && (now & 3) == 0)
+        wakeup(&poll_chan);                             /* ALSA pollers re-check free space at 250 Hz (avoids 1 kHz poll storms) */
     if (!active && !warm_hold && now - last_data_tick > IDLE_MS) {
         kprintf("audio: idle-stop after %lu ms: mixed %lu bytes, played %lu, %lu underruns, lead %u ms, max %d streams\n", (unsigned long)(now - stat_start_tick), (unsigned long)mixed, (unsigned long)hw, (unsigned long)stat_under, lead_frames / 48, stat_maxact);
         ops->stop();

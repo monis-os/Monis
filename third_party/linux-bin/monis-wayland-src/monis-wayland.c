@@ -651,11 +651,10 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
             }
         } else {
             int x = 0, y = 0, w = 0, h = 0;
-            /* Zero-copy wl_shm fast path for server-decorated / pointer-locked toplevels (e.g. Minecraft)
-             * when no popups/subsurfaces are attached: avoids an 8.3 MB userspace memcpy every frame. */
+            /* Zero-copy wl_shm fast path for any toplevel (Minecraft SSD/fullscreen AND Firefox CSD)
+             * when no popups/subsurfaces are attached: avoids 8.3 MB userspace memcpy every frame. */
             bool direct = false;
             if (s->role == ROLE_TOPLEVEL && s->tl && s->tl->win &&
-                (!s->tl->borderless || S.locked_tl == s->tl) &&
                 wl_list_empty(&s->tl->popups) && !tree_has_kids(s)) {
                 struct wl_shm_buffer *sb = wl_shm_buffer_get(s->pend_buf);
                 if (sb) {

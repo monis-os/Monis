@@ -114,6 +114,33 @@ void cpu_setup_percpu(void)
                 wrmsr(0xC0000103, (uint64_t)this_cpu()->id);
         }
     }
+    /* Enable Intel HWP Max-Performance / Turbo Boost on bare-metal Intel CPUs (Comet/Tiger/Alder/Raptor Lake).
+     * Strictly CPUID-guarded so QEMU and non-Intel CPUs skip it cleanly with zero #GP risk. */
+    if (!memcmp(cpu.vendor, "GenuineIntel", 12)) {
+        uint32_t ma, mb, mc, md;
+        cpuid(0, 0, &ma, &mb, &mc, &md);
+        if (ma >= 6) {
+            uint32_t pa, pb, pc, pd;
+            cpuid(6, 0, &pa, &pb, &pc, &pd);
+            if (pa & (1u << 7)) { /* Intel HWP supported */
+                wrmsr(0x770, 1ULL); /* IA32_PM_ENABLE = 1 */
+                uint64_t cap = rdmsr(0x771); /* IA32_HWP_CAPABILITIES */
+                uint64_t highest = cap & 0xFFULL;
+                uint64_t guaranteed = (cap >> 8) & 0xFFULL;
+                uint64_t min_p = guaranteed ? guaranteed : (cap >> 24) & 0xFFULL;
+                if (highest && min_p <= highest) {
+                    /* min=guaranteed, max=highest turbo, desired=0 (autonomous), EPP=0x00 (max performance) */
+                    uint64_t req = min_p | (highest << 8);
+                    wrmsr(0x774, req); /* IA32_HWP_REQUEST */
+                }
+            } else if (pa & (1u << 1)) { /* Legacy Intel Turbo Boost */
+                uint64_t misc = rdmsr(0x1A0);
+                misc |= (1ULL << 16);  /* EIST enable */
+                misc &= ~(1ULL << 38); /* Clear Turbo Mode Disable */
+                wrmsr(0x1A0, misc);
+            }
+        }
+    }
     /* The BSP programs IA32_PAT in fb_init (WP-242); every AP must end up with the same layout. */
     if (this_cpu()->id != 0 && pat_init_cpu)
         pat_init_cpu();

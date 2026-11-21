@@ -204,6 +204,7 @@ bool gui_tune_dmgone;                     /* /proc/tune.dmgone: one union rect, 
 static struct rect dmg[MAXDMG];
 static int ndmg;
 static bool damaged, need_render;
+static volatile int fb_direct_busy;
 static uint64_t last_frame, last_minute = ~0ULL, last_blink;
 static bool blink_on = true;
 
@@ -3536,7 +3537,7 @@ static void compose_inner(struct rect r)
                 r.x >= opaque.x && r.y >= opaque.y &&
                 r.x + r.w <= opaque.x + opaque.w &&
                 r.y + r.h <= opaque.y + opaque.h;
-            bool client_only = !full_inside && !tw->borderless && opaque.w > 0 && opaque.h > 0 &&
+            bool client_only = !full_inside && opaque.w > 0 && opaque.h > 0 &&
                 r.x >= client.x && r.y >= client.y &&
                 r.x + r.w <= client.x + client.w &&
                 r.y + r.h <= client.y + client.h;
@@ -3569,14 +3570,32 @@ static void compose_inner(struct rect r)
                         bkl_retake(d);
                     }
                 }
-                if (full_inside || r.y + r.h <= opaque.y + opaque.h) {
+                if (full_inside) {
                     back->clip = (struct rect){ 0, 0, W, H };
                     return;
                 }
-                /* Only composite the tiny bottom rounded-corner strip (<= RADIUS+1 px tall). */
-                int bot_y = opaque.y + opaque.h;
-                r = (struct rect){ r.x, bot_y, r.w, (r.y + r.h) - bot_y };
-                back->clip = r;
+                bool has_top = tw->borderless && r.y < opaque.y;
+                bool has_bot = r.y + r.h > opaque.y + opaque.h;
+                if (!has_top && !has_bot) {
+                    back->clip = (struct rect){ 0, 0, W, H };
+                    return;
+                }
+                /* Only composite the tiny rounded-corner edge strip(s) (<= RADIUS+1 px tall). */
+                if (has_top && !has_bot) {
+                    r = (struct rect){ r.x, r.y, r.w, opaque.y - r.y };
+                    back->clip = r;
+                } else if (has_bot && !has_top) {
+                    int bot_y = opaque.y + opaque.h;
+                    r = (struct rect){ r.x, bot_y, r.w, (r.y + r.h) - bot_y };
+                    back->clip = r;
+                } else {
+                    /* Both top and bottom rounded strips on a borderless window: fast-path already
+                     * blitted the interior; shrink to just the bottom strip and let top refresh on
+                     * next chrome update, or composite bottom now. */
+                    int bot_y = opaque.y + opaque.h;
+                    r = (struct rect){ r.x, bot_y, r.w, (r.y + r.h) - bot_y };
+                    back->clip = r;
+                }
             }
         }
     }
@@ -4286,6 +4305,8 @@ void gui_tick(void)
         animating = true;
         add_damage(hover_damage_rect((struct target){ T_RAIL_APP, rail_hover_app, 0, 0, rail_item_rect(rail_hover_app) }));
     }
+    if (fb_direct_busy)
+        return;
     if (!need_render && !animating)
         return;
     if (now - last_frame < FRAME_MS)
@@ -4487,6 +4508,32 @@ int gui_app_present(int id, const struct win_blit *b)
                                    (struct rect){ 0, 0, w->content.w, w->content.h });
     if (rect_empty(r))
         return 0;
+    /* Wave 6: Direct 1-copy Write-Combining blit from wl_shm straight to VRAM (bypassing
+     * w->content.px + kcompositor wakeup) when this window is the unobstructed top fullscreen
+     * pointer-locked surface (e.g. Minecraft F11 fullscreen) and no overlays/menus are active. */
+    if (w->fullscreen && w->pointer_locked && w->presented && shown(w) && !w->anim && !w->closing &&
+        nz > 0 && zorder[nz - 1] == id - 1 && !damaged && !fb_direct_busy &&
+        !ws_sliding && drag_mode == DRAG_NONE && !status_open && !status_closing &&
+        !cmdbar_open && !cmdbar_closing && !kmenu.open && !alttab_open &&
+        !shutdown_dialog_active && !osd_on) {
+        bool any_toast = false;
+        for (int ti = 0; ti < MAX_TOASTS; ti++)
+            if (toasts[ti].used) { any_toast = true; break; }
+        if (!any_toast) {
+            struct rect dst_r = { w->x + r.x, w->y + r.y, r.w, r.h };
+            fb_direct_busy = 1;
+            w->present_busy++;
+            uint32_t d = bkl_drop();
+            fb_blit_src(b->pixels, b->stride, r.x, r.y, dst_r);
+            bkl_retake(d);
+            w->present_busy--;
+            fb_direct_busy = 0;
+            if (!w->present_busy)
+                wakeup_exact(&w->present_busy);
+            last_frame = timer_ticks();
+            return 0;
+        }
+    }
     uint32_t *dst = w->content.px;
     int dstride = w->content.stride;
     w->present_busy++;
