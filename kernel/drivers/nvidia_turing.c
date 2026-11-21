@@ -84,10 +84,15 @@ static uint32_t nv_next_obj_h  = 0xE0000001U;
 static uint64_t nv_vmm_pd3_pa;
 static uint64_t nv_vm_bindings;
 static uint64_t nv_exec_submits;
+static uint64_t nv_fence_pa;
+static volatile uint32_t *nv_fence_va;
+static uint32_t nv_fence_seq;
+static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static char nv_status_msg[128] = "Probed (waiting for payload firmware)";
 
-/* Lockless GSP RPC DMA queues */
+/* Lockless GSP RPC DMA queues + 64 KiB Libos log buffers */
 static uint64_t nv_cmdq_pa, nv_msgq_pa;
+static uint64_t nv_loginit_pa, nv_logintr_pa, nv_logrm_pa;
 static uint8_t *nv_cmdq_va, *nv_msgq_va;
 static uint64_t nv_wpr_meta_pa;
 static struct gsp_fw_wpr_meta *nv_wpr_meta_va;
@@ -141,8 +146,8 @@ static void nv_publish_proc(void)
         "BAR2     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "WPR2     : lo=0x%08x hi=0x%08x  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x)\n"
-        "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d\n"
-        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu\n"
+        "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
+        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
         nv_pdev.bus, nv_pdev.slot, nv_pdev.func,
@@ -155,7 +160,9 @@ static void nv_publish_proc(void)
         (unsigned long)(nv_vram_cursor >> 20),
         nv_wpr2_lo, nv_wpr2_hi, nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1,
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0,
+        nv_riscv_cpuctl, nv_riscv_br_ret,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
+        nv_fence_seq,
         nv_status_msg);
     vfs_write_file("/proc/nv", buf, (size_t)len);
 }
@@ -308,6 +315,14 @@ static uint64_t nv_radix3_build(const uint8_t *data, size_t size, uint64_t *out_
     return root_pa;
 }
 
+/* Enable Falcon FBIF coherent physical sysmem DMA (required for SEC2 & GSP DMA!) */
+static void nv_flcn_init_fbif(uint32_t base)
+{
+    nv_wr32(base + NV_FLCN_FBIF_CTL, NV_FLCN_FBIF_CTL_ENABLE | NV_FLCN_FBIF_CTL_ALLOW_PHYS);
+    for (uint32_t i = 0; i < 8; i++)
+        nv_wr32(base + NV_FLCN_FBIF_TRANSCFG(i), NV_FLCN_FBIF_TRANSCFG_PHYS_COH);
+}
+
 /* ---- Milestone 3: Falcon Loader + SEC2 HS Booter + GSP RISC-V RPC ---- */
 static bool nv_flcn_reset(uint32_t base)
 {
@@ -316,8 +331,10 @@ static bool nv_flcn_reset(uint32_t base)
     nv_wr32(base + NV_FLCN_ENGINE, 0);
     for (int i = 0; i < 100; i++) {
         uint32_t dmactl = nv_rd32(base + NV_FLCN_DMACTL);
-        if (!(dmactl & (NV_FLCN_DMACTL_DMEM_SCRUBBING | NV_FLCN_DMACTL_IMEM_SCRUBBING)))
+        if (!(dmactl & (NV_FLCN_DMACTL_DMEM_SCRUBBING | NV_FLCN_DMACTL_IMEM_SCRUBBING))) {
+            nv_flcn_init_fbif(base);
             return true;
+        }
         nv_delay_ms(1);
     }
     return false;
@@ -359,7 +376,7 @@ static uint8_t *nv_read_fw_file(const char *path, size_t *out_sz)
         return NULL;
     struct stat st;
     vfs_stat(f->ino, &st);
-    if (st.st_size <= 0 || st.st_size > (32 * 1024 * 1024)) {
+    if (st.st_size <= 0 || st.st_size > (48 * 1024 * 1024)) {
         file_close(f);
         return NULL;
     }
@@ -564,21 +581,22 @@ void nvidia_turing_post_payload_init(void)
 
     const char *booter_dir = "tu102";
     const char *bl_dir     = "tu102";
+    const char *gsp_dir    = "tu102";
     const char *sig_sec    = ".fwsignature_tu10x";
     if (nv_gpu_info) {
         if (nv_gpu_info->fw_group == 1) {
-            booter_dir = "tu116"; bl_dir = "tu102"; sig_sec = ".fwsignature_tu11x";
+            booter_dir = "tu116"; bl_dir = "tu102"; gsp_dir = "tu102"; sig_sec = ".fwsignature_tu11x";
         } else if (nv_gpu_info->fw_group == 2) {
-            booter_dir = "ga102"; bl_dir = "ga102"; sig_sec = ".fwsignature_ga100";
+            booter_dir = "ga102"; bl_dir = "ga102"; gsp_dir = "ga102"; sig_sec = ".fwsignature_ga10x";
         } else if (nv_gpu_info->fw_group == 3) {
-            booter_dir = "ad102"; bl_dir = "ga102"; sig_sec = ".fwsignature_ga100";
+            booter_dir = "ad102"; bl_dir = "ga102"; gsp_dir = "ga102"; sig_sec = ".fwsignature_ad10x";
         }
     }
 
     char p_booter[128], p_bl[128], p_gsp[128];
     ksnprintf(p_booter, sizeof(p_booter), "/linux/lib/firmware/nvidia/%s/gsp/booter_load-535.113.01.bin", booter_dir);
     ksnprintf(p_bl, sizeof(p_bl), "/linux/lib/firmware/nvidia/%s/gsp/bootloader-535.113.01.bin", bl_dir);
-    ksnprintf(p_gsp, sizeof(p_gsp), "/linux/lib/firmware/nvidia/tu102/gsp/gsp-535.113.01.bin");
+    ksnprintf(p_gsp, sizeof(p_gsp), "/linux/lib/firmware/nvidia/%s/gsp/gsp-535.113.01.bin", gsp_dir);
 
     size_t booter_sz = 0, bl_sz = 0, gsp_sz = 0;
     uint8_t *booter = nv_read_fw_file(p_booter, &booter_sz);
@@ -613,13 +631,23 @@ void nvidia_turing_post_payload_init(void)
     nv_libos_pa     = pmm_alloc_zero();
     nv_cmdq_pa      = pmm_alloc_contig(GSP_QUEUE_PAGES);
     nv_msgq_pa      = pmm_alloc_contig(GSP_QUEUE_PAGES);
+    nv_loginit_pa   = pmm_alloc_contig(16); /* 64 KiB LOGINIT */
+    nv_logintr_pa   = pmm_alloc_contig(16); /* 64 KiB LOGINTR */
+    nv_logrm_pa     = pmm_alloc_contig(16); /* 64 KiB LOGRM */
+    nv_fence_pa     = pmm_alloc_zero();
+    if (nv_fence_pa)
+        nv_fence_va = (volatile uint32_t *)P2V(nv_fence_pa);
 
-    if (!r3_pa || !sig_pa || !bl_pa || !nv_wpr_meta_pa || !nv_libos_pa || !nv_cmdq_pa || !nv_msgq_pa) {
+    if (!r3_pa || !sig_pa || !bl_pa || !nv_wpr_meta_pa || !nv_libos_pa || !nv_cmdq_pa || !nv_msgq_pa ||
+        !nv_loginit_pa || !nv_logintr_pa || !nv_logrm_pa) {
         ksnprintf(nv_status_msg, sizeof(nv_status_msg), "GSP DMA allocation failed (OOM)");
         kfree(booter); kfree(bl); kfree(gsp);
         nv_publish_proc();
         return;
     }
+    memset(P2V(nv_loginit_pa), 0, 65536);
+    memset(P2V(nv_logintr_pa), 0, 65536);
+    memset(P2V(nv_logrm_pa), 0, 65536);
 
     memcpy(P2V(sig_pa), fw_sig, fw_sig_sz);
     const struct nvfw_bin_hdr *bl_bh = (const struct nvfw_bin_hdr *)bl;
@@ -680,17 +708,42 @@ void nvidia_turing_post_payload_init(void)
     }
 
     nv_libos_va = (struct libos_mem_region_arg *)P2V(nv_libos_pa);
-    nv_libos_va[0].id8  = 0x434D4451ULL;
-    nv_libos_va[0].pa   = nv_cmdq_pa;
-    nv_libos_va[0].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
+    /* 0: LOGINIT */
+    nv_libos_va[0].id8  = 0x4C4F47494E495400ULL;
+    nv_libos_va[0].pa   = nv_loginit_pa;
+    nv_libos_va[0].size = 65536ULL;
     nv_libos_va[0].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
     nv_libos_va[0].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-
-    nv_libos_va[1].id8  = 0x4D534751ULL;
-    nv_libos_va[1].pa   = nv_msgq_pa;
-    nv_libos_va[1].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
+    /* 1: LOGINTR */
+    nv_libos_va[1].id8  = 0x4C4F47494E545200ULL;
+    nv_libos_va[1].pa   = nv_logintr_pa;
+    nv_libos_va[1].size = 65536ULL;
     nv_libos_va[1].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
     nv_libos_va[1].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    /* 2: LOGRM */
+    nv_libos_va[2].id8  = 0x4C4F47524D000000ULL;
+    nv_libos_va[2].pa   = nv_logrm_pa;
+    nv_libos_va[2].size = 65536ULL;
+    nv_libos_va[2].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+    nv_libos_va[2].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    /* 3: CMDQ */
+    nv_libos_va[3].id8  = 0x434D445100000000ULL;
+    nv_libos_va[3].pa   = nv_cmdq_pa;
+    nv_libos_va[3].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
+    nv_libos_va[3].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+    nv_libos_va[3].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    /* 4: MSGQ */
+    nv_libos_va[4].id8  = 0x4D53475100000000ULL;
+    nv_libos_va[4].pa   = nv_msgq_pa;
+    nv_libos_va[4].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
+    nv_libos_va[4].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+    nv_libos_va[4].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    /* 5: WPR_META */
+    nv_libos_va[5].id8  = 0x5750524D45544100ULL;
+    nv_libos_va[5].pa   = nv_wpr_meta_pa;
+    nv_libos_va[5].size = 4096ULL;
+    nv_libos_va[5].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+    nv_libos_va[5].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
 
     if (nv_flcn_reset(NV_PGSP_BASE)) {
         nv_flcn_load_imem(NV_PGSP_BASE, 0, bl + bl_bh->data_offset + bl_desc->code_off, bl_desc->code_size, false);
@@ -701,15 +754,20 @@ void nvidia_turing_post_payload_init(void)
         nv_wr32(NV_PGSP_BASE + NV_FLCN_BOOTVEC, 0);
         nv_wr32(NV_PGSP_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
 
-        uint32_t sysinfo_payload[16];
-        memset(sysinfo_payload, 0, sizeof(sysinfo_payload));
-        sysinfo_payload[0] = (uint32_t)nv_bar0_pa;
-        sysinfo_payload[1] = (uint32_t)(nv_bar0_pa >> 32);
-        sysinfo_payload[2] = (uint32_t)nv_bar1_pa;
-        sysinfo_payload[3] = (uint32_t)(nv_bar1_pa >> 32);
-        sysinfo_payload[4] = (uint32_t)nv_bar2_pa;
-        sysinfo_payload[5] = (uint32_t)(nv_bar2_pa >> 32);
-        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, sysinfo_payload, sizeof(sysinfo_payload));
+        struct gsp_system_info si;
+        memset(&si, 0, sizeof(si));
+        si.gpu_phys_addr = nv_bar0_pa;
+        si.gpu_phys_fb_addr = nv_bar1_pa;
+        si.gpu_phys_inst_addr = nv_bar2_pa;
+        si.nv_domain_bus_device_func = ((uint64_t)nv_pdev.bus << 8) | ((uint64_t)nv_pdev.slot << 3) | nv_pdev.func;
+        si.max_user_va = 0x100000000000ULL;
+        si.pci_config_mirror_base = 0x88000U;
+        si.pci_config_mirror_size = 0x1000U;
+        si.pci_vendor_id = nv_pdev.vendor;
+        si.pci_device_id = nv_pdev.device;
+        si.b_is_primary = 0;
+        si.b_is_display_enabled = 1;
+        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
 
         for (int i = 0; i < 400; i++) {
             if (nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
@@ -718,10 +776,16 @@ void nvidia_turing_post_payload_init(void)
             }
             nv_delay_ms(5);
         }
+        nv_riscv_cpuctl = nv_rd32(NV_PRISCV_RISCV_CPUCTL);
+        nv_riscv_bcr    = nv_rd32(NV_PRISCV_RISCV_BCR_CTRL);
+        nv_riscv_br_ret = nv_rd32(NV_PRISCV_RISCV_BR_RETCODE);
     }
 
-    if (nv_gsp_init_done)
+    if (nv_gsp_init_done) {
         nv_gsp_init_rm_hierarchy();
+        if (nv_fence_pa)
+            nv_vmm_map_4k(0x0F000000ULL, nv_fence_pa, true);
+    }
 
     ksnprintf(nv_status_msg, sizeof(nv_status_msg),
               nv_rm_objects_ready ? "GSP-RM 535.113.01 ONLINE (WPR2 + VMM + 3D RM ready)"
@@ -793,6 +857,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     if (nv_rm_objects_ready)
                         nv_wr32(NV_USERMODE_NOTIFY_CHANNEL, ch->id);
                 }
+                nv_fence_seq++;
                 nv_exec_submits++;
                 break;
             }

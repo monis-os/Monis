@@ -60,11 +60,20 @@
 #define NV_FLCN_IMEMC_SECURE             (1U << 28)
 #define NV_FLCN_DMEMC_AINCW              (1U << 24)
 
+/* Falcon FBIF (Frame Buffer Interface — required for SEC2/GSP DMA to host sysmem!) */
+#define NV_FLCN_FBIF_TRANSCFG(i)         (0x0600U + (i) * 4U)
+#define NV_FLCN_FBIF_CTL                 0x0624U
+#define NV_FLCN_FBIF_CTL_ENABLE          (1U << 0)
+#define NV_FLCN_FBIF_CTL_ALLOW_PHYS      (1U << 7)
+#define NV_FLCN_FBIF_TRANSCFG_PHYS_COH   ((2U << 0) | (1U << 2)) /* TARGET_COHERENT_SYSMEM | MEM_TYPE_PHYSICAL */
+
 /* GSP RISC-V & Queue Doorbells */
 #define NV_PGSP_QUEUE_HEAD(i)            (NV_PGSP_BASE + 0x0C00U + (i) * 8U)
 #define NV_PGSP_QUEUE_TAIL(i)            (NV_PGSP_BASE + 0x0C04U + (i) * 8U)
 #define NV_PGSP_FALCON_OS                (NV_PGSP_BASE + 0x0080U)
 #define NV_PRISCV_RISCV_CPUCTL           (NV_PGSP_BASE + 0x1388U)
+#define NV_PRISCV_RISCV_BCR_CTRL         (NV_PGSP_BASE + 0x1668U)
+#define NV_PRISCV_RISCV_BR_RETCODE       (NV_PGSP_BASE + 0x165CU)
 
 /* Usermode channel doorbell & PTIMER */
 #define NV_PTIMER_TIME_0                 0x009400U
@@ -217,6 +226,7 @@ struct gsp_fw_wpr_meta {
     uint16_t partition_rpc_reply_offset;
     uint32_t verified;
 } __attribute__((packed));
+_Static_assert(sizeof(struct gsp_fw_wpr_meta) == 216, "gsp_fw_wpr_meta must be 216 bytes (535.113.01 ABI)");
 
 /* ---- Libos Memory Region Init Argument (passed to GSP bootloader) ---- */
 #define LIBOS_MEMORY_REGION_NONE         0
@@ -234,6 +244,32 @@ struct libos_mem_region_arg {
     uint8_t  kind;
     uint8_t  loc;
     uint8_t  pad[6];
+} __attribute__((packed));
+_Static_assert(sizeof(struct libos_mem_region_arg) == 32, "libos_mem_region_arg must be 32 bytes");
+
+/* Exact 535.113.01 GSP_SET_SYSTEM_INFO payload (PCI/BAR/Bus topology) */
+struct gsp_system_info {
+    uint64_t gpu_phys_addr;
+    uint64_t gpu_phys_fb_addr;
+    uint64_t gpu_phys_inst_addr;
+    uint64_t nv_domain_bus_device_func;
+    uint64_t sim_access_buf_phys_addr;
+    uint64_t notify_op_shared_surface_phys_addr;
+    uint64_t pcie_atomics_op_mask;
+    uint64_t console_mem_size;
+    uint64_t max_user_va;
+    uint32_t pci_config_mirror_base;
+    uint32_t pci_config_mirror_size;
+    uint32_t pci_vendor_id;
+    uint32_t pci_device_id;
+    uint32_t pci_sub_vendor_id;
+    uint32_t pci_sub_device_id;
+    uint8_t  b_is_primary;
+    uint8_t  b_is_mnoc_supported;
+    uint8_t  b_is_soc_gpu;
+    uint8_t  b_is_display_enabled;
+    uint32_t pad0;
+    uint64_t reserved[8];
 } __attribute__((packed));
 
 /* ---- GSP-RM 535.113.01 Lockless RPC Queue Structures ---- */

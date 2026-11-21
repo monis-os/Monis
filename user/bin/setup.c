@@ -102,6 +102,10 @@ static void draw(struct ui *ui, bool *should_exit)
     }
     if (status_msg[0])
         text_draw(s, c2.x + 18, c2.y + 128, &font_ui, status_msg, THEME_ACCENT);
+
+    text_draw_center(s, (struct rect){ 20, s->h - 24, s->w - 40, font_ui.line_h }, &font_ui,
+                     "Monis OS is provided AS IS, without warranty of any kind. See /usr/share/doc/licenses/.",
+                     THEME_TEXT_FAINT);
 }
 
 int main(void)

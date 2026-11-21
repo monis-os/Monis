@@ -159,7 +159,23 @@ int main(int argc, char **argv) {
         }
     }
 
-    char info[13][128];
+    char gpu_line[80] = "";
+    {
+        FILE *gf = fopen("/proc/nv", "r");
+        if (gf) {
+            char gl[128];
+            while (fgets(gl, sizeof gl, gf)) {
+                trim(gl);
+                if (strncmp(gl, "GPU      : ", 11) == 0) {
+                    snprintf(gpu_line, sizeof gpu_line, "%s", gl + 11);
+                    break;
+                }
+            }
+            fclose(gf);
+        }
+    }
+
+    char info[14][128];
     int ninfo = 12;
     snprintf(info[0], sizeof(info[0]), "\033[1m%s\033[0m", user_host);
     snprintf(info[1], sizeof(info[1]), "%s", dashes);
@@ -174,9 +190,13 @@ int main(int argc, char **argv) {
     snprintf(info[9], sizeof(info[9]), "\033[1;36m%s:\033[0m %s%s", T("CPU"), cpu, mhz_str);
     snprintf(info[10], sizeof(info[10]), "\033[1;36m%s:\033[0m %lu MiB / %lu MiB", T("Memory"), used_mib, total_mib);
     snprintf(info[11], sizeof(info[11]), "\033[1;36m%s:\033[0m %s", T("Keymap"), km);
+    if (gpu_line[0]) {
+        snprintf(info[ninfo], sizeof(info[ninfo]), "\033[1;36m%s:\033[0m %s", "GPU", gpu_line);
+        ninfo++;
+    }
     if (nvme_line[0]) {
-        snprintf(info[12], sizeof(info[12]), "\033[1;36m%s:\033[0m %s", "NVMe", nvme_line);
-        ninfo = 13;
+        snprintf(info[ninfo], sizeof(info[ninfo]), "\033[1;36m%s:\033[0m %s", "NVMe", nvme_line);
+        ninfo++;
     }
 
     int nlogo = (int)(sizeof(logo) / sizeof(logo[0]));
