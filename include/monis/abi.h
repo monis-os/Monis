@@ -433,10 +433,12 @@ struct wifi_status {
 #define BT_RESULTS      3   /* arg: struct bt_peer_info[count]           */
 #define BT_CONNECT      4   /* arg: uint8_t bdaddr[6]                    */
 #define BT_DISCONNECT   5   /* arg: uint8_t bdaddr[6] or NULL            */
+#define BT_RADIO        6   /* arg: int *on (0 = radio off, 1 = on)      */
 
 struct bt_status {
     uint8_t  active;
     uint8_t  scanning;
+    uint8_t  enabled;
     uint8_t  bdaddr[6];
     char     name[32];
     char     chip[48];
@@ -534,10 +536,10 @@ struct win_event {
 #define WINCTL_SET_RESOLUTION 17 /* id 0, arg = (width << 16) | height (WP-305) */
 #define WINCTL_DATE_FORMAT 18 /* id 0, arg = DATE_FMT_* (WP-315) */
 #define WINCTL_BRIGHTNESS  19 /* id 0, arg = 200..1000 (0 = query current) */
-#define WINCTL_MOUSE_SENS  20 /* id 0, arg = 20..200 percent (0 = query current) */
 #define WINCTL_POINTER_LOCK 20 /* arg = 1 lock & hide cursor (raw WEV_MOUSE_REL), 0 unlock */
 #define WINCTL_RAW_KEYS    21 /* arg = 1 deliver WEV_RAW_KEY press/release, 0 legacy WEV_KEY */
 #define WINCTL_FULLSCREEN  22 /* arg = 1 borderless fullscreen (0,0,W,H), 0 restore */
+#define WINCTL_MOUSE_SENS  23 /* id 0, arg = 20..200 percent (0 = query current) */
 
 #define DATE_FMT_MDY 0   /* MM/DD/YYYY */
 #define DATE_FMT_DMY 1   /* DD/MM/YYYY */

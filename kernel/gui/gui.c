@@ -18,6 +18,7 @@
 #include "fs.h"
 #include "net.h"
 #include "audio.h"
+#include "usb.h"
 #include <monis/theme.h>
 #include <monis/utf8.h>
 #include <monis/keymap.h>
@@ -88,9 +89,12 @@ enum { WIN_TERM, WIN_APP };
 enum { ANIM_NONE, ANIM_OPEN, ANIM_CLOSE, ANIM_MIN, ANIM_RESTORE };
 enum { T_NONE, T_DESKTOP, T_ICON, T_WIN, T_RAIL_MARK, T_RAIL_APP, T_RAIL_WS, T_RAIL_STATUS, T_RAIL,
        T_CMDBAR, T_CMDBAR_ROW, T_STATUS_POWER, T_STATUS_SHEET, T_STATUS_SLIDER, T_STATUS_TILE,
+       T_STATUS_TILE_ARROW, T_STATUS_BACK, T_STATUS_SUB_TOGGLE, T_STATUS_LIST_ROW, T_STATUS_CONNECT,
+       T_STATUS_GEAR, T_STATUS_MUTE,
        T_MENU, T_MENU_ITEM, T_MENU_ACTION, T_MENU_SEARCH };
 /* T_STATUS_POWER index: 0 Lock, 1 Restart, 2 Shut down.
  * T_STATUS_SLIDER index: 0 Sound, 1 Display. T_STATUS_TILE index: 0 Wi-Fi, 1 Bluetooth, 2 Airplane mode. */
+enum { STATUS_SUB_MAIN = 0, STATUS_SUB_WIFI = 1, STATUS_SUB_BT = 2 };
 enum { P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_MIN, P_EDGE };
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 #define EDGE_L 1
@@ -247,6 +251,18 @@ static void ensure_ws_snap(void);
 static int rail_hover_app = -1;                /* rail app index under the pointer, for the label chip */
 static uint64_t rail_hover_t0;
 static bool status_open;                       /* Status sheet (docs/design/rail.md #5) open */
+static int status_subview;                     /* STATUS_SUB_MAIN / STATUS_SUB_WIFI / STATUS_SUB_BT */
+static bool qs_wifi_off;                       /* user toggled Wi-Fi radio off in Quick Settings */
+static struct wifi_bss qs_wifi_list[16];
+static int qs_wifi_count;
+static uint64_t qs_wifi_scan_t0;
+static char qs_wifi_sel_ssid[33];
+static bool qs_wifi_pw_open;
+static char qs_wifi_pw[65];
+static int qs_wifi_pw_len;
+static struct bt_peer_info qs_bt_list[16];
+static int qs_bt_count;
+static uint64_t qs_bt_scan_t0;
 static uint64_t status_t0;                     /* slide-in start */
 static bool status_closing;
 static uint64_t status_close_t0;
@@ -284,7 +300,7 @@ static bool kmenu_is_open(void);
 static void kmenu_toggle(void);
 static void kmenu_char(uint32_t cp);
 static bool alttab_is_open(void);
-bool gui_menu_open(void) { return shutdown_dialog_active || kmenu_is_open() || cmdbar_open || alttab_is_open(); }
+bool gui_menu_open(void) { return shutdown_dialog_active || kmenu_is_open() || cmdbar_open || alttab_is_open() || (status_open && qs_wifi_pw_open); }
 
 static void add_damage(struct rect r)
 {
@@ -1366,9 +1382,14 @@ static void set_status(bool open)
         ui_snd(SND_MENU_OPEN);
     if (open) {
         status_closing = false;
+        status_subview = STATUS_SUB_MAIN;
+        qs_wifi_pw_open = false;
+        qs_wifi_pw[0] = 0;
+        qs_wifi_pw_len = 0;
         status_t0 = timer_ticks();
     } else {
         status_closing = true;
+        qs_wifi_pw_open = false;
         status_close_t0 = timer_ticks();
     }
     add_damage((struct rect){ 0, 0, W, H });
@@ -1573,12 +1594,26 @@ static void launch_selected(void)
 
 static void alttab_close(bool commit);
 static void kmenu_key(int key);
+static void qs_wifi_connect_selected(void);
+static struct rect status_sheet_rect(void);
 void gui_menu_key(int key)
 {
     if (shutdown_dialog_active) {
         if (key == MENU_KEY_ESC || key == 27) {
             shutdown_dialog_active = false;
             add_damage((struct rect){ 0, 0, W, H });
+        }
+        return;
+    }
+    if (status_open && qs_wifi_pw_open) {
+        if (key == MENU_KEY_ESC || key == 27) {
+            qs_wifi_pw_open = false;
+            qs_wifi_pw[0] = 0;
+            qs_wifi_pw_len = 0;
+            add_damage(status_sheet_rect());
+        } else if (key == MENU_KEY_ENTER) {
+            qs_wifi_connect_selected();
+            add_damage(status_sheet_rect());
         }
         return;
     }
@@ -1615,6 +1650,19 @@ void gui_menu_key(int key)
 
 void gui_menu_char(uint32_t cp)
 {
+    if (status_open && qs_wifi_pw_open) {
+        if (cp == '\b' || cp == 0x7F) {
+            if (qs_wifi_pw_len > 0) {
+                qs_wifi_pw_len--;
+                qs_wifi_pw[qs_wifi_pw_len] = 0;
+            }
+        } else if (cp >= 32 && cp < 127 && qs_wifi_pw_len < (int)sizeof(qs_wifi_pw) - 1) {
+            qs_wifi_pw[qs_wifi_pw_len++] = (char)cp;
+            qs_wifi_pw[qs_wifi_pw_len] = 0;
+        }
+        add_damage(status_sheet_rect());
+        return;
+    }
     if (kmenu_is_open()) {
         kmenu_char(cp);
         return;
@@ -2934,14 +2982,14 @@ static void draw_rail(struct surface *s)
     }
 }
 
-/* The Status sheet (docs/design/rail.md #5): "slides out from the rail
- * (anchored to the status block), 320px wide ... Network, Sound, Display,
- * Power." Fixed-offset layout, shared by drawing and hit-testing. */
-#define STATUS_W    320
+/* The Status / Quick Settings sheet (Windows-11-style split tiles, inline Wi-Fi &
+ * Bluetooth pickers with auto-scan, Brightness & Volume sliders, compact Power row,
+ * and Battery + Settings footer). Fixed-offset layout, shared by drawing & hit-testing. */
+#define STATUS_W    360
 #define STATUS_PAD  16
 static struct rect status_sheet_rect(void)
 {
-    int h = 338;                                 /* Follows the content (tiles, 2 sliders, battery row, 3 buttons) */
+    int h = status_subview == STATUS_SUB_MAIN ? 308 : 384;
     int y = H - RAIL_STATUS_H - h - 8;
     if (y < 8)
         y = 8;
@@ -2952,20 +3000,83 @@ static struct rect status_row(int y, int h)
     struct rect r = status_sheet_rect();
     return (struct rect){ r.x + STATUS_PAD, r.y + y, r.w - 2 * STATUS_PAD, h };
 }
-static struct rect status_tile_rect(int i)       /* two 141x66 tiles, gap 6 */
+/* 3 top tiles (Wi-Fi split, Bluetooth split, Airplane), pill height 48, label below */
+static struct rect status_tile_rect(int i)
 {
-    struct rect r = status_row(14, 66);
-    int gap = 6;
-    int tw = (r.w - gap) / 2;
-    return (struct rect){ r.x + i * (tw + gap), r.y, tw, 66 };
+    struct rect r = status_row(16, 48);
+    int gap = 10;
+    int tw = (r.w - 2 * gap) / 3;
+    return (struct rect){ r.x + i * (tw + gap), r.y, tw, 48 };
 }
-static struct rect status_sound_slider(void) { return status_row(115, 18); }
-static struct rect status_disp_slider(void)  { return status_row(165, 18); }
-static struct rect status_battery_row(void)  { return status_row(195, 24); }
-static struct rect status_power_row(int i)   { return status_row(226 + i * 34, 28); }
+static struct rect status_tile_main_rect(int i)
+{
+    struct rect tr = status_tile_rect(i);
+    if (i == 0 || i == 1)
+        tr.w = tr.w * 60 / 100;
+    return tr;
+}
+static struct rect status_tile_arrow_rect(int i)
+{
+    struct rect tr = status_tile_rect(i);
+    int lw = tr.w * 60 / 100;
+    return (struct rect){ tr.x + lw, tr.y, tr.w - lw, tr.h };
+}
+static struct rect status_disp_slider(void)
+{
+    struct rect r = status_row(116, 20);
+    return (struct rect){ r.x + 30, r.y, r.w - 30, r.h };
+}
+static struct rect status_sound_slider(void)
+{
+    struct rect r = status_row(156, 20);
+    return (struct rect){ r.x + 30, r.y, r.w - 30, r.h };
+}
+static struct rect status_mute_rect(void)
+{
+    struct rect r = status_row(154, 24);
+    return (struct rect){ r.x, r.y, 26, 24 };
+}
+static struct rect status_power_row(int i)
+{
+    struct rect r = status_row(204, 34);
+    int gap = 8;
+    int bw = (r.w - 2 * gap) / 3;
+    return (struct rect){ r.x + i * (bw + gap), r.y, bw, 34 };
+}
+static struct rect status_footer_rect(void)
+{
+    struct rect r = status_sheet_rect();
+    return (struct rect){ r.x, r.y + r.h - 46, r.w, 46 };
+}
+static struct rect status_gear_rect(void)
+{
+    struct rect fr = status_footer_rect();
+    return (struct rect){ fr.x + fr.w - 42, fr.y + 7, 32, 32 };
+}
+/* Sub-view (Wi-Fi / Bluetooth inline picker) geometry */
+static struct rect status_back_rect(void)
+{
+    struct rect r = status_sheet_rect();
+    return (struct rect){ r.x + 12, r.y + 12, 32, 30 };
+}
+static struct rect status_sub_toggle_rect(void)
+{
+    struct rect r = status_sheet_rect();
+    return (struct rect){ r.x + r.w - 60, r.y + 15, 44, 24 };
+}
+static struct rect status_list_row_rect(int i)
+{
+    struct rect r = status_sheet_rect();
+    return (struct rect){ r.x + 12, r.y + 54 + i * 38, r.w - 24, 34 };
+}
+static struct rect status_pw_connect_rect(void)
+{
+    struct rect r = status_sheet_rect();
+    return (struct rect){ r.x + r.w - 94, r.y + 294, 80, 30 };
+}
 
-static bool airplane_mode;                       /* in memory only: Wi-Fi radio switched off */
-static char status_hint[56];                     /* a short note above the sheet ("Not supported yet") */
+static bool airplane_mode;                       /* in memory only: Wi-Fi + BT radios switched off */
+static char status_hint[56];                     /* a short note above the sheet */
 static uint64_t status_hint_t0;
 #define STATUS_HINT_MS 2500
 static void status_set_hint(const char *msg)
@@ -2974,38 +3085,233 @@ static void status_set_hint(const char *msg)
     status_hint_t0 = timer_ticks();
 }
 
-/* Quick-settings tile click: 0 Wi-Fi (disconnect / reconnect to the saved network),
- * 1 Airplane mode (Wi-Fi radio off / on). */
-static void status_tile_click(int i)
+static void qs_wifi_refresh(bool allow_scan)
 {
-    ui_snd(SND_CLICK);
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof wst);
+    if (wifi_ctl(WIFI_STATUS, &wst, 1) < 0 || wst.state == WIFI_S_NONE) {
+        qs_wifi_count = 0;
+        return;
+    }
+    if (wst.state != WIFI_S_SCANNING) {
+        int n = wifi_ctl(WIFI_RESULTS, qs_wifi_list, 16);
+        qs_wifi_count = n > 0 ? n : 0;
+        for (int i = 1; i < qs_wifi_count; i++) {
+            struct wifi_bss key = qs_wifi_list[i];
+            int j = i - 1;
+            while (j >= 0 && qs_wifi_list[j].rssi < key.rssi) {
+                qs_wifi_list[j + 1] = qs_wifi_list[j];
+                j--;
+            }
+            qs_wifi_list[j + 1] = key;
+        }
+    }
+    if (allow_scan && !qs_wifi_off && !airplane_mode && wst.state == WIFI_S_IDLE) {
+        uint64_t now = timer_ticks();
+        if (qs_wifi_scan_t0 == 0 || (qs_wifi_count == 0 && now - qs_wifi_scan_t0 >= 4000) ||
+            now - qs_wifi_scan_t0 >= 15000) {
+            qs_wifi_scan_t0 = now ? now : 1;
+            wifi_ctl(WIFI_SCAN, NULL, 0);
+        }
+    }
+}
+
+static void qs_bt_refresh(bool allow_scan)
+{
+    struct bt_status bst;
+    memset(&bst, 0, sizeof bst);
+    if (bt_ctl(BT_STATUS, &bst, 1) < 0 || !bst.active) {
+        qs_bt_count = 0;
+        return;
+    }
+    int n = bt_ctl(BT_RESULTS, qs_bt_list, 16);
+    qs_bt_count = n > 0 ? n : 0;
+    if (allow_scan && bst.enabled && !bst.scanning && !airplane_mode) {
+        uint64_t now = timer_ticks();
+        if (qs_bt_scan_t0 == 0 || now - qs_bt_scan_t0 >= 12000) {
+            qs_bt_scan_t0 = now ? now : 1;
+            bt_ctl(BT_SCAN, NULL, 0);
+        }
+    }
+}
+
+/* Check /home/.wifi for a saved passphrase for `ssid` (format: ssid\tpass\n) */
+static bool qs_wifi_load_saved(const char *ssid, char *pass, size_t pass_sz)
+{
+    int err = 0;
+    struct file *f = vfs_open("/home/.wifi", O_RDONLY, &err);
+    if (!f)
+        return false;
+    char buf[256];
+    ssize_t n = vfs_read(f, buf, sizeof(buf) - 1);
+    file_close(f);
+    if (n <= 0)
+        return false;
+    buf[n] = 0;
+    char *tab = NULL;
+    for (ssize_t i = 0; i < n; i++) {
+        if (buf[i] == '\t') { tab = &buf[i]; break; }
+        if (buf[i] == '\n' || buf[i] == '\r') { buf[i] = 0; break; }
+    }
+    if (!tab)
+        return false;
+    *tab = 0;
+    if (strcmp(buf, ssid) != 0)
+        return false;
+    char *p = tab + 1;
+    for (char *q = p; *q; q++)
+        if (*q == '\n' || *q == '\r') { *q = 0; break; }
+    strlcpy(pass, p, pass_sz);
+    return true;
+}
+
+static void qs_wifi_save_saved(const char *ssid, const char *pass)
+{
+    char buf[160];
+    int len = ksnprintf(buf, sizeof buf, "%s\t%s\n", ssid, pass ? pass : "");
+    if (len > 0)
+        vfs_write_file("/home/.wifi", buf, (size_t)len);
+}
+
+static void qs_wifi_connect_selected(void)
+{
+    if (!qs_wifi_sel_ssid[0])
+        return;
+    struct wifi_connect cn;
+    memset(&cn, 0, sizeof cn);
+    strlcpy(cn.ssid, qs_wifi_sel_ssid, sizeof cn.ssid);
+    strlcpy(cn.passphrase, qs_wifi_pw, sizeof cn.passphrase);
+    if (wifi_ctl(WIFI_CONNECT, &cn, 0) == 0) {
+        qs_wifi_save_saved(cn.ssid, cn.passphrase);
+        status_set_hint(T("Connecting to Wi-Fi..."));
+    } else {
+        status_set_hint(T("Wi-Fi connect failed"));
+    }
+    qs_wifi_pw_open = false;
+    qs_wifi_pw[0] = 0;
+    qs_wifi_pw_len = 0;
+}
+
+static void status_wifi_toggle(void)
+{
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     int rc = wifi_ctl(WIFI_STATUS, &wst, 1);
-    if (i == 1) {
-        int on = airplane_mode;                  /* airplane on -> radio on */
-        if (rc < 0 || wst.state == WIFI_S_NONE) {
-            status_set_hint(T("No Wi-Fi card found"));
-            return;
-        }
-        if (wifi_ctl(WIFI_RADIO, &on, 0) < 0) {
-            status_set_hint(T("Wi-Fi radio is not available"));
-            return;
-        }
+    if (rc < 0 || wst.state == WIFI_S_NONE) {
+        status_set_hint(T("No Wi-Fi card found"));
+        return;
+    }
+    if (airplane_mode) {
+        airplane_mode = false;
+        qs_wifi_off = false;
+        int on = 1;
+        wifi_ctl(WIFI_RADIO, &on, 0);
+        wifi_ctl(WIFI_RECONNECT, NULL, 0);
+        return;
+    }
+    qs_wifi_off = !qs_wifi_off;
+    int on = !qs_wifi_off;
+    wifi_ctl(WIFI_RADIO, &on, 0);
+    if (on) {
+        qs_wifi_scan_t0 = 0;
+        if (wifi_ctl(WIFI_RECONNECT, NULL, 0) < 0)
+            wifi_ctl(WIFI_SCAN, NULL, 0);
+    }
+}
+
+static void status_bt_toggle(void)
+{
+    struct bt_status bst;
+    memset(&bst, 0, sizeof bst);
+    if (bt_ctl(BT_STATUS, &bst, 1) < 0 || !bst.active) {
+        status_set_hint(T("No Bluetooth adapter found"));
+        return;
+    }
+    int on = bst.enabled ? 0 : 1;
+    bt_ctl(BT_RADIO, &on, 0);
+    if (on) {
+        airplane_mode = false;
+        qs_bt_scan_t0 = 0;
+    }
+}
+
+/* Quick-settings tile click: 0 Wi-Fi toggle, 1 Bluetooth toggle, 2 Airplane mode */
+static void status_tile_click(int i)
+{
+    ui_snd(SND_CLICK);
+    if (i == 0) {
+        status_wifi_toggle();
+    } else if (i == 1) {
+        status_bt_toggle();
+    } else if (i == 2) {
         airplane_mode = !airplane_mode;
-        if (!airplane_mode && wifi_ctl(WIFI_RECONNECT, NULL, 0) == 0)
+        int on = !airplane_mode;
+        qs_wifi_off = airplane_mode;
+        wifi_ctl(WIFI_RADIO, &on, 0);
+        bt_ctl(BT_RADIO, &on, 0);
+        if (on && wifi_ctl(WIFI_RECONNECT, NULL, 0) == 0)
             status_set_hint(T("Reconnecting to Wi-Fi"));
-    } else {
-        if (wst.message[0])
-            status_set_hint(wst.message);
-        else if (rc < 0 || wst.state == WIFI_S_NONE)
-            status_set_hint(T("No Wi-Fi card found"));
-        else if (airplane_mode)
-            status_set_hint(T("Turn off Airplane mode first"));
-        else if (wst.state == WIFI_S_CONNECTED || wst.state == WIFI_S_CONNECTING)
+    }
+}
+
+static void status_tile_arrow_click(int i)
+{
+    ui_snd(SND_CLICK);
+    qs_wifi_pw_open = false;
+    qs_wifi_pw[0] = 0;
+    qs_wifi_pw_len = 0;
+    if (i == 0) {
+        status_subview = STATUS_SUB_WIFI;
+        qs_wifi_scan_t0 = 0;
+        qs_wifi_refresh(true);
+    } else if (i == 1) {
+        status_subview = STATUS_SUB_BT;
+        qs_bt_scan_t0 = 0;
+        qs_bt_refresh(true);
+    }
+    add_damage((struct rect){ 0, 0, W, H });
+}
+
+static void status_list_row_click(int idx)
+{
+    ui_snd(SND_CLICK);
+    if (status_subview == STATUS_SUB_WIFI) {
+        if (idx < 0 || idx >= qs_wifi_count)
+            return;
+        struct wifi_status wst;
+        memset(&wst, 0, sizeof wst);
+        wifi_ctl(WIFI_STATUS, &wst, 1);
+        struct wifi_bss *bs = &qs_wifi_list[idx];
+        if (wst.state == WIFI_S_CONNECTED && strcmp(wst.ssid, bs->ssid) == 0) {
             wifi_ctl(WIFI_DISCONNECT, NULL, 0);
-        else if (wst.state == WIFI_S_IDLE && wifi_ctl(WIFI_RECONNECT, NULL, 0) < 0)
-            status_set_hint(T("No saved network yet"));
+            qs_wifi_pw_open = false;
+            return;
+        }
+        strlcpy(qs_wifi_sel_ssid, bs->ssid, sizeof qs_wifi_sel_ssid);
+        if (bs->security == WIFI_OPEN) {
+            qs_wifi_pw[0] = 0;
+            qs_wifi_pw_len = 0;
+            qs_wifi_connect_selected();
+        } else if (qs_wifi_load_saved(bs->ssid, qs_wifi_pw, sizeof qs_wifi_pw)) {
+            qs_wifi_pw_len = (int)strlen(qs_wifi_pw);
+            qs_wifi_connect_selected();
+        } else {
+            qs_wifi_pw[0] = 0;
+            qs_wifi_pw_len = 0;
+            qs_wifi_pw_open = true;
+        }
+    } else if (status_subview == STATUS_SUB_BT) {
+        if (idx < 0 || idx >= qs_bt_count)
+            return;
+        struct bt_peer_info *bp = &qs_bt_list[idx];
+        if (bp->connected) {
+            bt_ctl(BT_DISCONNECT, bp->bdaddr, 0);
+        } else {
+            if (bt_ctl(BT_CONNECT, bp->bdaddr, 0) == 0)
+                status_set_hint(T("Connecting to Bluetooth device..."));
+            else
+                status_set_hint(T("Bluetooth connect failed"));
+        }
     }
 }
 
@@ -3141,8 +3447,35 @@ int gui_get_date_format(void)
     return date_format;
 }
 
-/* Status sheet (WP-273, LumOS Studio): Wi-Fi / Bluetooth / Airplane tiles, Sound and Display
- * sliders, then Lock / Restart / Shut down. */
+/* Helper: draw a crisp small chevron '>' or '<' */
+static void draw_chevron(struct surface *s, int cx, int cy, int dir, uint32_t col)
+{
+    int dx = dir > 0 ? 4 : -4;
+    gfx_line_aa(s, cx - dx / 2, cy - 5, cx + dx / 2, cy, col, 255);
+    gfx_line_aa(s, cx + dx / 2, cy, cx - dx / 2, cy + 5, col, 255);
+}
+
+static void draw_qs_signal_bars(struct surface *s, int x, int y, int rssi)
+{
+    int bars = rssi >= 40 ? 4 : rssi >= 30 ? 3 : rssi >= 20 ? 2 : rssi >= 10 ? 1 : 0;
+    for (int i = 0; i < 4; i++) {
+        int h = 4 + i * 3;
+        gfx_fill(s, x + i * 5, y + 14 - h, 3, h, i < bars ? ACCENT : EDGE_PANEL);
+    }
+}
+
+static void draw_qs_toggle(struct surface *s, struct rect r, bool on, bool hv)
+{
+    uint32_t bg = on ? ACCENT : RAISED_BG;
+    gfx_rrect(s, r.x, r.y, r.w, r.h, r.h / 2, bg, hv ? 255 : 225);
+    if (!on)
+        gfx_rrect_outline(s, r.x, r.y, r.w, r.h, r.h / 2, EDGE_PANEL, 255);
+    int kx = on ? (r.x + r.w - r.h / 2) : (r.x + r.h / 2);
+    gfx_circle_aa(s, kx, r.y + r.h / 2, r.h / 2 - 4, on ? 0x111318 : TEXT_HI, 255);
+}
+
+/* Status / Quick Settings sheet (Windows-11-style split tiles, inline Wi-Fi & Bluetooth pickers,
+ * Brightness & Volume sliders, compact Power row, Battery + Settings footer). */
 static void draw_status_sheet(struct surface *s)
 {
     struct rect r = status_sheet_rect();
@@ -3160,93 +3493,230 @@ static void draw_status_sheet(struct surface *s)
     gfx_shadow(s, ox, r.y + 4, r.w, r.h, 14, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
     gfx_rrect(s, ox, r.y, r.w, r.h, 14, RAIL_BG, 255);
     gfx_rrect_outline(s, ox, r.y, r.w, r.h, 14, EDGE_PANEL, 255);
-    int dx = ox - r.x;   /* everything below is drawn relative to r, then shifted by dx while sliding */
+    int dx = ox - r.x;
 
     struct wifi_status wst;
     memset(&wst, 0, sizeof wst);
     int wrc = wifi_ctl(WIFI_STATUS, &wst, 1);
-    static const char *const tile_names[2] = { N_("Wi-Fi"), N_("Airplane") };
-    for (int i = 0; i < 2; i++) {
-        struct rect tr = status_tile_rect(i);
-        tr.x += dx;
-        bool hv = hot.kind == T_STATUS_TILE && hot.index == i;
-        bool on = i == 0 ? (wrc >= 0 && wst.state == WIFI_S_CONNECTED && !airplane_mode) : airplane_mode;
-        uint32_t bg = on ? rgb_mix(RAISED_BG, ACCENT, 70) : RAISED_BG;
-        gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 16, bg, hv ? 255 : 215);
-        if (on)
-            gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 16, ACCENT, 140);
-        uint32_t fg = on ? ACCENT : hv ? TEXT_HI : TEXT;
-        int icon;
-        if (i == 0) {
-            if (wst.state == WIFI_S_CONNECTED) {
-                if (wst.rssi >= 28)
-                    icon = ICON_WIFI3;
-                else if (wst.rssi >= 18)
-                    icon = ICON_WIFI2;
-                else if (wst.rssi >= 8)
-                    icon = ICON_WIFI1;
+    bool wifi_on = (wrc >= 0 && wst.state != WIFI_S_NONE && !qs_wifi_off && !airplane_mode);
+
+    struct bt_status bst;
+    memset(&bst, 0, sizeof bst);
+    int brc = bt_ctl(BT_STATUS, &bst, 1);
+    bool bt_on = (brc >= 0 && bst.active && bst.enabled && !airplane_mode);
+
+    if (status_subview == STATUS_SUB_MAIN) {
+        /* 1. Three Windows-11-style pill tiles: Wi-Fi (split), Bluetooth (split), Airplane */
+        for (int i = 0; i < 3; i++) {
+            struct rect tr = status_tile_rect(i);
+            tr.x += dx;
+            bool on = (i == 0) ? wifi_on : (i == 1) ? bt_on : airplane_mode;
+            bool hv_main = (hot.kind == T_STATUS_TILE && hot.index == i);
+            bool hv_arr  = (hot.kind == T_STATUS_TILE_ARROW && hot.index == i);
+            uint32_t bg = on ? ACCENT : RAISED_BG;
+            uint8_t alpha = (hv_main || hv_arr) ? 255 : (on ? 235 : 215);
+            gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 10, bg, alpha);
+            if (!on)
+                gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 10, EDGE_PANEL, 180);
+
+            uint32_t fg = on ? 0x111318 : (hv_main ? TEXT_HI : TEXT);
+            int icon = ICON_PLANE;
+            if (i == 0) {
+                if (wst.state == WIFI_S_CONNECTED)
+                    icon = wst.rssi >= 28 ? ICON_WIFI3 : wst.rssi >= 18 ? ICON_WIFI2 : wst.rssi >= 8 ? ICON_WIFI1 : ICON_WIFI0;
+                else if (wst.state == WIFI_S_CONNECTING || wst.state == WIFI_S_SCANNING)
+                    icon = ICON_WIFI0 + (int)((timer_ticks() / 300) % 4);
                 else
-                    icon = ICON_WIFI0;
-            } else if (wst.state == WIFI_S_CONNECTING || wst.state == WIFI_S_SCANNING) {
-                icon = ICON_WIFI0 + (int)((timer_ticks() / 300) % 4);
-            } else if (wst.state == WIFI_S_IDLE) {
-                icon = ICON_WIFI1;
-            } else {
-                icon = ICON_WIFI0;
+                    icon = wifi_on ? ICON_WIFI2 : ICON_WIFI0;
+            } else if (i == 1) {
+                icon = ICON_BLUETOOTH;
             }
-        } else {
-            icon = ICON_PLANE;
+
+            if (i == 0 || i == 1) {
+                int lw = tr.w * 60 / 100;
+                if (hv_main)
+                    gfx_rrect(s, tr.x, tr.y, lw, tr.h, 10, on ? ACCENT_HOVER : rgb_mix(RAISED_BG, 0xFFFFFF, 16), 255);
+                if (hv_arr)
+                    gfx_rrect(s, tr.x + lw, tr.y, tr.w - lw, tr.h, 10, on ? ACCENT_HOVER : rgb_mix(RAISED_BG, 0xFFFFFF, 16), 255);
+                gfx_fill(s, tr.x + lw, tr.y + 8, 1, tr.h - 16, on ? 0x111318 : EDGE_PANEL);
+                gfx_image_tint(s, tr.x + (lw - 16) / 2, tr.y + (tr.h - 16) / 2, &icons[icon][ICON_16], fg, 255);
+                draw_chevron(s, tr.x + lw + (tr.w - lw) / 2, tr.y + tr.h / 2, 1, on ? 0x111318 : (hv_arr ? TEXT_HI : TEXT_DIM));
+            } else {
+                gfx_image_tint(s, tr.x + (tr.w - 16) / 2, tr.y + (tr.h - 16) / 2, &icons[icon][ICON_16], fg, 255);
+            }
+
+            const char *lbl = (i == 0) ? ((wst.state == WIFI_S_CONNECTED && wst.ssid[0]) ? wst.ssid : T("Wi-Fi"))
+                            : (i == 1) ? T("Bluetooth") : T("Airplane");
+            int lw_txt = text_width(&font_ui, lbl);
+            if (lw_txt <= tr.w)
+                text_draw_center(s, (struct rect){ tr.x, tr.y + tr.h + 6, tr.w, font_ui.line_h }, &font_ui, lbl, TEXT);
+            else
+                text_draw_fit(s, tr.x, tr.y + tr.h + 6, tr.w, &font_ui, lbl, TEXT);
         }
-        gfx_image_tint(s, tr.x + (tr.w - 24) / 2, tr.y + 10, &icons[icon][ICON_40], fg, 255);
-        text_draw_center(s, (struct rect){ tr.x, tr.y + 40, tr.w, font_ui.line_h }, &font_ui, T(tile_names[i]),
-                         on ? ACCENT : TEXT_DIM);
+
+        /* 2. Brightness & Volume sliders (with icons on the left, Windows 11 style) */
+        struct rect dr = status_disp_slider();
+        dr.x += dx;
+        gfx_image_tint(s, r.x + STATUS_PAD + dx + 2, dr.y + (dr.h - 16) / 2, &icons[ICON_DISPLAY][ICON_16], TEXT, 255);
+        draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
+
+        struct audio_info ainfo;
+        audio_get_info(&ainfo);
+        bool have_audio = ainfo.state != AUDIO_S_NONE;
+        bool mute = audio_muted() || !have_audio;
+        int vol = mute ? 0 : audio_master();
+        struct rect sr = status_sound_slider();
+        sr.x += dx;
+        struct rect mr = status_mute_rect();
+        mr.x += dx;
+        draw_speaker(s, mr.x + 2, mr.y + 4, vol, mute, hot.kind == T_STATUS_MUTE ? TEXT_HI : TEXT);
+        draw_slider(s, sr, mute ? 0 : vol * 10, have_audio, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
+
+        /* 3. Compact 3-button Power row (Lock | Restart | Shut down) */
+        static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
+        static const char *const power_labels[3] = { N_("Lock"), N_("Restart"), N_("Shut down") };
+        for (int i = 0; i < 3; i++) {
+            struct rect pr = status_power_row(i);
+            pr.x += dx;
+            bool hv = hot.kind == T_STATUS_POWER && hot.index == i;
+            gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 8, RAISED_BG, hv ? 255 : 195);
+            gfx_image_tint(s, pr.x + 10, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], hv ? TEXT_HI : TEXT, 255);
+            text_draw_fit(s, pr.x + 30, pr.y + (pr.h - font_ui.line_h) / 2, pr.w - 34, &font_ui, T(power_labels[i]), hv ? TEXT_HI : TEXT);
+        }
+    } else if (status_subview == STATUS_SUB_WIFI) {
+        /* Inline Wi-Fi picker (auto-scan, zero Scan button) */
+        struct rect bk = status_back_rect();
+        bk.x += dx;
+        if (hot.kind == T_STATUS_BACK)
+            gfx_rrect(s, bk.x, bk.y, bk.w, bk.h, 8, RAISED_BG, 230);
+        draw_chevron(s, bk.x + bk.w / 2, bk.y + bk.h / 2, -1, TEXT_HI);
+        text_draw(s, bk.x + 38, bk.y + (bk.h - font_ui_bold.line_h) / 2, &font_ui_bold, T("Wi-Fi"), TEXT_HI);
+
+        struct rect tg = status_sub_toggle_rect();
+        tg.x += dx;
+        draw_qs_toggle(s, tg, wifi_on, hot.kind == T_STATUS_SUB_TOGGLE);
+        gfx_fill(s, ox + 12, r.y + 46, r.w - 24, 1, EDGE_PANEL);
+
+        if (wrc < 0 || wst.state == WIFI_S_NONE) {
+            text_draw(s, ox + 18, r.y + 72, &font_ui, T("No Wi-Fi card detected."), TEXT_DIM);
+        } else if (!wifi_on) {
+            text_draw(s, ox + 18, r.y + 72, &font_ui, T("Wi-Fi is turned off."), TEXT_DIM);
+        } else if (qs_wifi_count == 0) {
+            text_draw(s, ox + 18, r.y + 72, &font_ui,
+                      wst.state == WIFI_S_SCANNING ? T("Scanning for networks...") : T("Searching for Wi-Fi networks..."),
+                      TEXT_DIM);
+        } else {
+            int max_rows = qs_wifi_pw_open ? 5 : 6;
+            for (int i = 0; i < qs_wifi_count && i < max_rows; i++) {
+                struct wifi_bss *bs = &qs_wifi_list[i];
+                struct rect lr = status_list_row_rect(i);
+                lr.x += dx;
+                bool is_cur = (wst.state == WIFI_S_CONNECTED && strcmp(wst.ssid, bs->ssid) == 0);
+                bool is_sel = (qs_wifi_pw_open && strcmp(qs_wifi_sel_ssid, bs->ssid) == 0);
+                bool hv = (hot.kind == T_STATUS_LIST_ROW && hot.index == i);
+                if (hv || is_cur || is_sel)
+                    gfx_rrect(s, lr.x, lr.y, lr.w, lr.h, 8, is_cur ? rgb_mix(RAISED_BG, ACCENT, 45) : RAISED_BG, hv ? 255 : 210);
+                draw_qs_signal_bars(s, lr.x + 10, lr.y + 10, bs->rssi);
+                if (bs->security != WIFI_OPEN)
+                    gfx_rrect(s, lr.x + 36, lr.y + 13, 8, 8, 2, TEXT_DIM, 220);
+                text_draw_fit(s, lr.x + 50, lr.y + (lr.h - font_ui.line_h) / 2, lr.w - 134, &font_ui, bs->ssid, TEXT_HI);
+                if (is_cur)
+                    text_draw(s, lr.x + lr.w - 78, lr.y + (lr.h - font_ui.line_h) / 2, &font_ui, T("Connected"), 0x4ADE80);
+            }
+        }
+
+        if (qs_wifi_pw_open) {
+            int py = r.y + 266;
+            gfx_fill(s, ox + 12, py - 8, r.w - 24, 1, EDGE_PANEL);
+            char ptitle[56];
+            ksnprintf(ptitle, sizeof ptitle, "%s", qs_wifi_sel_ssid);
+            text_draw_fit(s, ox + 16, py, r.w - 32, &font_ui_bold, ptitle, TEXT_HI);
+            struct rect box = { ox + 14, py + 24, r.w - 116, 30 };
+            gfx_rrect(s, box.x, box.y, box.w, box.h, 6, 0x111318, 255);
+            gfx_rrect_outline(s, box.x, box.y, box.w, box.h, 6, ACCENT, 220);
+            if (qs_wifi_pw_len == 0) {
+                text_draw(s, box.x + 8, box.y + (box.h - font_ui.line_h) / 2, &font_ui, T("Password..."), TEXT_DIM);
+            } else {
+                char dots[65];
+                int dl = qs_wifi_pw_len > 24 ? 24 : qs_wifi_pw_len;
+                for (int k = 0; k < dl; k++) dots[k] = '*';
+                dots[dl] = 0;
+                text_draw_fit(s, box.x + 8, box.y + (box.h - font_ui.line_h) / 2, box.w - 16, &font_ui, dots, TEXT_HI);
+            }
+            struct rect cb = status_pw_connect_rect();
+            cb.x += dx;
+            bool chv = (hot.kind == T_STATUS_CONNECT);
+            gfx_rrect(s, cb.x, cb.y, cb.w, cb.h, 6, chv ? ACCENT_HOVER : ACCENT, 255);
+            text_draw_center(s, (struct rect){ cb.x, cb.y + (cb.h - font_ui_bold.line_h) / 2, cb.w, font_ui_bold.line_h },
+                             &font_ui_bold, T("Connect"), 0x111318);
+        }
+    } else if (status_subview == STATUS_SUB_BT) {
+        /* Inline Bluetooth picker (auto-scan, zero Scan button) */
+        struct rect bk = status_back_rect();
+        bk.x += dx;
+        if (hot.kind == T_STATUS_BACK)
+            gfx_rrect(s, bk.x, bk.y, bk.w, bk.h, 8, RAISED_BG, 230);
+        draw_chevron(s, bk.x + bk.w / 2, bk.y + bk.h / 2, -1, TEXT_HI);
+        text_draw(s, bk.x + 38, bk.y + (bk.h - font_ui_bold.line_h) / 2, &font_ui_bold, T("Bluetooth"), TEXT_HI);
+
+        struct rect tg = status_sub_toggle_rect();
+        tg.x += dx;
+        draw_qs_toggle(s, tg, bt_on, hot.kind == T_STATUS_SUB_TOGGLE);
+        gfx_fill(s, ox + 12, r.y + 46, r.w - 24, 1, EDGE_PANEL);
+
+        if (brc < 0 || !bst.active) {
+            text_draw(s, ox + 18, r.y + 72, &font_ui, T("No Bluetooth adapter detected."), TEXT_DIM);
+        } else if (!bt_on) {
+            text_draw(s, ox + 18, r.y + 72, &font_ui, T("Bluetooth is turned off."), TEXT_DIM);
+        } else if (qs_bt_count == 0) {
+            text_draw(s, ox + 18, r.y + 72, &font_ui, T("Searching for Bluetooth devices..."), TEXT_DIM);
+        } else {
+            for (int i = 0; i < qs_bt_count && i < 6; i++) {
+                struct bt_peer_info *bp = &qs_bt_list[i];
+                struct rect lr = status_list_row_rect(i);
+                lr.x += dx;
+                bool hv = (hot.kind == T_STATUS_LIST_ROW && hot.index == i);
+                if (hv || bp->connected)
+                    gfx_rrect(s, lr.x, lr.y, lr.w, lr.h, 8, bp->connected ? rgb_mix(RAISED_BG, ACCENT, 45) : RAISED_BG, hv ? 255 : 210);
+                gfx_image_tint(s, lr.x + 10, lr.y + (lr.h - 16) / 2, &icons[ICON_BLUETOOTH][ICON_16],
+                               bp->connected ? ACCENT : TEXT, 255);
+                text_draw_fit(s, lr.x + 34, lr.y + (lr.h - font_ui.line_h) / 2, lr.w - 116, &font_ui, bp->name, TEXT_HI);
+                if (bp->connected) {
+                    text_draw(s, lr.x + lr.w - 78, lr.y + (lr.h - font_ui.line_h) / 2, &font_ui, T("Connected"), 0x4ADE80);
+                } else {
+                    char rbuf[16];
+                    ksnprintf(rbuf, sizeof rbuf, "%d dBm", (int)bp->rssi);
+                    text_draw(s, lr.x + lr.w - 60, lr.y + (lr.h - font_ui.line_h) / 2, &font_ui, rbuf, TEXT_DIM);
+                }
+            }
+        }
     }
 
-    struct audio_info ainfo;
-    audio_get_info(&ainfo);
-    bool have_audio = ainfo.state != AUDIO_S_NONE;
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 97, &font_caps, T("SOUND"), TEXT_DIM);
-    struct rect sr = status_sound_slider();
-    sr.x += dx;
-    draw_slider(s, sr, audio_muted() ? 0 : audio_master() * 10, have_audio, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
-
-    text_draw(s, r.x + STATUS_PAD + dx, r.y + 147, &font_caps, T("DISPLAY"), TEXT_DIM);
-    struct rect dr = status_disp_slider();
-    dr.x += dx;
-    draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
-
+    /* Windows-11-style Footer bar: Battery % on left, Settings gear on right */
+    struct rect fr = status_footer_rect();
+    fr.x += dx;
+    gfx_fill(s, fr.x + 1, fr.y, fr.w - 2, 1, EDGE_PANEL);
     struct battery_info bat;
     power_battery_info(&bat);
-    struct rect br = status_battery_row();
-    br.x += dx;
-    gfx_rrect(s, br.x, br.y, br.w, br.h, 12, RAISED_BG, 180);
-    int bpct = (bat.present && bat.percent >= 0) ? bat.percent : 0;
-    bool bchg = bat.present ? bat.charging : false;
-    draw_battery(s, br.x + 10, br.y + (br.h - 12) / 2, bpct, bchg, TEXT);
-    char bat_msg[64];
-    if (bat.present && bat.percent >= 0) {
-        ksnprintf(bat_msg, sizeof bat_msg, T("Battery: %d%% (%s)"), bat.percent, bat.charging ? T("Charging") : T("On battery"));
-    } else if (bat.present && bat.charging) {
-        ksnprintf(bat_msg, sizeof bat_msg, T("Power: AC Connected"));
-    } else if (bat.present) {
-        ksnprintf(bat_msg, sizeof bat_msg, T("Power: On Battery"));
-    } else {
-        ksnprintf(bat_msg, sizeof bat_msg, T("Battery: Not detected (EC 0x66)"));
-    }
+    int bpct = (bat.present && bat.percent >= 0) ? bat.percent : 100;
+    bool bchg = bat.present ? bat.charging : true;
+    draw_battery(s, fr.x + 16, fr.y + (fr.h - 12) / 2, bpct, bchg, TEXT);
+    char bat_msg[32];
+    if (bat.present && bat.percent >= 0)
+        ksnprintf(bat_msg, sizeof bat_msg, "%%%d", bat.percent);
+    else
+        ksnprintf(bat_msg, sizeof bat_msg, "AC");
     uint32_t bcol = (bat.present && bat.percent <= 20) ? 0xF2706B : TEXT;
-    text_draw(s, br.x + 40, br.y + (br.h - font_ui.line_h) / 2, &font_ui, bat_msg, bcol);
+    text_draw(s, fr.x + 48, fr.y + (fr.h - font_ui_bold.line_h) / 2, &font_ui_bold, bat_msg, bcol);
 
-    static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
-    static const char *const power_labels[3] = { N_("Lock"), N_("Restart"), N_("Shut down") };
-    for (int i = 0; i < 3; i++) {
-        struct rect pr = status_power_row(i);
-        pr.x += dx;
-        bool hv = hot.kind == T_STATUS_POWER && hot.index == i;
-        gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 14, RAISED_BG, hv ? 255 : 200);
-        gfx_image_tint(s, pr.x + 14, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], TEXT, 255);
-        text_draw(s, pr.x + 40, pr.y + (pr.h - font_ui.line_h) / 2, &font_ui, T(power_labels[i]), TEXT);
-    }
-    if (status_hint[0] && timer_ticks() - status_hint_t0 < STATUS_HINT_MS) {      /* hint pill above the sheet */
+    struct rect gr = status_gear_rect();
+    gr.x += dx;
+    if (hot.kind == T_STATUS_GEAR)
+        gfx_rrect(s, gr.x, gr.y, gr.w, gr.h, 8, RAISED_BG, 230);
+    gfx_image_tint(s, gr.x + (gr.w - 16) / 2, gr.y + (gr.h - 16) / 2, &icons[ICON_SETTINGS][ICON_16],
+                   hot.kind == T_STATUS_GEAR ? TEXT_HI : TEXT_DIM, 255);
+
+    if (status_hint[0] && timer_ticks() - status_hint_t0 < STATUS_HINT_MS) {
         int hw = text_width(&font_ui, status_hint) + 28;
         gfx_rrect(s, r.x + dx + (r.w - hw) / 2, r.y - 38, hw, 28, 14, RAISED_BG, 245);
         gfx_rrect_outline(s, r.x + dx + (r.w - hw) / 2, r.y - 38, hw, 28, 14, EDGE_PANEL, 255);
@@ -3705,16 +4175,38 @@ static struct target hit_test(int x, int y)
                 return (struct target){ T_CMDBAR_ROW, k, 0, 0, cmdbar_row_rect(k) };
     }
     if (status_open) {
-        for (int i = 0; i < 3; i++)
-            if (rect_contains(status_power_row(i), x, y))
-                return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };
-        for (int i = 0; i < 2; i++)
-            if (rect_contains(status_tile_rect(i), x, y))
-                return (struct target){ T_STATUS_TILE, i, 0, 0, status_tile_rect(i) };
-        if (rect_contains(rect_inset(status_sound_slider(), -6), x, y))
-            return (struct target){ T_STATUS_SLIDER, 0, 0, 0, status_sound_slider() };
-        if (rect_contains(rect_inset(status_disp_slider(), -6), x, y))
-            return (struct target){ T_STATUS_SLIDER, 1, 0, 0, status_disp_slider() };
+        if (rect_contains(status_gear_rect(), x, y))
+            return (struct target){ T_STATUS_GEAR, 0, 0, 0, status_gear_rect() };
+        if (status_subview == STATUS_SUB_MAIN) {
+            for (int i = 0; i < 3; i++)
+                if (rect_contains(status_power_row(i), x, y))
+                    return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };
+            for (int i = 0; i < 3; i++) {
+                if ((i == 0 || i == 1) && rect_contains(status_tile_arrow_rect(i), x, y))
+                    return (struct target){ T_STATUS_TILE_ARROW, i, 0, 0, status_tile_arrow_rect(i) };
+                if (rect_contains(status_tile_main_rect(i), x, y))
+                    return (struct target){ T_STATUS_TILE, i, 0, 0, status_tile_main_rect(i) };
+            }
+            if (rect_contains(status_mute_rect(), x, y))
+                return (struct target){ T_STATUS_MUTE, 0, 0, 0, status_mute_rect() };
+            if (rect_contains(rect_inset(status_sound_slider(), -6), x, y))
+                return (struct target){ T_STATUS_SLIDER, 0, 0, 0, status_sound_slider() };
+            if (rect_contains(rect_inset(status_disp_slider(), -6), x, y))
+                return (struct target){ T_STATUS_SLIDER, 1, 0, 0, status_disp_slider() };
+        } else {
+            if (rect_contains(status_back_rect(), x, y))
+                return (struct target){ T_STATUS_BACK, 0, 0, 0, status_back_rect() };
+            if (rect_contains(status_sub_toggle_rect(), x, y))
+                return (struct target){ T_STATUS_SUB_TOGGLE, 0, 0, 0, status_sub_toggle_rect() };
+            if (status_subview == STATUS_SUB_WIFI && qs_wifi_pw_open && rect_contains(status_pw_connect_rect(), x, y))
+                return (struct target){ T_STATUS_CONNECT, 0, 0, 0, status_pw_connect_rect() };
+            int n = status_subview == STATUS_SUB_WIFI ? (qs_wifi_pw_open ? 5 : 6) : 6;
+            int cnt = status_subview == STATUS_SUB_WIFI ? qs_wifi_count : qs_bt_count;
+            if (cnt < n) n = cnt;
+            for (int i = 0; i < n; i++)
+                if (rect_contains(status_list_row_rect(i), x, y))
+                    return (struct target){ T_STATUS_LIST_ROW, i, 0, 0, status_list_row_rect(i) };
+        }
         if (rect_contains(status_sheet_rect(), x, y))
             return (struct target){ T_STATUS_SHEET, -1, 0, 0, status_sheet_rect() };
     }
@@ -3776,7 +4268,9 @@ static bool hover_visual(struct target t)
 {
     return t.kind == T_ICON || t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS ||
            t.kind == T_RAIL_STATUS || t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER ||
-           t.kind == T_STATUS_TILE || t.kind == T_MENU_ITEM || t.kind == T_MENU_ACTION ||
+           t.kind == T_STATUS_TILE || t.kind == T_STATUS_TILE_ARROW || t.kind == T_STATUS_BACK ||
+           t.kind == T_STATUS_SUB_TOGGLE || t.kind == T_STATUS_LIST_ROW || t.kind == T_STATUS_CONNECT ||
+           t.kind == T_STATUS_GEAR || t.kind == T_STATUS_MUTE || t.kind == T_MENU_ITEM || t.kind == T_MENU_ACTION ||
            (t.kind == T_WIN && t.part >= P_CLOSE && t.part <= P_MIN);
 }
 
@@ -3800,7 +4294,9 @@ static int shape_for(struct target t)
         return CURSOR_TEXT;
     if (t.kind == T_RAIL_MARK || t.kind == T_RAIL_APP || t.kind == T_RAIL_WS || t.kind == T_RAIL_STATUS ||
         t.kind == T_CMDBAR_ROW || t.kind == T_STATUS_POWER || t.kind == T_STATUS_TILE ||
-        t.kind == T_STATUS_SLIDER || t.kind == T_MENU_ITEM || t.kind == T_MENU_ACTION ||
+        t.kind == T_STATUS_TILE_ARROW || t.kind == T_STATUS_BACK || t.kind == T_STATUS_SUB_TOGGLE ||
+        t.kind == T_STATUS_LIST_ROW || t.kind == T_STATUS_CONNECT || t.kind == T_STATUS_GEAR ||
+        t.kind == T_STATUS_MUTE || t.kind == T_STATUS_SLIDER || t.kind == T_MENU_ITEM || t.kind == T_MENU_ACTION ||
         (t.kind == T_WIN && (t.part == P_CLOSE || t.part == P_MAX || t.part == P_MIN)))
         return CURSOR_HAND;
     return CURSOR_ARROW;
@@ -3885,7 +4381,9 @@ static void click(void)
         return;
     }
     if (status_open && t.kind != T_RAIL_STATUS && t.kind != T_STATUS_SHEET && t.kind != T_STATUS_POWER &&
-        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_TILE) {
+        t.kind != T_STATUS_SLIDER && t.kind != T_STATUS_TILE && t.kind != T_STATUS_TILE_ARROW &&
+        t.kind != T_STATUS_BACK && t.kind != T_STATUS_SUB_TOGGLE && t.kind != T_STATUS_LIST_ROW &&
+        t.kind != T_STATUS_CONNECT && t.kind != T_STATUS_GEAR && t.kind != T_STATUS_MUTE) {
         set_status(false);
     }
     if (t.kind != T_ICON && selected_icon >= 0) {
@@ -3949,6 +4447,48 @@ static void click(void)
         status_tile_click(t.index);
         add_damage(status_sheet_rect());
         add_damage(rail_status_rect());
+        break;
+    case T_STATUS_TILE_ARROW:
+        status_tile_arrow_click(t.index);
+        break;
+    case T_STATUS_BACK:
+        ui_snd(SND_CLICK);
+        status_subview = STATUS_SUB_MAIN;
+        qs_wifi_pw_open = false;
+        qs_wifi_pw[0] = 0;
+        qs_wifi_pw_len = 0;
+        add_damage((struct rect){ 0, 0, W, H });
+        break;
+    case T_STATUS_SUB_TOGGLE:
+        ui_snd(SND_CLICK);
+        if (status_subview == STATUS_SUB_WIFI)
+            status_wifi_toggle();
+        else if (status_subview == STATUS_SUB_BT)
+            status_bt_toggle();
+        add_damage(status_sheet_rect());
+        add_damage(rail_status_rect());
+        break;
+    case T_STATUS_LIST_ROW:
+        status_list_row_click(t.index);
+        add_damage(status_sheet_rect());
+        add_damage(rail_status_rect());
+        break;
+    case T_STATUS_CONNECT:
+        ui_snd(SND_CLICK);
+        qs_wifi_connect_selected();
+        add_damage(status_sheet_rect());
+        add_damage(rail_status_rect());
+        break;
+    case T_STATUS_MUTE:
+        ui_snd(SND_CLICK);
+        audio_set_mute(2);
+        add_damage(status_sheet_rect());
+        add_damage(rail_status_rect());
+        break;
+    case T_STATUS_GEAR:
+        ui_snd(SND_CLICK);
+        set_status(false);
+        gui_launch(APP_SETTINGS);
         break;
     case T_ICON:
         if (dbl) {
@@ -4299,6 +4839,17 @@ void gui_tick(void)
         else
             animating = true;
         add_damage(cmdbar_outer());
+    }
+    if (status_open && status_subview != STATUS_SUB_MAIN) {
+        static uint64_t last_qs_poll;
+        if (now - last_qs_poll >= 1000) {
+            last_qs_poll = now;
+            if (status_subview == STATUS_SUB_WIFI)
+                qs_wifi_refresh(true);
+            else if (status_subview == STATUS_SUB_BT)
+                qs_bt_refresh(true);
+            add_damage(status_sheet_rect());
+        }
     }
     if (status_open && now - status_t0 < CMDBAR_ANIM_MS + FRAME_MS) {
         animating = true;

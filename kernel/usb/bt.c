@@ -16,6 +16,7 @@
  */
 #include "usb.h"
 #include "fs.h"
+#include "mm.h"
 #include "lib.h"
 #include "arch.h"
 #include "hw.h"
@@ -25,7 +26,7 @@
 #define MAX_BT_DEVS     4
 #define MAX_BT_PEERS    16
 #define BT_EVT_MAX      255
-#define BT_EVT_QSIZE    32
+#define BT_EVT_QSIZE    64
 
 /* HCI Command Opcodes (OGF << 10 | OCF) */
 #define HCI_OP_INQUIRY                  0x0401
@@ -33,7 +34,6 @@
 #define HCI_OP_CREATE_CONN              0x0405
 #define HCI_OP_DISCONNECT               0x0406
 #define HCI_OP_RESET                    0x0C03
-#define HCI_OP_INTEL_READ_VERSION       0xFC05
 #define HCI_OP_SET_EVENT_MASK           0x0C01
 #define HCI_OP_WRITE_LOCAL_NAME         0x0C13
 #define HCI_OP_READ_LOCAL_NAME          0x0C14
@@ -44,6 +44,17 @@
 #define HCI_OP_READ_LOCAL_VERSION       0x1001
 #define HCI_OP_READ_LOCAL_FEATURES      0x1003
 #define HCI_OP_READ_BD_ADDR             0x1009
+/* LE Controller Commands */
+#define HCI_OP_LE_SET_SCAN_PARAMETERS   0x200B
+#define HCI_OP_LE_SET_SCAN_ENABLE       0x200C
+/* Intel Vendor Commands (Linux drivers/bluetooth/btintel.c) */
+#define HCI_OP_INTEL_RESET              0xFC01
+#define HCI_OP_INTEL_READ_VERSION       0xFC05
+#define HCI_OP_INTEL_SECURE_SEND        0xFC09
+#define HCI_OP_INTEL_READ_BOOT_PARAMS   0xFC0D
+#define HCI_OP_INTEL_WRITE_BOOT_PARAMS  0xFC0E
+#define HCI_OP_INTEL_SET_EVENT_MASK     0xFC52
+#define HCI_OP_INTEL_LOAD_DDC           0xFC8B
 
 /* HCI Event Codes */
 #define HCI_EV_INQUIRY_COMPLETE         0x01
@@ -54,6 +65,8 @@
 #define HCI_EV_CMD_STATUS               0x0F
 #define HCI_EV_INQUIRY_RESULT_RSSI      0x22
 #define HCI_EV_EXT_INQUIRY_RESULT       0x2F
+#define HCI_EV_LE_META                  0x3E
+#define HCI_EV_VENDOR                   0xFF
 
 struct bt_usb_id {
     uint16_t vendor;
@@ -126,12 +139,18 @@ struct bt_adapter {
     uint16_t manufacturer;
     char local_name[32];
     bool up;
+    bool enabled;
     bool scanning;
     uint32_t cmds_sent;
     uint32_t evts_rcvd;
     volatile uint16_t last_cmd_op;
     volatile uint8_t last_cmd_status;
+    volatile uint8_t cmd_rsp[64];
+    volatile uint8_t cmd_rsp_len;
     volatile bool cmd_done;
+    volatile bool intel_bootup;
+    volatile bool intel_sec_done;
+    volatile uint8_t intel_sec_result;
 };
 
 static struct bt_adapter bt_devs[MAX_BT_DEVS];
@@ -157,8 +176,13 @@ static const struct bt_usb_id *bt_lookup_id(uint16_t vendor, uint16_t product)
 
 bool bt_is_device(struct usb_dev *d, uint8_t if_cls, uint8_t if_sub, uint8_t if_proto)
 {
-    (void)d; (void)if_cls; (void)if_sub; (void)if_proto;
-    return false; /* Bluetooth disabled: do not claim or poke CNVi shared RF Bluetooth (8087:0026) */
+    if (if_cls == 0xE0 && if_sub == 0x01 && if_proto == 0x01)
+        return true;
+    if (d->dev_class == 0xE0 && if_cls == 0xFF)
+        return true;
+    if (bt_lookup_id(d->vendor, d->product) != NULL)
+        return true;
+    return false;
 }
 
 static const char *hci_ver_str(uint8_t v, const char *fallback)
@@ -234,6 +258,10 @@ static void bt_handle_event(struct bt_adapter *ad, const uint8_t *pkt, int len)
     if (ev == HCI_EV_CMD_COMPLETE && plen >= 4) {
         uint16_t op = (uint16_t)p[1] | ((uint16_t)p[2] << 8);
         uint8_t status = p[3];
+        uint8_t rlen = (uint8_t)MIN((size_t)(plen - 3), sizeof(ad->cmd_rsp));
+        for (uint8_t i = 0; i < rlen; i++)
+            ad->cmd_rsp[i] = p[3 + i];
+        ad->cmd_rsp_len = rlen;
         if (status == 0) {
             if (op == HCI_OP_READ_BD_ADDR && plen >= 10) {
                 memcpy(ad->bdaddr, p + 4, 6);
@@ -315,6 +343,47 @@ static void bt_handle_event(struct bt_adapter *ad, const uint8_t *pkt, int len)
             eir_off += 1 + elen;
         }
         bt_record_peer(r, cod, rssi, name);
+    } else if (ev == HCI_EV_LE_META && plen >= 2 && p[0] == 0x02) {
+        /* LE Advertising Report (subevent 0x02) */
+        uint8_t nrep = p[1];
+        int off = 2;
+        for (uint8_t i = 0; i < nrep && off + 10 <= plen; i++) {
+            const uint8_t *addr = p + off + 2;
+            uint8_t dlen = p[off + 8];
+            if (off + 9 + dlen + 1 > plen)
+                break;
+            const uint8_t *adata = p + off + 9;
+            int8_t rssi = (int8_t)p[off + 9 + dlen];
+            char name[48] = "";
+            int aoff = 0;
+            while (aoff + 2 <= dlen) {
+                uint8_t alen = adata[aoff];
+                if (!alen || aoff + 1 + alen > dlen)
+                    break;
+                uint8_t atype = adata[aoff + 1];
+                if ((atype == 0x08 || atype == 0x09) && alen > 1) {
+                    size_t nl = MIN((size_t)(alen - 1), sizeof(name) - 1);
+                    memcpy(name, adata + aoff + 2, nl);
+                    name[nl] = '\0';
+                    break;
+                }
+                aoff += 1 + alen;
+            }
+            /* Only record named BLE devices (or update existing) to avoid unnamed beacon spam */
+            if (name[0])
+                bt_record_peer(addr, 0x000001, rssi, name);
+            off += 9 + dlen + 1;
+        }
+    } else if (ev == HCI_EV_VENDOR && plen >= 1) {
+        /* Intel vendor events (Linux btintel.c): 0x02 = Bootup, 0x06 = Secure Send Result */
+        if (p[0] == 0x02) {
+            __sync_synchronize();
+            ad->intel_bootup = true;
+        } else if (p[0] == 0x06 && plen >= 2) {
+            ad->intel_sec_result = p[1];
+            __sync_synchronize();
+            ad->intel_sec_done = true;
+        }
     }
 }
 
@@ -362,7 +431,249 @@ static int bt_hci_cmd(struct bt_adapter *ad, uint16_t opcode, const void *params
             return ad->last_cmd_status == 0 ? 0 : -1;
         mdelay(2);
     }
+    return -1;
+}
+
+/* Linux drivers/bluetooth/btintel.c: secure-send helper (control EP0 for header, bulk OUT for firmware fragments) */
+static int btintel_secure_send(struct bt_adapter *ad, uint8_t frag_type, uint32_t plen, const uint8_t *param,
+                               bool use_bulk, uint64_t dma_phys, uint8_t *dma_virt)
+{
+    while (plen > 0) {
+        uint8_t cmd_len = (plen > 252) ? 252 : (uint8_t)plen;
+        uint8_t pkt[260];
+        pkt[0] = (uint8_t)(HCI_OP_INTEL_SECURE_SEND & 0xFF);
+        pkt[1] = (uint8_t)(HCI_OP_INTEL_SECURE_SEND >> 8);
+        pkt[2] = (uint8_t)(cmd_len + 1);
+        pkt[3] = frag_type;
+        memcpy(pkt + 4, param, cmd_len);
+        uint16_t tot = (uint16_t)(4 + cmd_len);
+
+        int r;
+        if (use_bulk && ad->ep_acl_out && dma_virt) {
+            memcpy(dma_virt, pkt, tot);
+            r = usb_bulk(ad->dev, ad->ep_acl_out, false, &dma_phys, 0, tot);
+        } else {
+            ad->cmd_done = false;
+            ad->last_cmd_op = 0;
+            r = usb_control(ad->dev, 0x20, 0x00, 0, ad->iface, pkt, tot);
+            if (r >= 0) {
+                for (int w = 0; w < 100; w++) {
+                    xhci_poll();
+                    bt_drain();
+                    if (ad->cmd_done && ad->last_cmd_op == HCI_OP_INTEL_SECURE_SEND)
+                        break;
+                    mdelay(1);
+                }
+            }
+        }
+        if (r < 0)
+            return -1;
+        ad->cmds_sent++;
+        plen -= cmd_len;
+        param += cmd_len;
+    }
     return 0;
+}
+
+static uint8_t *bt_load_fw_file(const char *name, size_t *out_len)
+{
+    static const char *const dirs[] = { "/lib/firmware/intel", "/linux/lib/firmware/intel" };
+    char path[128];
+    for (int d = 0; d < 2; d++) {
+        ksnprintf(path, sizeof path, "%s/%s", dirs[d], name);
+        int err = 0;
+        struct file *f = vfs_open(path, O_RDONLY, &err);
+        if (!f)
+            continue;
+        size_t cap = 1024 * 1024;
+        uint8_t *buf = kmalloc(cap);
+        if (!buf) {
+            file_close(f);
+            return NULL;
+        }
+        size_t total = 0;
+        while (total < cap) {
+            ssize_t n = vfs_read(f, buf + total, cap - total);
+            if (n <= 0)
+                break;
+            total += (size_t)n;
+        }
+        file_close(f);
+        if (total > 0) {
+            *out_len = total;
+            return buf;
+        }
+        kfree(buf);
+    }
+    return NULL;
+}
+
+static void btintel_load_ddc(struct bt_adapter *ad, const char *ddc_name)
+{
+    size_t dlen = 0;
+    uint8_t *ddc = bt_load_fw_file(ddc_name, &dlen);
+    if (!ddc)
+        return;
+    const uint8_t *p = ddc;
+    size_t rem = dlen;
+    int applied = 0;
+    while (rem >= 2) {
+        uint8_t cmd_len = p[0];
+        if (!cmd_len || (size_t)(1 + cmd_len) > rem)
+            break;
+        if (bt_hci_cmd(ad, HCI_OP_INTEL_LOAD_DDC, p + 1, cmd_len) == 0)
+            applied++;
+        p += 1 + cmd_len;
+        rem -= 1 + cmd_len;
+    }
+    kfree(ddc);
+    kprintf("USB BT: intel ddc %s applied (%d params)\n", ddc_name, applied);
+}
+
+/* Linux drivers/bluetooth/btintel.c: btintel_setup_combined() for AX201 (8087:0026) / AX200 (8087:0029) */
+static void btintel_setup_combined(struct bt_adapter *ad)
+{
+    if (bt_hci_cmd(ad, HCI_OP_INTEL_READ_VERSION, NULL, 0) < 0 || ad->cmd_rsp_len < 10) {
+        kprintf("USB BT: intel read version failed (len=%u)\n", (unsigned)ad->cmd_rsp_len);
+        return;
+    }
+    uint8_t hw_plat = ad->cmd_rsp[1];
+    uint8_t hw_var  = ad->cmd_rsp[2];
+    uint8_t hw_rev  = ad->cmd_rsp[3];
+    uint8_t fw_var  = ad->cmd_rsp[4];
+    uint8_t fw_rev  = ad->cmd_rsp[5];
+    kprintf("USB BT: intel ver plat=0x%02x var=0x%02x rev=0x%02x fw_var=0x%02x fw_rev=0x%02x\n",
+            hw_plat, hw_var, hw_rev, fw_var, fw_rev);
+    if (hw_plat != 0x37)
+        return;
+
+    uint16_t dev_revid = 0;
+    char sfi_name[48], ddc_name[48];
+    if (fw_var == 0x06) {
+        /* Bootloader mode: read boot params to form exact ibt-<hw_var>-<dev_revid>-<fw_rev>.sfi */
+        if (bt_hci_cmd(ad, HCI_OP_INTEL_READ_BOOT_PARAMS, NULL, 0) == 0 && ad->cmd_rsp_len >= 12) {
+            dev_revid = (uint16_t)ad->cmd_rsp[4] | ((uint16_t)ad->cmd_rsp[5] << 8);
+            /* Boot params also carry OTP BD_ADDR at rsp[6..11] */
+            memcpy(ad->bdaddr, (const void *)&ad->cmd_rsp[6], 6);
+        }
+        ksnprintf(sfi_name, sizeof sfi_name, "ibt-%u-%u-%u.sfi", hw_var, dev_revid, fw_rev);
+        ksnprintf(ddc_name, sizeof ddc_name, "ibt-%u-%u-%u.ddc", hw_var, dev_revid, fw_rev);
+
+        size_t fw_len = 0;
+        uint8_t *fw = bt_load_fw_file(sfi_name, &fw_len);
+        if (!fw) {
+            const char *fb = (hw_var == 0x14) ? "ibt-20-1-3.sfi" : "ibt-19-0-4.sfi";
+            fw = bt_load_fw_file(fb, &fw_len);
+            if (fw)
+                strlcpy(sfi_name, fb, sizeof sfi_name);
+        }
+        if (!fw || fw_len < 644) {
+            kprintf("USB BT: intel firmware %s not found\n", sfi_name);
+            if (fw)
+                kfree(fw);
+            return;
+        }
+        kprintf("USB BT: loading %s (%u bytes) via btintel secure-send...\n", sfi_name, (unsigned)fw_len);
+
+        /* Enable Intel manufacturer events (0xFF 0x02 Bootup, 0xFF 0x06 Secure Send Result) */
+        static const uint8_t mfg_mask[8] = { 0x87, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        bt_hci_cmd(ad, HCI_OP_INTEL_SET_EVENT_MASK, mfg_mask, sizeof mfg_mask);
+
+        uint64_t dma_phys = dma_alloc_page();
+        uint8_t *dma_virt = dma_phys ? (uint8_t *)P2V(dma_phys) : NULL;
+
+        /* 1. RSA Header (CSS 128B @ 0, PKey 256B @ 128, Sig 256B @ 388) */
+        ad->intel_sec_done = false;
+        if (btintel_secure_send(ad, 0x00, 128, fw, false, 0, NULL) < 0 ||
+            btintel_secure_send(ad, 0x03, 256, fw + 128, false, 0, NULL) < 0 ||
+            btintel_secure_send(ad, 0x02, 256, fw + 388, false, 0, NULL) < 0) {
+            kprintf("USB BT: intel RSA header send failed\n");
+            goto fw_out;
+        }
+        for (int w = 0; w < 200 && !ad->intel_sec_done; w++) {
+            xhci_poll();
+            bt_drain();
+            mdelay(2);
+        }
+        if (!ad->intel_sec_done || ad->intel_sec_result != 0) {
+            kprintf("USB BT: intel RSA header rejected (done=%d res=0x%02x)\n",
+                    ad->intel_sec_done ? 1 : 0, (unsigned)ad->intel_sec_result);
+            goto fw_out;
+        }
+
+        /* 2. Firmware payload fragments (starting at offset 644, 4-byte aligned batches) */
+        uint32_t boot_addr = 0;
+        const uint8_t *ptr = fw + 644;
+        const uint8_t *end = fw + fw_len;
+        const uint8_t *frag_start = ptr;
+        uint32_t frag_len = 0;
+        bool use_bulk = (ad->ep_acl_out != NULL && dma_virt != NULL);
+
+        while (ptr + 3 <= end) {
+            uint16_t op = (uint16_t)ptr[0] | ((uint16_t)ptr[1] << 8);
+            uint8_t plen = ptr[2];
+            uint32_t cmd_sz = 3u + plen;
+            if (ptr + cmd_sz > end)
+                break;
+            if (op == HCI_OP_INTEL_WRITE_BOOT_PARAMS && plen >= 4) {
+                boot_addr = (uint32_t)ptr[3] | ((uint32_t)ptr[4] << 8) |
+                            ((uint32_t)ptr[5] << 16) | ((uint32_t)ptr[6] << 24);
+            }
+            ptr += cmd_sz;
+            frag_len += cmd_sz;
+
+            /* Linux btintel_download_firmware_payload: flush whenever 4-byte aligned (or at end) */
+            if ((frag_len % 4) == 0 || ptr + 3 > end) {
+                ad->intel_sec_done = false;
+                if (btintel_secure_send(ad, 0x01, frag_len, frag_start, use_bulk, dma_phys, dma_virt) < 0) {
+                    kprintf("USB BT: intel firmware fragment send failed\n");
+                    goto fw_out;
+                }
+                for (int w = 0; w < 250 && !ad->intel_sec_done; w++) {
+                    xhci_poll();
+                    bt_drain();
+                    if (!ad->intel_sec_done)
+                        udelay(200);
+                }
+                if (ad->intel_sec_done && ad->intel_sec_result != 0) {
+                    kprintf("USB BT: intel firmware fragment rejected (res=0x%02x)\n", (unsigned)ad->intel_sec_result);
+                    goto fw_out;
+                }
+                frag_start = ptr;
+                frag_len = 0;
+            }
+        }
+
+        /* 3. Intel Reset to Operational Firmware (0xFC01) */
+        ad->intel_bootup = false;
+        uint8_t rst_params[8] = {
+            0x00, 0x01, 0x00, 0x01,
+            (uint8_t)(boot_addr & 0xFF),
+            (uint8_t)((boot_addr >> 8) & 0xFF),
+            (uint8_t)((boot_addr >> 16) & 0xFF),
+            (uint8_t)((boot_addr >> 24) & 0xFF)
+        };
+        bt_hci_cmd(ad, HCI_OP_INTEL_RESET, rst_params, sizeof rst_params);
+        for (int w = 0; w < 500 && !ad->intel_bootup; w++) {
+            xhci_poll();
+            bt_drain();
+            mdelay(4);
+        }
+        kprintf("USB BT: intel operational bootup=%d (boot_addr=0x%08x)\n",
+                ad->intel_bootup ? 1 : 0, boot_addr);
+
+    fw_out:
+        if (dma_phys)
+            pmm_free(dma_phys);
+        kfree(fw);
+        /* Load DDC RF coexistence calibration now that operational firmware is running */
+        btintel_load_ddc(ad, ddc_name);
+        if (hw_var == 0x13 && strcmp(ddc_name, "ibt-19-0-4.ddc") != 0)
+            btintel_load_ddc(ad, "ibt-19-0-4.ddc");
+    } else if (fw_var == 0x23) {
+        /* Already in operational firmware (e.g. warm reboot from Windows) — load DDC */
+        btintel_load_ddc(ad, (hw_var == 0x14) ? "ibt-20-1-3.ddc" : "ibt-19-0-4.ddc");
+    }
 }
 
 void bt_publish(void)
@@ -471,10 +782,13 @@ int bt_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_evt, uint8_t e
             kprintf("USB BT: hci%d (%04x:%04x) interrupt endpoint failed to start\n", idx, d->vendor, d->product);
     }
 
-    /* Standard HCI bring-up sequence */
+    /* Linux-ported HCI bring-up sequence */
     if (d->vendor == 0x8087)
-        bt_hci_cmd(ad, HCI_OP_INTEL_READ_VERSION, NULL, 0);
+        btintel_setup_combined(ad);
     bt_hci_cmd(ad, HCI_OP_RESET, NULL, 0);
+    /* Enable standard + LE Meta events (bit 61 = LE Meta Event) */
+    static const uint8_t ev_mask[8] = { 0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D };
+    bt_hci_cmd(ad, HCI_OP_SET_EVENT_MASK, ev_mask, sizeof ev_mask);
     bt_hci_cmd(ad, HCI_OP_READ_LOCAL_VERSION, NULL, 0);
     bt_hci_cmd(ad, HCI_OP_READ_BD_ADDR, NULL, 0);
 
@@ -486,6 +800,7 @@ int bt_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_evt, uint8_t e
     bt_hci_cmd(ad, HCI_OP_WRITE_SCAN_ENABLE, &scan_en, 1);
 
     ad->up = true;
+    ad->enabled = true;
     boot_ok("Bluetooth: hci%d %s (%04x:%04x, %s) BD_ADDR %02X:%02X:%02X:%02X:%02X:%02X",
             idx, ad->chip_name, d->vendor, d->product,
             hci_ver_str(ad->hci_ver, ad->spec_str),
@@ -532,6 +847,7 @@ int bt_ctl(int op, void *arg, size_t count)
         if (ad) {
             st->active = 1;
             st->scanning = ad->scanning ? 1 : 0;
+            st->enabled = ad->enabled ? 1 : 0;
             memcpy(st->bdaddr, ad->bdaddr, 6);
             strlcpy(st->name, ad->local_name[0] ? ad->local_name : "Monis-BT", sizeof(st->name));
             strlcpy(st->chip, ad->chip_name ? ad->chip_name : "USB Bluetooth", sizeof(st->chip));
@@ -564,8 +880,39 @@ int bt_ctl(int op, void *arg, size_t count)
     }
     if (!ad)
         return -ENODEV;
+    if (op == BT_RADIO) {
+        int *on = arg;
+        if (!on)
+            return -EINVAL;
+        if (*on) {
+            uint8_t scan_en = 0x03;
+            bt_hci_cmd(ad, HCI_OP_WRITE_SCAN_ENABLE, &scan_en, 1);
+            ad->enabled = true;
+        } else {
+            if (ad->scanning)
+                bt_hci_cmd(ad, HCI_OP_INQUIRY_CANCEL, NULL, 0);
+            static const uint8_t le_off[2] = { 0x00, 0x00 };
+            bt_hci_cmd(ad, HCI_OP_LE_SET_SCAN_ENABLE, le_off, sizeof le_off);
+            uint8_t scan_en = 0x00;
+            bt_hci_cmd(ad, HCI_OP_WRITE_SCAN_ENABLE, &scan_en, 1);
+            ad->scanning = false;
+            ad->enabled = false;
+        }
+        bt_publish();
+        return 0;
+    }
     if (op == BT_SCAN) {
-        static const uint8_t inq_params[5] = { 0x33, 0x8B, 0x9E, 4, 0 }; /* GIAC, ~5.12s */
+        if (!ad->enabled)
+            return -EIO;
+        /* Start LE passive scan (interval 0x0060, window 0x0030) alongside Classic Extended Inquiry */
+        static const uint8_t le_off[2] = { 0x00, 0x00 };
+        static const uint8_t le_params[7] = { 0x00, 0x60, 0x00, 0x30, 0x00, 0x00, 0x00 };
+        static const uint8_t le_on[2] = { 0x01, 0x01 };
+        bt_hci_cmd(ad, HCI_OP_LE_SET_SCAN_ENABLE, le_off, sizeof le_off);
+        bt_hci_cmd(ad, HCI_OP_LE_SET_SCAN_PARAMETERS, le_params, sizeof le_params);
+        bt_hci_cmd(ad, HCI_OP_LE_SET_SCAN_ENABLE, le_on, sizeof le_on);
+
+        static const uint8_t inq_params[5] = { 0x33, 0x8B, 0x9E, 5, 0 }; /* GIAC, ~6.4s */
         ad->scanning = true;
         int rc = bt_hci_cmd(ad, HCI_OP_INQUIRY, inq_params, sizeof(inq_params));
         if (rc < 0)

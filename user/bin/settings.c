@@ -585,6 +585,7 @@ static void draw_signal_bars(struct surface *s, int x, int y, int rssi)
 
 static void page_network(struct cc *c)
 {
+    static uint64_t last_auto_scan_ms = 0;
     struct ui *ui = c->ui;
     struct wifi_status st;
     memset(&st, 0, sizeof st);
@@ -603,21 +604,14 @@ static void page_network(struct cc *c)
     bool scanning = st.state == WIFI_S_SCANNING, connecting = st.state == WIFI_S_CONNECTING;
     bool connected = st.state == WIFI_S_CONNECTED;
     char wtitle[48] = "Wi-Fi";
-    if (!strncmp(st.chip, "Intel", 5))                  /* WP-260: Intel driver, stage A shows the chip and its state */
+    if (!strncmp(st.chip, "Intel", 5))
         snprintf(wtitle, sizeof wtitle, T("Wi-Fi (%s)"), st.chip);
     if (st.state == WIFI_S_CONNECTED && st.ssid[0])
         snprintf(wtitle, sizeof wtitle, "%s", st.ssid);
-    struct rect r = card(c, 68, wtitle, line, connected ? 250 : 130);
-    struct rect b = ctrl(r, 110, 34);
-    b.y = r.y + (r.h - 34) / 2;
-    if (ui_button(ui, 500, b, scanning ? T("Scanning...") : T("Scan"), !connected) && !scanning) {
-        int r = wifi(WIFI_SCAN, NULL, 0);
-        if (r == -ENOSYS) {
-            win_notify(NULL, T("Wi-Fi"), T("AX201: Stage A driver only. Wi-Fi scanning is not implemented yet."));
-        }
-    }
+    struct rect r = card(c, 68, wtitle, line, connected ? 140 : 0);
     if (connected) {
-        struct rect d = { b.x - 10 - 120, b.y, 120, 34 };
+        struct rect d = ctrl(r, 120, 34);
+        d.y = r.y + (r.h - 34) / 2;
         if (ui_button(ui, 501, d, T("Disconnect"), false)) {
             wifi(WIFI_DISCONNECT, NULL, 0);
             wifi_sel_ssid[0] = 0;
@@ -625,13 +619,25 @@ static void page_network(struct cc *c)
     }
     if (!scanning)
         wifi_refresh_results();
+    /* Automatic background scanning — no manual Scan button */
+    if (st.state == WIFI_S_IDLE) {
+        struct sysinfo si;
+        memset(&si, 0, sizeof si);
+        sysinfo(&si);
+        uint64_t now = si.uptime_ms;
+        if (last_auto_scan_ms == 0 || (wifi_nbss == 0 && now - last_auto_scan_ms >= 4000) ||
+            now - last_auto_scan_ms >= 15000) {
+            last_auto_scan_ms = now ? now : 1;
+            wifi(WIFI_SCAN, NULL, 0);
+        }
+    }
 
     int rows = wifi_nbss ? wifi_nbss : 1;
     if (rows > 8)
         rows = 8;
     struct rect list = card_box(c, 16 + rows * 38 + 8);
     if (!wifi_nbss) {
-        text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("No networks found yet. Press Scan."), THEME_TEXT_DIM);
+        text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("Searching for Wi-Fi networks..."), THEME_TEXT_DIM);
     }
     for (int i = 0; i < wifi_nbss && i < rows; i++) {
         struct wifi_bss *bs = &wifi_bsses[i];

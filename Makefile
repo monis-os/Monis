@@ -600,6 +600,7 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 > @cp -r $(B)/rootfs-netsurf/usr/share/fonts/. $(B)/rootfs/usr/share/fonts/
 > @# Intel Wi-Fi firmware files copied into /lib/firmware so Wi-Fi works from rootfs memory without payload
 > @if [ -d third_party/iwlwifi-fw ]; then cp third_party/iwlwifi-fw/*.ucode $(B)/rootfs/lib/firmware/ 2>/dev/null || true; fi
+> @if [ -d third_party/iwlwifi-fw/intel ]; then mkdir -p $(B)/rootfs/lib/firmware/intel && cp third_party/iwlwifi-fw/intel/*.sfi third_party/iwlwifi-fw/intel/*.ddc $(B)/rootfs/lib/firmware/intel/ 2>/dev/null || true; fi
 > @if [ -f third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware ]; then mkdir -p $(B)/rootfs/usr/share/doc/iwlwifi; cp third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware $(B)/rootfs/usr/share/doc/iwlwifi/; fi
 > @if [ -f $(B)/bin/fileutils ]; then for a in $(FILEUTILS); do cp $(B)/bin/fileutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/fileutils; fi
 > @if [ -f $(B)/bin/sysutils ]; then for a in $(SYSUTILS); do cp $(B)/bin/sysutils $(B)/rootfs/bin/$$a; done; rm -f $(B)/rootfs/bin/sysutils; fi
