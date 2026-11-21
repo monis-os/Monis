@@ -3,9 +3,12 @@ import java.net.URI;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.security.KeyStore;
+import java.security.cert.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.regex.*;
+import javax.net.ssl.*;
 
 /**
  * Official Mojang Minecraft 1.18-only on-demand downloader for Monis OS.
@@ -16,10 +19,33 @@ public class McDownload118 {
     private static final String MANIFEST_URL =
         "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
     private static final Path STATUS_FILE = Path.of("/tmp/mc-dl-status.txt");
-    private static final HttpClient HTTP = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build();
+    private static final HttpClient HTTP = buildClient();
+
+    private static HttpClient buildClient() {
+        HttpClient.Builder b = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(15))
+            .followRedirects(HttpClient.Redirect.NORMAL);
+        for (String p : new String[]{ "/linux/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt" }) {
+            Path cp = Path.of(p);
+            if (Files.isReadable(cp)) {
+                try (InputStream in = Files.newInputStream(cp)) {
+                    KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+                    ks.load(null, null);
+                    CertificateFactory cf = CertificateFactory.getInstance("X.509");
+                    int idx = 0;
+                    for (Certificate c : cf.generateCertificates(in))
+                        ks.setCertificateEntry("ca" + (idx++), c);
+                    TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                    tmf.init(ks);
+                    SSLContext sc = SSLContext.getInstance("TLS");
+                    sc.init(null, tmf.getTrustManagers(), null);
+                    b.sslContext(sc);
+                    break;
+                } catch (Exception ignored) {}
+            }
+        }
+        return b.build();
+    }
 
     private static void status(int pct, String msg) {
         try {

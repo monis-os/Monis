@@ -1,9 +1,10 @@
-/* user/bin/minecraft.c - Native Monis Minecraft 1.18 Launcher (Rail GUI + Optimized Java 21 / Fabric+Sodium).
+/* user/bin/minecraft.c - Native Monis Minecraft 1.18 Launcher (Rail GUI + Microsoft OAuth + Official 1.18 Downloader).
  *
  * - Strictly targets Minecraft Java Edition 1.18 (the Monis-optimized version).
- * - Automatically detects pre-installed dev files (/linux/opt/minecraft) OR user-downloaded
- *   official Mojang 1.18 files (/tmp/mc-118) via McDownload118.java (zero Mojang JARs needed in PUBLIC_BETA=1).
- * - Supports `minecraft --direct [username]` to bypass the launcher GUI for automated tests.
+ * - Original geometric Monis Voxel Cube logo (no trademarked Mojang artwork).
+ * - Real Microsoft OAuth 2.0 Device-Code login screen (McAuth.java -> Xbox Live -> XSTS -> Minecraft Services)
+ *   plus Offline Dev mode for rapid local testing.
+ * - Automatically detects dev files (/linux/opt/minecraft) OR user-downloaded official 1.18 (/tmp/mc-118).
  */
 #include <gui.h>
 #include <stdio.h>
@@ -18,10 +19,41 @@
 static char cp_buf[65536];
 
 #define CFG_PATH "/home/minecraft/launcher.cfg"
+#define ACC_PATH "/home/minecraft/account.cfg"
 
 static char cfg_user[32] = "MonisPlayer";
-static int  cfg_ram_gb = 3;      /* 1, 2, 3, or 4 */
-static int  cfg_render_dist = 6; /* 4..12 */
+static int  cfg_ram_gb = 3;
+static int  cfg_render_dist = 6;
+
+/* Verified Microsoft account state */
+static bool acc_signed_in = false;
+static char acc_name[32]  = "";
+static char acc_uuid[40]  = "";
+static char acc_token[2048] = "";
+
+static void load_account_cfg(void)
+{
+    acc_signed_in = false;
+    acc_name[0] = acc_uuid[0] = acc_token[0] = 0;
+    FILE *f = fopen(ACC_PATH, "r");
+    if (!f)
+        return;
+    char line[2200];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (strncmp(line, "name=", 5) == 0)
+            snprintf(acc_name, sizeof acc_name, "%s", line + 5);
+        else if (strncmp(line, "uuid=", 5) == 0)
+            snprintf(acc_uuid, sizeof acc_uuid, "%s", line + 5);
+        else if (strncmp(line, "token=", 6) == 0)
+            snprintf(acc_token, sizeof acc_token, "%s", line + 6);
+    }
+    fclose(f);
+    if (acc_name[0] && acc_uuid[0] && acc_token[0]) {
+        acc_signed_in = true;
+        snprintf(cfg_user, sizeof cfg_user, "%s", acc_name);
+    }
+}
 
 static void load_launcher_cfg(int default_ram_gb)
 {
@@ -120,7 +152,6 @@ static void ensure_default_options(int chunk_threads, int render_dist)
     }
 }
 
-/* Locate installed Minecraft 1.18 root: dev payload (/linux/opt/minecraft) or on-demand (/tmp/mc-118) */
 static const char *find_mc_root(int *out_fabric)
 {
     struct stat st;
@@ -142,10 +173,8 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
 {
     int use_fabric = 0;
     const char *mc_root = find_mc_root(&use_fabric);
-    if (!mc_root) {
-        fprintf(stderr, "minecraft: 1.18 files not installed\n");
+    if (!mc_root)
         return 1;
-    }
 
     struct sysinfo si;
     memset(&si, 0, sizeof si);
@@ -168,10 +197,8 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
     snprintf(cp_path, sizeof cp_path, "%s/%s", mc_root,
              use_fabric ? "fabric_classpath.txt" : "classpath.txt");
     FILE *f = fopen(cp_path, "r");
-    if (!f) {
-        fprintf(stderr, "minecraft: %s not found\n", cp_path);
+    if (!f)
         return 1;
-    }
     size_t n = fread(cp_buf, 1, sizeof(cp_buf) - 1, f);
     fclose(f);
     cp_buf[n] = '\0';
@@ -221,7 +248,6 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "export ALSOFT_DRIVERS=alsa\n"
         "export HOME=/home\n"
         "export PATH=/linux/usr/bin:/linux/bin:/bin\n"
-        "echo '=== Monis Minecraft 1.18 (%s, LP_NUM_THREADS=%d, CPUs=%d, Xmx=%s) ==='\n"
         "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java \\\n"
         "  -Xmx%s -Xms512M \\\n"
         "  -XX:+ErrorFileToStderr \\\n"
@@ -232,10 +258,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "  -Dorg.lwjgl.openal.libname=/linux/usr/lib/x86_64-linux-gnu/libopenal.so.1 \\\n"
         "  -Dorg.lwjgl.opengl.libname=/linux/usr/lib/x86_64-linux-gnu/libGL.so.1 \\\n"
         "  -Dorg.lwjgl.util.NoChecks=true \\\n"
-        "  -Dminecraft.api.auth.host=http://127.0.0.1:1 \\\n"
-        "  -Dminecraft.api.account.host=http://127.0.0.1:1 \\\n"
-        "  -Dminecraft.api.session.host=http://127.0.0.1:1 \\\n"
-        "  -Dminecraft.api.services.host=http://127.0.0.1:1 \\\n"
+        "%s"
         "%s"
         "  @/tmp/mc.args \\\n"
         "  %s \\\n"
@@ -244,25 +267,86 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "  --assetsDir %s/assets \\\n"
         "  --assetIndex 1.18 \\\n"
         "  --username '%s' \\\n"
-        "  --accessToken 0 \\\n"
-        "  --userType legacy\n",
+        "%s"
+        "  --accessToken '%s' \\\n"
+        "  --userType %s\n",
         mc_root, mc_root, mc_root, mc_root,
-        lp_threads,
-        use_fabric ? "Fabric+Sodium" : "Vanilla",
-        lp_threads, ncpu, xmx, xmx,
+        lp_threads, xmx,
+        acc_signed_in ? "" :
+            "  -Dminecraft.api.auth.host=http://127.0.0.1:1 \\\n"
+            "  -Dminecraft.api.account.host=http://127.0.0.1:1 \\\n"
+            "  -Dminecraft.api.session.host=http://127.0.0.1:1 \\\n"
+            "  -Dminecraft.api.services.host=http://127.0.0.1:1 \\\n",
         use_fabric ?
             "  -Dfabric.gameJarPath=/linux/opt/minecraft/versions/1.18/1.18.jar \\\n"
             "  -Dfabric.addMods=/linux/opt/minecraft/mods \\\n"
             "  -Dfabric.skipMcProvider=false \\\n" : "",
         use_fabric ? "net.fabricmc.loader.impl.launch.knot.KnotClient" : "net.minecraft.client.main.Main",
         mc_root,
-        user && user[0] ? user : "MonisPlayer");
-    fclose(sf);
+        acc_signed_in ? acc_name : (user && user[0] ? user : "MonisPlayer"),
+        acc_signed_in ? "  --uuid '" : "",
+        acc_signed_in ? acc_token : "0",
+        acc_signed_in ? "msa" : "legacy");
+    if (acc_signed_in) {
+        /* Re-emit clean script with --uuid included properly */
+        fclose(sf);
+        sf = fopen("/tmp/mc.sh", "w");
+        if (sf) {
+            fprintf(sf,
+                "#!/linux/bin/bash\n"
+                "cd /home/minecraft\n"
+                "/linux/bin/busybox mkdir -p /home/minecraft/.fabric /home/minecraft/logs /home/minecraft/config /home/minecraft/.mesa_cache /tmp/mc-glfw\n"
+                "/linux/bin/busybox ln -sf /linux/opt/minecraft/natives/libglfw_wayland.so /tmp/mc-glfw/libglfw.so.3\n"
+                "export LD_LIBRARY_PATH=/tmp/mc-glfw:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu:/linux/opt/minecraft/natives\n"
+                "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64\n"
+                "export XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-0 XCOMPOSEFILE=/tmp/.XCompose\n"
+                "export EGL_PLATFORM=wayland LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=%d\n"
+                "export LIBGL_DRIVERS_PATH=/linux/usr/lib/x86_64-linux-gnu/dri __EGL_VENDOR_LIBRARY_FILENAMES=/linux/usr/share/glvnd/egl_vendor.d/50_mesa.json\n"
+                "export MESA_GL_VERSION_OVERRIDE=4.5 MESA_GLSL_VERSION_OVERRIDE=450 MESA_NO_ERROR=1 MESA_SHADER_CACHE_DIR=/home/minecraft/.mesa_cache ALSOFT_DRIVERS=alsa HOME=/home\n"
+                "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx%s -Xms512M -XX:+ErrorFileToStderr -XX:+UseG1GC -XX:MaxGCPauseMillis=20 \\\n"
+                "  -Djava.library.path=/linux/opt/minecraft/natives -Dorg.lwjgl.librarypath=/linux/opt/minecraft/natives \\\n"
+                "  -Dorg.lwjgl.glfw.libname=/linux/usr/lib/x86_64-linux-gnu/libglfw_monis.so -Dorg.lwjgl.openal.libname=/linux/usr/lib/x86_64-linux-gnu/libopenal.so.1 \\\n"
+                "  -Dorg.lwjgl.opengl.libname=/linux/usr/lib/x86_64-linux-gnu/libGL.so.1 -Dorg.lwjgl.util.NoChecks=true \\\n"
+                "  %s @/tmp/mc.args %s --version 1.18 --gameDir /home/minecraft --assetsDir %s/assets --assetIndex 1.18 --username '%s' --uuid '%s' --accessToken '%s' --userType msa\n",
+                lp_threads, xmx,
+                use_fabric ? "-Dfabric.gameJarPath=/linux/opt/minecraft/versions/1.18/1.18.jar -Dfabric.addMods=/linux/opt/minecraft/mods -Dfabric.skipMcProvider=false" : "",
+                use_fabric ? "net.fabricmc.loader.impl.launch.knot.KnotClient" : "net.minecraft.client.main.Main",
+                mc_root, acc_name, acc_uuid, acc_token);
+        }
+    }
+    if (sf)
+        fclose(sf);
 
     char *bargv[] = { "/linux/bin/bash", "/tmp/mc.sh", NULL };
     execv("/linux/bin/bash", bargv);
-    perror("minecraft: execv /linux/bin/bash");
     return 127;
+}
+
+/* Simple original Monis isometric voxel-cube launcher emblem (52x52) */
+static void draw_monis_cube_logo(struct surface *s, int x, int y)
+{
+    gfx_rrect(s, x, y, 52, 52, 12, 0x1E222B, 255);
+    gfx_rrect_outline(s, x, y, 52, 52, 12, THEME_ACCENT, 200);
+    int cx = x + 26, cy = y + 26;
+    /* Top amber face (diamond filled with horizontal scanlines) */
+    for (int dy = -12; dy <= 0; dy++) {
+        int hw = (dy + 12) * 14 / 12;
+        gfx_fill(s, cx - hw, cy + dy - 4, hw * 2 + 1, 1, THEME_ACCENT);
+    }
+    for (int dy = 1; dy <= 6; dy++) {
+        int hw = (6 - dy) * 14 / 6;
+        gfx_fill(s, cx - hw, cy + dy - 4, hw * 2 + 1, 1, THEME_ACCENT);
+    }
+    /* Left face (warm dark bronze) & Right face (slate charcoal) */
+    for (int row = 0; row < 14; row++) {
+        int ly = cy - 3 + row;
+        gfx_fill(s, cx - 13, ly + row / 3, 13, 1, 0xB46B1E);
+        gfx_fill(s, cx + 1,  ly + row / 3, 13, 1, 0x3A4152);
+    }
+    /* Crisp geometric wireframe highlight */
+    gfx_line_aa(s, cx, cy - 16, cx + 14, cy - 4, 0xFFF3D1, 220);
+    gfx_line_aa(s, cx, cy - 16, cx - 14, cy - 4, 0xFFF3D1, 220);
+    gfx_line_aa(s, cx, cy + 2, cx, cy + 16, 0x111318, 220);
 }
 
 static pid_t dl_pid = -1;
@@ -279,8 +363,7 @@ static void start_download_118(void)
     pid_t pid = fork();
     if (pid == 0) {
         char *argv[] = {
-            "/linux/bin/bash",
-            "-c",
+            "/linux/bin/bash", "-c",
             "export LD_LIBRARY_PATH=/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu; "
             "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64; "
             "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java /linux/usr/share/monis/McDownload118.java /tmp/mc-118",
@@ -318,6 +401,72 @@ static void poll_download(void)
     }
 }
 
+/* Microsoft OAuth Device-Code background auth */
+static pid_t auth_pid = -1;
+static char  auth_code[24] = "";
+static char  auth_uri[64]  = "";
+static char  auth_msg[128] = "";
+static bool  auth_err = false;
+
+static void start_ms_login(void)
+{
+    if (auth_pid > 0)
+        return;
+    unlink("/tmp/mc-auth-status.txt");
+    auth_code[0] = auth_uri[0] = 0;
+    auth_err = false;
+    snprintf(auth_msg, sizeof auth_msg, "Starting Microsoft OAuth sign-in...");
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *argv[] = {
+            "/linux/bin/bash", "-c",
+            "export LD_LIBRARY_PATH=/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu; "
+            "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64; "
+            "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java /linux/usr/share/monis/McAuth.java",
+            NULL
+        };
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    auth_pid = pid;
+}
+
+static void poll_auth(void)
+{
+    if (auth_pid <= 0)
+        return;
+    FILE *f = fopen("/tmp/mc-auth-status.txt", "r");
+    if (f) {
+        char line[256];
+        if (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (strncmp(line, "CODE|", 5) == 0) {
+                char *p2 = strchr(line + 5, '|');
+                if (p2) {
+                    *p2 = 0;
+                    snprintf(auth_code, sizeof auth_code, "%s", line + 5);
+                    snprintf(auth_uri, sizeof auth_uri, "%s", p2 + 1);
+                    snprintf(auth_msg, sizeof auth_msg, "Open %s and enter code: %s", auth_uri, auth_code);
+                }
+            } else if (strncmp(line, "POLL|", 5) == 0) {
+                snprintf(auth_msg, sizeof auth_msg, "%s", line + 5);
+            } else if (strncmp(line, "ERR|", 4) == 0) {
+                auth_err = true;
+                snprintf(auth_msg, sizeof auth_msg, "%s", line + 4);
+            } else if (strncmp(line, "OK|", 3) == 0) {
+                load_account_cfg();
+                auth_code[0] = auth_msg[0] = 0;
+            }
+        }
+        fclose(f);
+    }
+    int st = 0;
+    if (waitpid(auth_pid, &st, WNOHANG) > 0) {
+        auth_pid = -1;
+        load_account_cfg();
+    }
+}
+
 int main(int argc, char **argv)
 {
     struct sysinfo si;
@@ -326,15 +475,15 @@ int main(int argc, char **argv)
     uint64_t ram_mib = si.total_ram >> 20;
     int def_ram = ram_mib >= 8192 ? 3 : (ram_mib >= 3584 ? 2 : 1);
     load_launcher_cfg(def_ram);
+    load_account_cfg();
 
-    /* Automated test / CLI bypass: `minecraft --direct [username]` */
     if (argc > 1 && strcmp(argv[1], "--direct") == 0) {
         const char *u = (argc > 2 && argv[2][0]) ? argv[2] : cfg_user;
         return launch_minecraft(u, cfg_ram_gb, cfg_render_dist);
     }
 
     struct window w;
-    if (win_open(&w, "Monis Minecraft 1.18 Launcher", 560, 444, ICON_APPS, 0) < 0)
+    if (win_open(&w, "Monis Minecraft 1.18 Launcher", 580, 506, ICON_APPS, 0) < 0)
         return launch_minecraft(cfg_user, cfg_ram_gb, cfg_render_dist);
 
     struct ui ui = { 0 };
@@ -343,6 +492,7 @@ int main(int argc, char **argv)
 
     for (;;) {
         poll_download();
+        poll_auth();
         int has_fabric = 0;
         const char *mc_root = find_mc_root(&has_fabric);
         bool ready = (mc_root != NULL && dl_pid <= 0);
@@ -350,12 +500,13 @@ int main(int argc, char **argv)
         struct surface *s = &w.s;
         gfx_fill(s, 0, 0, s->w, s->h, THEME_BG_BASE);
 
-        /* 1. Hero Header Card */
-        struct rect hdr = { 20, 18, s->w - 40, 84 };
+        /* 1. Hero Header Card with Original Monis Cube Logo */
+        struct rect hdr = { 20, 16, s->w - 40, 84 };
         gfx_rrect(s, hdr.x, hdr.y, hdr.w, hdr.h, 14, THEME_SURFACE_WINDOW, 255);
         gfx_rrect_outline(s, hdr.x, hdr.y, hdr.w, hdr.h, 14, THEME_LINE, 255);
-        text_draw(s, hdr.x + 20, hdr.y + 16, &font_large, "Minecraft 1.18", THEME_TEXT_HI);
-        text_draw(s, hdr.x + 20, hdr.y + 52, &font_ui,
+        draw_monis_cube_logo(s, hdr.x + 16, hdr.y + 16);
+        text_draw(s, hdr.x + 82, hdr.y + 16, &font_large, "Minecraft 1.18", THEME_TEXT_HI);
+        text_draw(s, hdr.x + 82, hdr.y + 52, &font_ui,
                   has_fabric ? "Monis Optimized  |  Java 21 + Fabric + Sodium"
                              : "Monis Optimized  |  Java 21 + Mesa llvmpipe",
                   THEME_TEXT_DIM);
@@ -368,53 +519,74 @@ int main(int argc, char **argv)
         text_draw_center(s, (struct rect){ br.x, br.y + (br.h - font_ui_bold.line_h) / 2, br.w, font_ui_bold.line_h },
                          &font_ui_bold, badge, bcol);
 
-        /* 2. Settings Card: Username, RAM, Render Distance */
-        struct rect sc = { 20, 116, s->w - 40, 210 };
+        /* 2. Microsoft Account Login Card */
+        struct rect ac = { 20, 112, s->w - 40, 82 };
+        gfx_rrect(s, ac.x, ac.y, ac.w, ac.h, 14, THEME_SURFACE_WINDOW, 255);
+        gfx_rrect_outline(s, ac.x, ac.y, ac.w, ac.h, 14, THEME_LINE, 255);
+        if (acc_signed_in) {
+            text_draw(s, ac.x + 20, ac.y + 18, &font_ui_bold, acc_name, THEME_TEXT_HI);
+            text_draw(s, ac.x + 20, ac.y + 42, &font_ui, "Verified Microsoft Account (Java Edition)", THEME_OK);
+            struct rect sob = { ac.x + ac.w - 110, ac.y + 24, 92, 32 };
+            if (ui_button(&ui, 150, sob, "Sign out", false)) {
+                unlink(ACC_PATH);
+                acc_signed_in = false;
+                acc_name[0] = acc_uuid[0] = acc_token[0] = 0;
+            }
+        } else {
+            text_draw(s, ac.x + 20, ac.y + 16, &font_ui_bold, "Microsoft Account", THEME_TEXT_HI);
+            const char *asub = auth_msg[0] ? auth_msg : "Sign in to verify Minecraft Java Edition ownership";
+            text_draw_fit(s, ac.x + 20, ac.y + 42, ac.w - 200, &font_ui, asub,
+                          auth_err ? THEME_DANGER : (auth_code[0] ? THEME_ACCENT : THEME_TEXT_DIM));
+            struct rect msb = { ac.x + ac.w - 176, ac.y + 24, 158, 34 };
+            if (ui_button(&ui, 151, msb, auth_pid > 0 ? "Signing in..." : "Sign in with Microsoft", auth_pid <= 0) && auth_pid <= 0) {
+                start_ms_login();
+            }
+        }
+
+        /* 3. Settings Card: Offline/Dev Name, RAM, Render Distance */
+        struct rect sc = { 20, 206, s->w - 40, 194 };
         gfx_rrect(s, sc.x, sc.y, sc.w, sc.h, 14, THEME_SURFACE_WINDOW, 255);
         gfx_rrect_outline(s, sc.x, sc.y, sc.w, sc.h, 14, THEME_LINE, 255);
 
-        /* Username */
-        text_draw(s, sc.x + 20, sc.y + 22, &font_ui_bold, "Player name", THEME_TEXT_HI);
-        text_draw(s, sc.x + 20, sc.y + 42, &font_ui, "Shown in-game (1.18 only)", THEME_TEXT_DIM);
-        struct rect tb = { sc.x + sc.w - 220, sc.y + 24, 200, 34 };
+        text_draw(s, sc.x + 20, sc.y + 18, &font_ui_bold, "Offline / Dev name", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 38, &font_ui, "Used only when not signed in", THEME_TEXT_DIM);
+        struct rect tb = { sc.x + sc.w - 220, sc.y + 20, 200, 32 };
         ui_textbox(&ui, 100, tb, cfg_user, sizeof cfg_user, "MonisPlayer");
 
-        /* RAM selector pills */
-        gfx_fill(s, sc.x + 16, sc.y + 74, sc.w - 32, 1, THEME_LINE);
-        text_draw(s, sc.x + 20, sc.y + 92, &font_ui_bold, "Memory (RAM)", THEME_TEXT_HI);
-        text_draw(s, sc.x + 20, sc.y + 112, &font_ui, "Java heap allocation", THEME_TEXT_DIM);
+        gfx_fill(s, sc.x + 16, sc.y + 66, sc.w - 32, 1, THEME_LINE);
+        text_draw(s, sc.x + 20, sc.y + 82, &font_ui_bold, "Memory (RAM)", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 102, &font_ui, "Java heap allocation", THEME_TEXT_DIM);
         static const char *const ram_lbl[4] = { "1G", "2G", "3G", "4G" };
         for (int i = 0; i < 4; i++) {
-            struct rect rb = { sc.x + sc.w - 220 + i * 52, sc.y + 94, 46, 32 };
+            struct rect rb = { sc.x + sc.w - 220 + i * 52, sc.y + 84, 46, 30 };
             if (ui_button(&ui, 200 + i, rb, ram_lbl[i], cfg_ram_gb == i + 1)) {
                 cfg_ram_gb = i + 1;
                 save_launcher_cfg();
             }
         }
 
-        /* Render distance slider */
-        gfx_fill(s, sc.x + 16, sc.y + 142, sc.w - 32, 1, THEME_LINE);
+        gfx_fill(s, sc.x + 16, sc.y + 128, sc.w - 32, 1, THEME_LINE);
         char rd_sub[48];
         snprintf(rd_sub, sizeof rd_sub, "%d chunks (recommended: 6)", cfg_render_dist);
-        text_draw(s, sc.x + 20, sc.y + 158, &font_ui_bold, "Render distance", THEME_TEXT_HI);
-        text_draw(s, sc.x + 20, sc.y + 178, &font_ui, rd_sub, THEME_TEXT_DIM);
+        text_draw(s, sc.x + 20, sc.y + 142, &font_ui_bold, "Render distance", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 162, &font_ui, rd_sub, THEME_TEXT_DIM);
         float rdf = (float)(cfg_render_dist - 4) / 8.0f;
-        struct rect rsl = { sc.x + sc.w - 220, sc.y + 168, 200, 20 };
+        struct rect rsl = { sc.x + sc.w - 220, sc.y + 152, 200, 20 };
         if (ui_slider(&ui, 300, rsl, &rdf, true)) {
             cfg_render_dist = 4 + (int)(rdf * 8.0f + 0.5f);
             save_launcher_cfg();
         }
 
-        /* 3. Action Area: Progress bar (if downloading) or Primary Play / Download button */
+        /* 4. Action Area: Progress bar or Primary Play / Download button */
         if (dl_pid > 0) {
-            struct rect pb = { 20, 344, s->w - 40, 14 };
+            struct rect pb = { 20, 414, s->w - 40, 14 };
             gfx_rrect(s, pb.x, pb.y, pb.w, pb.h, 7, THEME_SURFACE_WINDOW, 255);
             int fw = dl_pct > 0 ? (pb.w * (dl_pct > 100 ? 100 : dl_pct)) / 100 : 0;
             if (fw > 0)
                 gfx_rrect(s, pb.x, pb.y, fw, pb.h, 7, THEME_ACCENT, 255);
-            text_draw_fit(s, 20, 366, s->w - 40, &font_ui, dl_msg, THEME_TEXT_HI);
+            text_draw_fit(s, 20, 434, s->w - 40, &font_ui, dl_msg, THEME_TEXT_HI);
         } else {
-            struct rect act = { 20, 342, s->w - 40, 44 };
+            struct rect act = { 20, 412, s->w - 40, 44 };
             if (ready) {
                 if (ui_button(&ui, 400, act, "Play Minecraft 1.18", true)) {
                     save_launcher_cfg();
@@ -428,19 +600,18 @@ int main(int argc, char **argv)
                 }
             }
             if (dl_pct < 0 && dl_msg[0])
-                text_draw_fit(s, 20, 392, s->w - 40, &font_ui, dl_msg, THEME_DANGER);
+                text_draw_fit(s, 20, 460, s->w - 40, &font_ui, dl_msg, THEME_DANGER);
         }
 
-        /* Legal notice footer */
-        text_draw_center(s, (struct rect){ 16, s->h - 26, s->w - 32, font_ui.line_h }, &font_ui,
-                         "Official 1.18 files downloaded on demand. Not an official Minecraft product.",
+        text_draw_center(s, (struct rect){ 16, s->h - 24, s->w - 32, font_ui.line_h }, &font_ui,
+                         "Official 1.18 files downloaded from Mojang on demand. Not an official Minecraft product.",
                          THEME_TEXT_FAINT);
 
         ui_end(&ui);
         win_present(&w);
 
         struct win_event ev;
-        int r = win_wait(&w, &ev, dl_pid > 0 ? 250 : 1000);
+        int r = win_wait(&w, &ev, (dl_pid > 0 || auth_pid > 0) ? 250 : 1000);
         if (r < 0)
             break;
         if (r > 0) {
