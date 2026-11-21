@@ -6,6 +6,7 @@
 #include "lib.h"
 #include "hw.h"
 #include "gfx.h"
+#include "fs.h"
 
 #define I915_PIPEACONF      0x070008U
 #define I915_FORCEWAKE_MT   0x0A188U
@@ -66,8 +67,19 @@ int intel_i915_init(void)
         return -1;
 
     uint32_t pipea = i915_mmio[I915_PIPEACONF >> 2];
+    uint32_t pipeb = i915_mmio[0x071008U >> 2];
+    uint32_t pipec = i915_mmio[0x072008U >> 2];
     uint32_t w = (uint32_t)(fb_width() ? fb_width() : 1920);
     uint32_t h = (uint32_t)(fb_height() ? fb_height() : 1080);
+
+    static char ibuf[512];
+    int ilen = ksnprintf(ibuf, sizeof(ibuf),
+        "Monis Intel i915 Display / Optimus Panel Telemetry\n"
+        "PCI ID   : %04x:%04x  BAR0=0x%lx\n"
+        "Pipes    : A=0x%08x  B=0x%08x  C=0x%08x\n"
+        "Panel    : %ux%u@144Hz\n",
+        d->vendor, d->device, (unsigned long)bar0_pa, pipea, pipeb, pipec, w, h);
+    vfs_write_file("/proc/i915", ibuf, (size_t)ilen);
 
     struct monis_drm_driver drv = {
         .name = "i915",
