@@ -163,7 +163,7 @@ static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run ti
     [APP_MINES]    = { N_("Mines"),          "/bin/mines",      NULL, NULL, ICON_MINES,    true,  false, ACCENT_GAMES_MINES },
     [APP_SOLITAIRE] = { N_("Solitaire"),     "/bin/solitaire",  NULL, NULL, ICON_CARDS,    true,  false, ACCENT_GAMES_CARDS },
     [APP_2048]     = { N_("2048"),           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
-    [APP_MINECRAFT] = { N_("Minecraft"),     "/bin/minecraft",  NULL, NULL, ICON_TILES2048, true, true,  0x4ADE80 },
+    [APP_MINECRAFT] = { N_("Minecraft"),     "/bin/minecraft",  NULL, NULL, ICON_TILES2048, true, true,  0xF59E0B },
     [APP_LINUX]    = { N_("Linux app"),      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
 
@@ -5223,6 +5223,8 @@ int gui_app_create(const struct win_desc *d)
         if (apps[i].icon == w->icon) { w->app = i; break; }
     w->workspace = current_ws;
     strlcpy(w->title, d->title, sizeof w->title);
+    if (strstr(w->title, "Minecraft"))
+        w->app = APP_MINECRAFT;
     w->w = cw;
     w->h = ch + title_h(w);
     int n = cascade++ % 6;

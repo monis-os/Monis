@@ -483,7 +483,7 @@ int main(int argc, char **argv)
     }
 
     struct window w;
-    if (win_open(&w, "Monis Minecraft 1.18 Launcher", 580, 506, ICON_APPS, 0) < 0)
+    if (win_open(&w, "Monis Minecraft 1.18 Launcher", 580, 506, ICON_TILES2048, 0) < 0)
         return launch_minecraft(cfg_user, cfg_ram_gb, cfg_render_dist);
 
     struct ui ui = { 0 };
