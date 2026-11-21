@@ -152,8 +152,8 @@
 #define S_ISCHR(m)    (((m) & S_IFMT) == S_IFCHR)
 #define S_ISFIFO(m)   (((m) & S_IFMT) == S_IFIFO)
 
-#define NAME_MAX      63
-#define PATH_MAX      256
+#define NAME_MAX      255
+#define PATH_MAX      512
 
 struct stat {
     uint64_t st_ino;
@@ -494,6 +494,8 @@ struct win_event {
 #define WEV_FOCUS      8
 #define WEV_CONTEXT    9   /* right button pressed: x, y in the client area */
 #define WEV_MIDDLE     10  /* middle button pressed: x, y in the client area */
+#define WEV_MOUSE_REL  11  /* pointer-locked raw mouse delta: x=dx, y=dy */
+#define WEV_RAW_KEY    12  /* hardware evdev key press/release: key=evdev, buttons=1/0 */
 
 #define WK_UP        0x101
 #define WK_DOWN      0x102
@@ -532,6 +534,9 @@ struct win_event {
 #define WINCTL_SET_RESOLUTION 17 /* id 0, arg = (width << 16) | height (WP-305) */
 #define WINCTL_DATE_FORMAT 18 /* id 0, arg = DATE_FMT_* (WP-315) */
 #define WINCTL_BRIGHTNESS  19 /* id 0, arg = 200..1000 (0 = query current) */
+#define WINCTL_POINTER_LOCK 20 /* arg = 1 lock & hide cursor (raw WEV_MOUSE_REL), 0 unlock */
+#define WINCTL_RAW_KEYS    21 /* arg = 1 deliver WEV_RAW_KEY press/release, 0 legacy WEV_KEY */
+#define WINCTL_FULLSCREEN  22 /* arg = 1 borderless fullscreen (0,0,W,H), 0 restore */
 
 #define DATE_FMT_MDY 0   /* MM/DD/YYYY */
 #define DATE_FMT_DMY 1   /* DD/MM/YYYY */

@@ -620,11 +620,7 @@ static void page_network(struct cc *c)
         rows = 8;
     struct rect list = card_box(c, 16 + rows * 38 + 8);
     if (!wifi_nbss) {
-        if (!strncmp(st.chip, "Intel", 5)) {
-            text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("Intel AX201 bring-up: Stage A loaded. 802.11 scanning is under development."), THEME_TEXT_DIM);
-        } else {
-            text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("No networks found yet. Press Scan."), THEME_TEXT_DIM);
-        }
+        text_draw(c->s, list.x + 20, list.y + 24, &font_ui, T("No networks found yet. Press Scan."), THEME_TEXT_DIM);
     }
     for (int i = 0; i < wifi_nbss && i < rows; i++) {
         struct wifi_bss *bs = &wifi_bsses[i];
@@ -724,7 +720,7 @@ static void page_apps(struct cc *c)
         { N_("Calculator"), N_("Quick calculations"), "/bin/calculator", ICON_CALC },
         { N_("System Monitor"), N_("Processes, memory and network"), "/bin/monitor", ICON_MONITOR },
         { N_("GPU Benchmark"), N_("Live 3D wireframe & DRM/KMS benchmark"), "/bin/gpubench", ICON_MONITOR },
-        { N_("Minecraft 1.18"), N_("Launch Minecraft Java Edition 1.18"), "/bin/minecraft", ICON_SNAKE },
+        { N_("Minecraft 1.18"), N_("Minecraft Java 1.18 (Fabric + Sodium)"), "/bin/minecraft", ICON_TILES2048 },
         { N_("Snake"), N_("A small game for a short break"), "/bin/snake", ICON_SNAKE },
         { N_("Monis Setup"), N_("Live Desktop or Install Monis setup wizard"), "/bin/setup", ICON_SETTINGS },
     };

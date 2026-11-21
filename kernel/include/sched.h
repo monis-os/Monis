@@ -78,7 +78,7 @@ struct fs_info {
 int tasks_text(char *buf, size_t n);          /* WP-252: /proc/tasks, hang dump */
 
 struct task {
-    uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, must stay first */
+    uint8_t fpu_raw[FPU_STATE_SIZE + 64];            /* 64-byte aligned XSAVE/FXSAVE area via task_fpu() */
     int pid, ppid, pgid;
     int tgid;                    /* pid of the thread-group leader; == pid outside clone(CLONE_THREAD) */
     enum task_state state;
@@ -135,6 +135,11 @@ struct task {
     struct task *next;
 };
 
+static inline uint8_t *task_fpu(struct task *t)
+{
+    return (uint8_t *)(((uintptr_t)t->fpu_raw + 63ULL) & ~63ULL);
+}
+
 /* files.c: shared-by-refcount fd table (struct files, CLONE_FILES) and
  * cwd/umask (struct fs_info, CLONE_FS). fork() always copies (files_fork/
  * fs_fork); clone(CLONE_FILES|CLONE_FS) instead bumps the refcount (files_ref/
@@ -164,6 +169,7 @@ void sleep_on(void *chan);
 int sched_tasks_text(char *buf, size_t n);   /* WP-283: /proc/tasks text */
 void sched_tasks_publish(void);
 void wakeup(void *chan);
+void wakeup_exact(void *chan);
 void sleep_ms(uint64_t ms);
 struct task *task_find(int pid);
 int task_count(void);

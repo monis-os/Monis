@@ -116,6 +116,46 @@ def mkespimg(efi_file: str, out_path: str, size_mb: int = 48, payload_file: str 
         run(["mcopy", "-i", part_spec, efi_file, "::EFI/BOOT/BOOTX64.EFI"])
 
         if data_sectors > 0 or payload_file is not None:
+            # Fast-path: if out_path already exists with the exact same layout and
+            # payload bytes (mtime & header match), only overwrite the prefix up to
+            # the payload partition instead of copying 1.3+ GiB twice across /mnt/d.
+            can_reuse_payload = False
+            if payload_file is not None and os.path.isfile(out_path) and os.path.getsize(out_path) == total_sectors * sector:
+                if os.path.getmtime(out_path) >= os.path.getmtime(payload_file):
+                    with open(out_path, "rb") as ef, open(payload_file, "rb") as pf:
+                        ef.seek(446)
+                        old_mbr = ef.read(64)
+                        ef.seek(pl_start * sector)
+                        old_hdr = ef.read(4096)
+                        new_hdr = pf.read(4096)
+                    if old_mbr == b"".join(entries) and old_hdr == new_hdr:
+                        can_reuse_payload = True
+
+            if can_reuse_payload:
+                with open(out_path, "r+b") as dst, open(img, "rb") as src:
+                    dst.seek(0)
+                    while True:
+                        chunk = src.read(4 * mib)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                    if data_sectors > 0:
+                        slot_sectors = (data_sectors - 1) // 2
+                        label = b"MONIS-DATA".ljust(32, b"\x00")
+                        superblock = struct.pack(
+                            "<8sIIQQ32s", b"MONISFS1", 1, 512, data_sectors, slot_sectors, label,
+                        ).ljust(512, b"\x00")
+                        dst.seek(data_start * sector)
+                        dst.write(superblock)
+                        # Zero first 1 MiB of MonisFS data partition so fresh test runs start clean
+                        dst.write(b"\x00" * (mib - 512))
+                msg = f"{out_path}: {total_mb} MiB (fast-updated ESP), ESP at LBA {part_start} ({esp_sectors} sectors)"
+                if data_sectors > 0:
+                    msg += f", data (0x7F) at LBA {data_start} ({data_sectors} sectors)"
+                msg += f", payload (0x7E) at LBA {pl_start} ({pl_sectors} sectors)"
+                print(msg)
+                return
+
             with open(img, "r+b") as f:
                 f.truncate(total_sectors * sector)
                 if data_sectors > 0:

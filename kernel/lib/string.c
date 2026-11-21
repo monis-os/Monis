@@ -4,14 +4,25 @@
 void *memcpy(void *dst, const void *src, size_t n)
 {
     void *d = dst;
-    __asm__ volatile("rep movsb" : "+D"(d), "+S"(src), "+c"(n) :: "memory");
+    size_t q = n >> 3;
+    size_t r = n & 7;
+    if (q)
+        __asm__ volatile("rep movsq" : "+D"(d), "+S"(src), "+c"(q) :: "memory");
+    if (r)
+        __asm__ volatile("rep movsb" : "+D"(d), "+S"(src), "+c"(r) :: "memory");
     return dst;
 }
 
 void *memset(void *dst, int c, size_t n)
 {
     void *d = dst;
-    __asm__ volatile("rep stosb" : "+D"(d), "+c"(n) : "a"(c) : "memory");
+    size_t q = n >> 3;
+    size_t r = n & 7;
+    uint64_t v = (uint64_t)(uint8_t)c * 0x0101010101010101ULL;
+    if (q)
+        __asm__ volatile("rep stosq" : "+D"(d), "+c"(q) : "a"(v) : "memory");
+    if (r)
+        __asm__ volatile("rep stosb" : "+D"(d), "+c"(r) : "a"(c) : "memory");
     return dst;
 }
 

@@ -207,7 +207,7 @@ static int pc_io_begin(struct inode *ino, uint64_t start, uint64_t n)
 static void pc_io_end(int slot)
 {
     pcio[slot].ino = NULL;
-    wakeup(&pc_io_chan);
+    wakeup_exact(&pc_io_chan);
 }
 
 /* WP-252: the windows being read right now (hang dump) */

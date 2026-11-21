@@ -236,14 +236,9 @@ static int nv_flush_fb(uint32_t width, uint32_t height, uint32_t pitch, struct s
         return -1;
     uint32_t copy_w = MIN(width, (uint32_t)bb->w);
     uint32_t copy_h = MIN(height, (uint32_t)bb->h);
-    uint8_t rowbuf[4096 * 4];
-    size_t row_bytes = (size_t)copy_w * 4;
-    if (row_bytes > sizeof(rowbuf))
-        row_bytes = sizeof(rowbuf);
-    for (uint32_t y = 0; y < copy_h; y++) {
-        shm_read(shm, (uint64_t)y * pitch, rowbuf, row_bytes);
-        memcpy((uint8_t *)bb->px + (size_t)y * (size_t)bb->stride * 4, rowbuf, row_bytes);
-    }
+    size_t row_bytes = MIN((size_t)copy_w * 4, (size_t)bb->stride * 4);
+    for (uint32_t y = 0; y < copy_h; y++)
+        shm_read(shm, (uint64_t)y * pitch, (uint8_t *)bb->px + (size_t)y * (size_t)bb->stride * 4, row_bytes);
     fb_blit((struct rect){0, 0, (int)copy_w, (int)copy_h});
     return 0;
 }

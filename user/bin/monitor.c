@@ -8,7 +8,7 @@
 #include <signal.h>
 #include <monis.h>
 
-#define MAXP     64
+#define MAXP     128
 #define HIST     60
 #define ROWH     24
 #define TABLE_HDR 22
@@ -94,6 +94,7 @@ static const struct { const char *raw, *nice; } NICE[] = {
     { "monitor", N_("System Monitor") }, { "mines", N_("Mines") }, { "solitaire", N_("Solitaire") },
     { "2048", N_("2048") }, { "snake", N_("Snake") }, { "sh", N_("Terminal") }, { "fetch", N_("System Info") },
     { "wclctl", N_("Windows Layer") }, { "btctl", N_("Bluetooth") },
+    { "java", N_("Minecraft (Java)") }, { "Render thread", N_("Minecraft") }, { "minecraft", N_("Minecraft") },
 };
 static const char *FF_HELPERS[] = { "Web Content", "GPU", "Socket", "Privileged", "Isolated", "RDD", "Utility",
                                     "WebExtensions", "forkserver", "Data Decoder", "Isolated Servic" };

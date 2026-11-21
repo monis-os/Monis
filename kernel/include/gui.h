@@ -4,7 +4,7 @@
 
 struct tty;
 
-enum { APP_TERMINAL, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, APP_SNAKE, APP_INFO, APP_FIREFOX, APP_MINES, APP_SOLITAIRE, APP_2048, APP_COUNT,
+enum { APP_TERMINAL, APP_FILES, APP_NOTES, APP_CALC, APP_MONITOR, APP_SETTINGS, APP_SNAKE, APP_INFO, APP_FIREFOX, APP_MINES, APP_SOLITAIRE, APP_2048, APP_MINECRAFT, APP_COUNT,
        APP_LINUX = APP_COUNT,   /* windows owned by Linux programs via the bridge: not launchable, rail-only */
        APP_DYN = APP_COUNT + 1 };   /* WP-227: APP_DYN.. are rail entries for unknown Wayland app ids */
 #define APP_DYN_MAX 8
@@ -56,4 +56,5 @@ void gui_lang_changed(void);     /* WP-291: the language was switched: repaint, 
 void gui_app_key(int key, uint32_t mods);
 void gui_app_char(uint32_t cp, uint32_t mods);   /* a typed character (Unicode code point) */
 void gui_app_seq(const char *seq, uint32_t mods);
+bool gui_app_raw_key(int evdev_code, bool pressed, uint32_t mods);
 void gui_process_exit(int pid);

@@ -468,7 +468,7 @@ static bool ap_alloc(struct cpu *c)
     it->state = TASK_RUNNING;
     it->on_cpu = c->id;
     it->last_cpu = c->id;
-    memcpy(it->fpu, fpu_default_state, sizeof it->fpu);
+    memcpy(task_fpu(it), fpu_default_state, FPU_STATE_SIZE);
     c->idle = it;
     return true;
 }
@@ -691,11 +691,16 @@ int smp_cpuinfo_text(char *buf, size_t n, bool linux_format)
                 "processor\t: %d\nvendor_id\t: %s\ncpu family\t: %u\nmodel\t\t: %u\nmodel name\t: %s\n"
                 "stepping\t: %u\ncpu MHz\t\t: %u.000\ncache size\t: 4096 KB\nphysical id\t: 0\nsiblings\t: %d\n"
                 "core id\t\t: %d\ncpu cores\t: %d\napicid\t\t: %u\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\n"
-                "flags\t\t: fpu tsc msr pae cx8 apic cmov mmx fxsr sse sse2 syscall nx lm\n"
+                "flags\t\t: fpu tsc msr pae cx8 apic cmov mmx fxsr sse sse2 syscall nx lm%s%s%s%s%s%s%s%s%s\n"
                 "bogomips\t: %u.00\nclflush size\t: 64\ncache_alignment\t: 64\n"
                 "address sizes\t: 40 bits physical, 48 bits virtual\n\n",
                 i, cpu.vendor, cpu.family, cpu.model, cpu.brand, cpu.stepping, cpu.tsc_mhz, ncpus_online,
-                i, ncpus_online, c->apic_id, cpu.tsc_mhz * 2);
+                i, ncpus_online, c->apic_id,
+                cpu.ssse3 ? " ssse3" : "", cpu.sse4_1 ? " sse4_1" : "", cpu.sse4_2 ? " sse4_2" : "",
+                cpu.popcnt ? " popcnt" : "", cpu.xsave ? " xsave osxsave" : "",
+                cpu.avx ? " avx" : "", cpu.fma ? " fma" : "", cpu.avx2 ? " avx2" : "",
+                (cpu.bmi1 && cpu.bmi2) ? " bmi1 bmi2" : "",
+                cpu.tsc_mhz * 2);
         else
             k = ksnprintf(buf + w, n - w,
                 "processor  : %d\napic id    : %u\nvendor     : %s\nmodel name : %s\nfamily     : %u\n"

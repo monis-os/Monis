@@ -248,7 +248,7 @@ void sched_init(void)
     idle_task.on_cpu = 0;
     idle_task.last_cpu = 0;
     idle_task.cpu_affinity = ~0ULL;
-    memcpy(idle_task.fpu, fpu_default_state, sizeof idle_task.fpu);
+    memcpy(task_fpu(&idle_task), fpu_default_state, FPU_STATE_SIZE);
     this_cpu()->idle = &idle_task;
     current = &idle_task;
     task_list = &idle_task;
@@ -338,8 +338,8 @@ void schedule(void)
         if (vmm_current() != cr3)
             write_cr3(cr3);
     }
-    fpu_save(prev->fpu);
-    fpu_restore(next->fpu);
+    fpu_save(task_fpu(prev));
+    fpu_restore(task_fpu(next));
     prev->fs_base = rdmsr(0xC0000100);   /* MSR_FS_BASE: user thread pointer */
     wrmsr(0xC0000100, next->fs_base);
     prev->gs_base = rdmsr(0xC0000102);   /* MSR_KERNEL_GS_BASE: the user GS base while in the kernel (swapgs) */
@@ -467,6 +467,17 @@ void wakeup(void *chan)
     rcu_read_lock();
     for (struct task *t = task_list; t; t = rcu_dereference(t->next)) {
         if (t->state == TASK_SLEEPING && (t->wait_chan == chan || t->wait_chan == &poll_chan)) {
+            sched_wake_task(t);
+        }
+    }
+    rcu_read_unlock();
+}
+
+void wakeup_exact(void *chan)
+{
+    rcu_read_lock();
+    for (struct task *t = task_list; t; t = rcu_dereference(t->next)) {
+        if (t->state == TASK_SLEEPING && t->wait_chan == chan) {
             sched_wake_task(t);
         }
     }

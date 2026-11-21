@@ -95,19 +95,33 @@ void pit_init(uint32_t hz);
 uint64_t timer_ticks(void);
 
 /* cpu.c */
+#define FPU_STATE_SIZE 1024  /* 512 legacy FXSAVE + 64 XSAVE header + 256 AVX YMM = 832 <= 1024 */
 struct cpu_info {
     char vendor[13];
     char brand[49];
     uint32_t family, model, stepping;
     bool nx, sse2, fxsr;
+    bool ssse3, sse4_1, sse4_2, popcnt, xsave, avx, fma, avx2, bmi1, bmi2;
     uint32_t tsc_mhz;
 };
 extern struct cpu_info cpu;
-extern uint8_t fpu_default_state[512];
+extern uint8_t fpu_default_state[FPU_STATE_SIZE];
 void cpu_init(void);
 void cpu_calibrate_tsc(void);
-static inline void fpu_save(void *area)          { __asm__ volatile("fxsave64 (%0)" :: "r"(area) : "memory"); }
-static inline void fpu_restore(const void *area) { __asm__ volatile("fxrstor64 (%0)" :: "r"(area) : "memory"); }
+static inline void fpu_save(void *area)
+{
+    if (cpu.xsave)
+        __asm__ volatile("xsave64 (%0)" :: "r"(area), "a"(7u), "d"(0u) : "memory");
+    else
+        __asm__ volatile("fxsave64 (%0)" :: "r"(area) : "memory");
+}
+static inline void fpu_restore(const void *area)
+{
+    if (cpu.xsave)
+        __asm__ volatile("xrstor64 (%0)" :: "r"(area), "a"(7u), "d"(0u) : "memory");
+    else
+        __asm__ volatile("fxrstor64 (%0)" :: "r"(area) : "memory");
+}
 
 /* isr.asm / switch.asm */
 extern void isr_return(void);

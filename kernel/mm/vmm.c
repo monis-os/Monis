@@ -115,6 +115,156 @@ uint64_t vmm_unmap(uint64_t pml4, uint64_t va)
     return pa;
 }
 
+/* Hierarchical range unmap: skips non-present PML4/PDPT/PD subtrees in O(1)
+ * instead of walking 4 KiB at a time across multi-GiB sparse reservations
+ * (OpenJDK compressed-oops heap, LLVM/Mesa arenas, ld.so). */
+void vmm_unmap_range(uint64_t pml4, uint64_t start, uint64_t end)
+{
+    if (start >= end)
+        return;
+    if (end > USER_TOP)
+        end = USER_TOP;
+    uint64_t *t4 = tbl(pml4);
+    uint64_t va = ALIGN_DOWN(start, PAGE_SIZE);
+    uint64_t unmapped = 0, last_va = 0;
+
+    while (va < end) {
+        uint64_t i4 = (va >> 39) & 511;
+        if (!(t4[i4] & PTE_P)) {
+            uint64_t next = (va & ~((1ULL << 39) - 1)) + (1ULL << 39);
+            if (next <= va || next >= end)
+                break;
+            va = next;
+            continue;
+        }
+        uint64_t *t3 = tbl(t4[i4]);
+        uint64_t i3 = (va >> 30) & 511;
+        if (!(t3[i3] & PTE_P) || (t3[i3] & PTE_PS)) {
+            uint64_t next = (va & ~((1ULL << 30) - 1)) + (1ULL << 30);
+            if (next <= va || next >= end)
+                break;
+            va = next;
+            continue;
+        }
+        uint64_t *t2 = tbl(t3[i3]);
+        uint64_t i2 = (va >> 21) & 511;
+        if (!(t2[i2] & PTE_P) || (t2[i2] & PTE_PS)) {
+            uint64_t next = (va & ~((1ULL << 21) - 1)) + (1ULL << 21);
+            if (next <= va || next >= end)
+                break;
+            va = next;
+            continue;
+        }
+        uint64_t *t1 = tbl(t2[i2]);
+        uint64_t i1 = (va >> 12) & 511;
+        uint64_t pt_end = (va & ~((1ULL << 21) - 1)) + (1ULL << 21);
+        if (pt_end > end)
+            pt_end = end;
+        for (; va < pt_end; va += PAGE_SIZE, i1++) {
+            uint64_t e = t1[i1];
+            if (!(e & PTE_P))
+                continue;
+            uint64_t pa = e & PTE_ADDR;
+            t1[i1] = 0;
+            if (unmapped == 0)
+                tlb_note_page(pml4, va);
+            else if (unmapped == 1)
+                tlb_note(pml4);
+            page_unref(pa);
+            unmapped++;
+            last_va = va;
+        }
+    }
+    if (unmapped == 1) {
+        if (vmm_current() == (pml4 & PTE_ADDR))
+            invlpg(last_va);
+    } else if (unmapped > 1) {
+        if (vmm_current() == (pml4 & PTE_ADDR))
+            write_cr3(pml4);
+    }
+}
+
+/* Hierarchical range mprotect: updates present PTEs in [start, end), skipping
+ * empty page-table subtrees in O(1) and coalescing TLB invalidation. */
+void vmm_protect_range(uint64_t pml4, uint64_t start, uint64_t end, uint32_t prot)
+{
+    if (start >= end)
+        return;
+    if (end > USER_TOP)
+        end = USER_TOP;
+    uint64_t *t4 = tbl(pml4);
+    uint64_t va = ALIGN_DOWN(start, PAGE_SIZE);
+    uint64_t nx = vmm_nx();
+    uint64_t changed = 0, last_va = 0;
+
+    while (va < end) {
+        uint64_t i4 = (va >> 39) & 511;
+        if (!(t4[i4] & PTE_P)) {
+            uint64_t next = (va & ~((1ULL << 39) - 1)) + (1ULL << 39);
+            if (next <= va || next >= end)
+                break;
+            va = next;
+            continue;
+        }
+        uint64_t *t3 = tbl(t4[i4]);
+        uint64_t i3 = (va >> 30) & 511;
+        if (!(t3[i3] & PTE_P) || (t3[i3] & PTE_PS)) {
+            uint64_t next = (va & ~((1ULL << 30) - 1)) + (1ULL << 30);
+            if (next <= va || next >= end)
+                break;
+            va = next;
+            continue;
+        }
+        uint64_t *t2 = tbl(t3[i3]);
+        uint64_t i2 = (va >> 21) & 511;
+        if (!(t2[i2] & PTE_P) || (t2[i2] & PTE_PS)) {
+            uint64_t next = (va & ~((1ULL << 21) - 1)) + (1ULL << 21);
+            if (next <= va || next >= end)
+                break;
+            va = next;
+            continue;
+        }
+        uint64_t *t1 = tbl(t2[i2]);
+        uint64_t i1 = (va >> 12) & 511;
+        uint64_t pt_end = (va & ~((1ULL << 21) - 1)) + (1ULL << 21);
+        if (pt_end > end)
+            pt_end = end;
+        for (; va < pt_end; va += PAGE_SIZE, i1++) {
+            uint64_t e = t1[i1];
+            if (!(e & PTE_P))
+                continue;
+            uint64_t frame = e & PTE_ADDR;
+            uint64_t bits = PTE_U;
+            if (e & PTE_SHM) {
+                bits |= PTE_SHM;
+                if (prot & VMA_PROT_WRITE)
+                    bits |= PTE_W;
+            } else if (e & PTE_COW) {
+                bits |= PTE_COW;
+            } else if (prot & VMA_PROT_WRITE) {
+                bits |= PTE_W;
+            }
+            if (!(prot & VMA_PROT_EXEC))
+                bits |= nx;
+            uint64_t ne = frame | bits | PTE_P;
+            if (ne != e) {
+                t1[i1] = ne;
+                changed++;
+                last_va = va;
+            }
+        }
+    }
+    if (changed == 1) {
+        tlb_note_page(pml4, last_va);
+        if (vmm_current() == (pml4 & PTE_ADDR))
+            invlpg(last_va);
+    } else if (changed > 1) {
+        tlb_note(pml4);
+        if (vmm_current() == (pml4 & PTE_ADDR))
+            write_cr3(pml4);
+    }
+}
+
 uint64_t vmm_query(uint64_t pml4, uint64_t va)
 {
     uint64_t *pte = walk(pml4, va, false);

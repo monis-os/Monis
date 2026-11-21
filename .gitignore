@@ -8,5 +8,9 @@ third_party/firefox-langpack/
 third_party/cjk-font/
 third_party/iwlwifi-fw/*.ucode
 third_party/iwlwifi-fw/LICENCE.iwlwifi_firmware
+third_party/mesa-gl/
+third_party/openjdk-21/
+third_party/minecraft-1.18/
+scripts/__pycache__/
 .claude/
 universal.txt

@@ -149,6 +149,32 @@ static bool nav_key(uint8_t code)
     return false;
 }
 
+static int evdev_from_sc(uint8_t code, bool is_e0)
+{
+    if (!is_e0)
+        return (code >= 1 && code <= 0x58) ? (int)code : 0;
+    switch (code) {
+    case 0x1C: return 96;  /* KPENTER */
+    case 0x1D: return 97;  /* RIGHTCTRL */
+    case 0x35: return 98;  /* KPSLASH */
+    case 0x38: return 100; /* RIGHTALT */
+    case 0x47: return 102; /* HOME */
+    case 0x48: return 103; /* UP */
+    case 0x49: return 104; /* PAGEUP */
+    case 0x4B: return 105; /* LEFT */
+    case 0x4D: return 106; /* RIGHT */
+    case 0x4F: return 107; /* END */
+    case 0x50: return 108; /* DOWN */
+    case 0x51: return 109; /* PAGEDOWN */
+    case 0x52: return 110; /* INSERT */
+    case 0x53: return 111; /* DELETE */
+    case 0x5B: return 125; /* LEFTMETA */
+    case 0x5C: return 126; /* RIGHTMETA */
+    case 0x5D: return 127; /* COMPOSE */
+    default:   return 0;
+    }
+}
+
 static void handle_scancode(uint8_t sc)
 {
     if (e1_skip > 0) {
@@ -175,8 +201,8 @@ static void handle_scancode(uint8_t sc)
         e0 = false;
         switch (code) {
         case 0x2A: case 0x36: return;              /* fake shifts around grey keys */
-        case 0x1D: ctrl = !release; return;        /* right Ctrl */
-        case 0x38: altgr = !release; return;       /* right Alt = AltGr */
+        case 0x1D: ctrl = !release; if (gui_active()) gui_app_raw_key(97, !release, event_mods()); return;  /* right Ctrl */
+        case 0x38: altgr = !release; if (gui_active()) gui_app_raw_key(100, !release, event_mods()); return; /* right Alt = AltGr */
         case 0x30: case 0x2E: case 0x20:           /* Volume Up / Volume Down / Mute (WP-228) */
             if (!release)
                 gui_volume_key(code == 0x30 ? 1 : code == 0x2E ? -1 : 0);
@@ -193,13 +219,19 @@ static void handle_scancode(uint8_t sc)
             }
             return;
         }
-        if (release)
+        int ev_e0 = evdev_from_sc(code, true);
+        if (release) {
+            if (ev_e0 && gui_active())
+                gui_app_raw_key(ev_e0, false, event_mods());
             return;
+        }
         if (super_down && gui_active() && (code == 0x4B || code == 0x4D || code == 0x48 || code == 0x50)) {
             gui_snap(code == 0x4B ? 1 : code == 0x4D ? 2 : code == 0x48 ? 3 : 4);
             super_used = true;
             return;
         }
+        if (ev_e0 && gui_active() && !gui_menu_open() && gui_app_raw_key(ev_e0, true, event_mods()))
+            return;
         if (nav_key(code))
             return;
         if (code == 0x1C) {                        /* keypad Enter */
@@ -254,24 +286,38 @@ static void handle_scancode(uint8_t sc)
         }
         if (code == 0x38 && release && gui_active())
             gui_alt_released();
+        if (gui_active())
+            gui_app_raw_key(code, !release, event_mods());
         return;
-    case 0x1D: ctrl = !release; return;
+    case 0x1D:
+        ctrl = !release;
+        if (gui_active())
+            gui_app_raw_key(0x1D, !release, event_mods());
+        return;
     case 0x3A:
         if (!release) {
             caps = !caps;
             set_leds();
             tty_status_tick();
         }
+        if (gui_active())
+            gui_app_raw_key(0x3A, !release, event_mods());
         return;
     case 0x45:
         if (!release) {
             num = !num;
             set_leds();
         }
+        if (gui_active())
+            gui_app_raw_key(0x45, !release, event_mods());
         return;
     }
-    if (release)
+    int ev_base = evdev_from_sc(code, false);
+    if (release) {
+        if (ev_base && gui_active())
+            gui_app_raw_key(ev_base, false, event_mods());
         return;
+    }
 
 
     alt_shift_armed = false;                                        /* another key: not a layout switch */
@@ -296,6 +342,8 @@ static void handle_scancode(uint8_t sc)
             if (code == 0x01) { gui_menu_key(MENU_KEY_ESC); return; }
             if (!num && code >= 0x47 && code <= 0x53) { nav_key(code); return; }
         }
+        if (!gui_menu_open() && ev_base && gui_app_raw_key(ev_base, true, event_mods()))
+            return;
     }
 
     if (code >= 0x3B && code <= 0x44) {

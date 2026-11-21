@@ -103,13 +103,28 @@ static void ctx_text(uint64_t ctx, char *out, size_t n)
 
 static NORETURN void bkl_watchdog(struct cpu *c, uint64_t waited)
 {
-    char buf[256], ctx[48];
+    char buf[384], ctx[48];
     int owner = bkl_owner;
     ctx_text(bkl_owner_ctx, ctx, sizeof ctx);
-    ksnprintf(buf, sizeof buf, "\nBKL WATCHDOG: CPU %d spun %lu ms; owner CPU %d, entered via %s, owner task %d\n",
+    struct task *ot = (owner >= 0 && owner < ncpu_slots) ? cpus[owner].cur : NULL;
+    ksnprintf(buf, sizeof buf,
+              "\nBKL WATCHDOG: CPU %d spun %lu ms; owner CPU %d, entered via %s, owner task %d (%s) a1=%lx a2=%lx a3=%lx mm_lock=%d\n",
               c->id, (unsigned long)(waited / ((uint64_t)cpu.tsc_mhz * 1000)), owner, ctx,
-              (owner >= 0 && cpus[owner].cur) ? cpus[owner].cur->pid : -1);
+              ot ? ot->pid : -1, ot ? ot->name : "?",
+              ot ? (unsigned long)ot->last_a1 : 0UL,
+              ot ? (unsigned long)ot->last_a2 : 0UL,
+              ot ? (unsigned long)ot->last_a3 : 0UL,
+              (ot && ot->mm) ? (int)ot->mm->lock_owner : -1);
     raw_print(buf);
+    for (int i = 0; i < ncpu_slots; i++) {
+        if (!cpus[i].online)
+            continue;
+        struct task *ct = cpus[i].cur;
+        ksnprintf(buf, sizeof buf, "  CPU %d: pid=%d (%s) bkl_d=%u flush=%u idle=%u\n",
+                  i, ct ? ct->pid : -1, ct ? ct->name : "?",
+                  cpus[i].bkl_depth, cpus[i].flush_pending, cpus[i].idle_flag);
+        raw_print(buf);
+    }
     panic("BKL watchdog: CPU %d waited more than %lu ms; held by CPU %d (%s)", c->id, (unsigned long)watch_ms, owner, ctx);
 }
 

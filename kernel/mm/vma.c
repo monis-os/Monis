@@ -97,11 +97,7 @@ int vma_split(struct task *t, uint64_t addr)
 
 static void vma_unmap_pages(struct task *t, uint64_t start, uint64_t end)
 {
-    for (uint64_t va = start; va < end; va += PAGE_SIZE) {
-        uint64_t f = vmm_unmap(t->mm->pml4, va);
-        if (f)
-            page_unref(f);
-    }
+    vmm_unmap_range(t->mm->pml4, start, end);
 }
 
 /* Splits at both ends, then unlinks and frees every VMA (or VMA remnant) fully
@@ -180,7 +176,6 @@ int vma_protect(struct task *t, uint64_t start, uint64_t end, uint32_t prot)
     vma_split(t, start);
     vma_split(t, end);
     bool any = false;
-    uint64_t nx = vmm_nx();
     for (struct vma *v = t->mm->vmas; v; v = v->next) {
         if (v->start >= end || v->end <= start)
             continue;
@@ -188,25 +183,7 @@ int vma_protect(struct task *t, uint64_t start, uint64_t end, uint32_t prot)
             continue;   /* only whole VMAs after the split above are touched */
         any = true;
         v->prot = prot;
-        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE) {
-            uint64_t e = vmm_query(t->mm->pml4, va);
-            if (!(e & PTE_P))
-                continue;
-            uint64_t flags = e & PTE_ADDR;
-            uint64_t bits = PTE_U;
-            if (e & PTE_SHM) {
-                bits |= PTE_SHM;
-                if (prot & VMA_PROT_WRITE)
-                    bits |= PTE_W;
-            } else if (e & PTE_COW) {
-                bits |= PTE_COW;                 /* stays read-only; COW resolves against the new prot */
-            } else if (prot & VMA_PROT_WRITE) {
-                bits |= PTE_W;
-            }
-            if (!(prot & VMA_PROT_EXEC))
-                bits |= nx;
-            vmm_map(t->mm->pml4, va, flags, bits);
-        }
+        vmm_protect_range(t->mm->pml4, v->start, v->end, prot);
     }
     mm_unlock(t->mm, fl);
     return any ? 0 : -1;
@@ -233,30 +210,41 @@ void vma_heap_sync(struct task *t, uint64_t start, uint64_t new_end)
 }
 
 /* Top-down placement for mmap() with no hint: the highest gap of `len` bytes
- * strictly below `below`, page-aligned. Small VMA counts make an O(n log n)
- * scan-and-sort unnecessary; walk candidate addresses against the sorted list. */
+ * strictly below `below`, page-aligned. Since t->mm->vmas is sorted ascending
+ * and non-overlapping, a single O(N) forward scan tracks the highest fitting
+ * gap below `below` (replaces an O(N^2) scan that stalled >2s under OpenJDK/LLVM
+ * when a process accumulated thousands of VMAs). */
 uint64_t vma_find_gap_topdown(struct task *t, uint64_t below, uint64_t len)
 {
+    if (!len || len > below)
+        return 0;
     uint64_t fl = mm_lock(t->mm);
-    uint64_t candidate = ALIGN_DOWN(below - len, PAGE_SIZE);
-    for (;;) {
-        struct vma *hit = NULL;
-        for (struct vma *v = t->mm->vmas; v; v = v->next) {
-            if (candidate < v->end && candidate + len > v->start) {
-                hit = v;
-                break;
+    uint64_t best = 0;
+    uint64_t prev_end = PAGE_SIZE;
+
+    for (struct vma *v = t->mm->vmas; v; v = v->next) {
+        if (v->start >= below)
+            break;
+        if (v->start > prev_end) {
+            uint64_t gap_hi = v->start < below ? v->start : below;
+            if (gap_hi > prev_end && gap_hi - prev_end >= len) {
+                uint64_t cand = ALIGN_DOWN(gap_hi - len, PAGE_SIZE);
+                if (cand >= prev_end)
+                    best = cand;
             }
         }
-        if (!hit) {
-            mm_unlock(t->mm, fl);
-            return candidate;
-        }
-        if (hit->start < PAGE_SIZE || hit->start - PAGE_SIZE < len) {
-            mm_unlock(t->mm, fl);
-            return 0;                    /* out of address space */
-        }
-        candidate = ALIGN_DOWN(hit->start - len, PAGE_SIZE);
+        if (v->end > prev_end)
+            prev_end = v->end;
+        if (prev_end >= below)
+            break;
     }
+    if (prev_end < below && below - prev_end >= len) {
+        uint64_t cand = ALIGN_DOWN(below - len, PAGE_SIZE);
+        if (cand >= prev_end)
+            best = cand;
+    }
+    mm_unlock(t->mm, fl);
+    return best;
 }
 
 /* WP-300: lock-free (no-BKL) fast path for user-mode page faults under t->mm->lock.

@@ -217,6 +217,11 @@ bool vdso_fast_syscall(struct regs *r)
         r->rax = b;
         break;
     }
+    case 24:                            /* sched_yield(): lock-free no-op when local CPU has no queued task */
+        if (__atomic_load_n(&c->rq.count, __ATOMIC_RELAXED) > 0)
+            return false;
+        r->rax = 0;
+        break;
     case 39:                            /* getpid() */
         r->rax = (uint64_t)t->tgid;
         break;

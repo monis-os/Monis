@@ -257,7 +257,7 @@ struct linux_rt_sigframe {
     uint64_t pretcode;
     struct linux_siginfo info;
     struct linux_ucontext uc;
-    uint8_t fpstate[512] __attribute__((aligned(16)));
+    uint8_t fpstate[1024] __attribute__((aligned(16)));
 };
 
 #define LINUX_SYS_rt_sigreturn    15

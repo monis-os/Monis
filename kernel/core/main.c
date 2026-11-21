@@ -206,7 +206,8 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
     boot_ok("GDT, TSS and IDT loaded");
 
     cpu_init();
-    boot_ok("CPU: %s, NX %s, SSE enabled", cpu.brand, cpu.nx ? "on" : "off");
+    boot_ok("CPU: %s, NX %s, %s enabled", cpu.brand, cpu.nx ? "on" : "off",
+            cpu.avx2 ? "AVX2+XSAVE" : cpu.avx ? "AVX+XSAVE" : "SSE");
 
     pmm_init();
     boot_ok("Memory: %lu MiB usable, %lu MiB free",

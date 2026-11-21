@@ -15,7 +15,7 @@
 
 void gui_process_exit(int pid);   /* gui.c (its header clashes with struct image) */
 
-#define MAX_ARGS 32
+#define MAX_ARGS 128
 
 static int next_pid = 1;
 
@@ -68,7 +68,7 @@ static struct task *task_alloc(const char *name)
     t->tgid = t->pid;            /* a fresh thread group of one; clone(CLONE_THREAD) overrides this */
     t->sigaltstack_flags = LINUX_SS_DISABLE;
     strlcpy(t->name, name, sizeof t->name);
-    memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
+    memcpy(task_fpu(t), fpu_default_state, FPU_STATE_SIZE);
     t->start_tick = timer_ticks();
     t->cpu_affinity = ~0ULL;
     t->rq_cpu = -1;
@@ -149,7 +149,7 @@ struct task *kthread_create(int (*threadfn)(void *data), void *data, const char 
     t->cpu_affinity = ~0ULL;
     t->sigaltstack_flags = LINUX_SS_DISABLE;
     strlcpy(t->name, name, sizeof t->name);
-    memcpy(t->fpu, fpu_default_state, sizeof t->fpu);
+    memcpy(task_fpu(t), fpu_default_state, FPU_STATE_SIZE);
     t->start_tick = timer_ticks();
     t->mm = NULL;
     t->tf = NULL;
@@ -758,7 +758,7 @@ int proc_fork(void)
         task_free(c);
         return -ENOMEM;
     }
-    fpu_save(c->fpu);                    /* the parent's live FPU state */
+    fpu_save(task_fpu(c));                    /* the parent's live FPU state */
     *c->tf = *p->tf;
     c->tf->rax = 0;                      /* fork() returns 0 in the child */
     if (p->sighand) {
@@ -877,7 +877,7 @@ int proc_clone(uint64_t flags, uint64_t newsp, uint64_t parent_tidptr, uint64_t 
     c->fs_base = (flags & LINUX_CLONE_SETTLS) ? tls : p->fs_base;
     c->gs_base = p->gs_base;
 
-    fpu_save(c->fpu);                    /* the parent's live FPU state */
+    fpu_save(task_fpu(c));                    /* the parent's live FPU state */
     *c->tf = *p->tf;
     c->tf->rax = 0;                      /* clone() returns 0 in the child */
     if (newsp)
@@ -951,10 +951,11 @@ int proc_exec(const char *path, char *const argv[], int argc, char *const envp[]
     if (strrchr(path, '/') && !strcmp(strrchr(path, '/') + 1, "firefox"))
         kprintf("EXEC: %s at %lu ms\n", path, (unsigned long)timer_ticks());   /* WP-226: time to first window */
     if (img.personality == PERS_LINUX && argc > 1)
-        kprintf("lxexec: pid %d %s %s %s %s %s\n", current->pid, path, argv[1], argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "", argc > 4 ? argv[4] : "");
+        kprintf("lxexec: pid %d %s (argc=%d) %.48s %.48s\n", current->pid, path, argc,
+                argv[1], argc > 2 ? argv[2] : "");
     set_user_entry(current->tf, &img);
-    memcpy(current->fpu, fpu_default_state, sizeof current->fpu);
-    fpu_restore(current->fpu);
+    memcpy(task_fpu(current), fpu_default_state, FPU_STATE_SIZE);
+    fpu_restore(task_fpu(current));
     /* Wakes a CLONE_VFORK parent blocked in sleep_on(this task) (proc_clone);
      * a no-op unless one actually is (WP-195). */
     wakeup(current);

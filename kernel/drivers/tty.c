@@ -11,6 +11,7 @@
 #include "mm.h"
 #include "lib.h"
 #include "arch.h"
+#include "smp.h"
 
 #define NTTY 16
 
@@ -282,7 +283,21 @@ ssize_t tty_write(struct file *f, const void *buf, size_t n)
     struct tty *t = cur_tty();
     if (t->term)
         term_write(t->term, buf, n);
-    serial_write(buf, n);
+    /* Drop the BKL across COM1 UART polling in bounded chunks so large stdout
+     * writes (e.g. JVM stack traces) never starve other CPUs or trip BKL watchdog. */
+    const char *src = (const char *)buf;
+    size_t off = 0;
+    while (off < n) {
+        char kbuf[256];
+        size_t chunk = n - off;
+        if (chunk > sizeof kbuf)
+            chunk = sizeof kbuf;
+        memcpy(kbuf, src + off, chunk);
+        uint32_t d = bkl_drop();
+        serial_write(kbuf, chunk);
+        bkl_retake(d);
+        off += chunk;
+    }
     return (ssize_t)n;
 }
 

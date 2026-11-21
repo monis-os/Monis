@@ -412,7 +412,8 @@ static void intel_backlight_init(void)
     }
     struct pci_dev d = { 0, 2, 0, 0, 0, 0, 0, 0, NULL };
     uint32_t id = pci_read32(&d, 0);
-    if ((id & 0xFFFF) == 0x8086) {
+    uint32_t cls = pci_read32(&d, 0x08);
+    if ((id & 0xFFFF) == 0x8086 && ((cls >> 24) & 0xFF) == 0x03) {
         uint64_t bar = pci_bar(&d, 0);
         uint64_t sz = pci_bar_size(&d, 0);
         if (bar) {
@@ -477,13 +478,16 @@ static void fb_copy_line_wc(uint8_t *dst, const uint32_t *src, size_t n)
         memcpy(dst, src, n);
 }
 
-void fb_blit(struct rect r)
+void fb_blit_src(const uint32_t *src_base, int src_stride, int sx, int sy, struct rect r)
 {
-    if (!present || !back.px)
+    if (!present || !src_base)
         return;
-    r = rect_intersect(r, (struct rect){ 0, 0, (int)width, (int)height });
-    if (rect_empty(r))
+    struct rect clipped = rect_intersect(r, (struct rect){ 0, 0, (int)width, (int)height });
+    if (rect_empty(clipped))
         return;
+    sx += clipped.x - r.x;
+    sy += clipped.y - r.y;
+    r = clipped;
     int b_lvl = fb_brightness;
     if (b_lvl < 150) b_lvl = 150;
     if (b_lvl > 1000) b_lvl = 1000;
@@ -494,9 +498,9 @@ void fb_blit(struct rect r)
     uint32_t b_q8 = (uint32_t)b_lvl * 256 / 1000;
     static uint32_t dim_row[4096];
     uint64_t t0 = rdtsc();
-    for (int y = r.y; y < r.y + r.h; y++) {
-        const uint32_t *src = back.px + (size_t)y * back.stride + r.x;
-        uint8_t *dst = front + (size_t)y * pitch + (size_t)r.x * bytespp;
+    for (int y = 0; y < r.h; y++) {
+        const uint32_t *src = src_base + (size_t)(sy + y) * src_stride + sx;
+        uint8_t *dst = front + (size_t)(r.y + y) * pitch + (size_t)r.x * bytespp;
         if (std32) {
             if (!sw_dim) {
                 fb_copy_line_wc(dst, src, (size_t)r.w * 4);
@@ -531,4 +535,11 @@ void fb_blit(struct rect r)
         }
     }
     prof_blit(rdtsc() - t0, (uint64_t)r.w * r.h * bytespp);
+}
+
+void fb_blit(struct rect r)
+{
+    if (!present || !back.px)
+        return;
+    fb_blit_src(back.px, back.stride, r.x, r.y, r);
 }

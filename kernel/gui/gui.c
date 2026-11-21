@@ -13,6 +13,7 @@
 #include "mm.h"
 #include "lib.h"
 #include "arch.h"
+#include "smp.h"
 #include "persist.h"
 #include "fs.h"
 #include "net.h"
@@ -115,6 +116,7 @@ struct gwin {
     uint64_t anim_t0;
     struct surface layer;
     bool presented;                  /* WIN_APP: has the owning app ever presented a frame? */
+    int present_busy;                /* >0 while content.px is being copied/blitted outside the BKL */
     int owner_pid;                   /* GUI programs */
     uint32_t flags;
     struct win_event evq[EVQ];
@@ -123,6 +125,10 @@ struct gwin {
     int min_w, min_h;                 /* WINCTL_SET_MIN: client size, 0 = default */
     bool dmin;                        /* minimised by Super+D */
     bool borderless;                  /* WP-227: client-side decorations, no Rail title bar */
+    bool raw_keys;                    /* WINCTL_RAW_KEYS: deliver WEV_RAW_KEY press/release */
+    bool pointer_locked;              /* WINCTL_POINTER_LOCK: hide cursor, send WEV_MOUSE_REL */
+    bool fullscreen, fs_borderless;   /* WINCTL_FULLSCREEN: borderless full screen (0,0,W,H) */
+    int fs_x, fs_y, fs_w, fs_h;
     char appid[32];                   /* WP-227: Wayland app id (WINCTL_SET_APP_ID) */
 };
 
@@ -153,6 +159,7 @@ static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run ti
     [APP_MINES]    = { N_("Mines"),          "/bin/mines",      NULL, NULL, ICON_MINES,    true,  false, ACCENT_GAMES_MINES },
     [APP_SOLITAIRE] = { N_("Solitaire"),     "/bin/solitaire",  NULL, NULL, ICON_CARDS,    true,  false, ACCENT_GAMES_CARDS },
     [APP_2048]     = { N_("2048"),           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
+    [APP_MINECRAFT] = { N_("Minecraft"),     "/bin/minecraft",  NULL, NULL, ICON_TILES2048, true, true,  0x4ADE80 },
     [APP_LINUX]    = { N_("Linux app"),      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
 
@@ -675,13 +682,21 @@ static void push_event(struct gwin *w, const struct win_event *ev)
             return;
         }
     }
+    if (ev->type == WEV_MOUSE_REL && w->evn) {
+        struct win_event *last = &w->evq[(w->evh + w->evn - 1) % EVQ];
+        if (last->type == WEV_MOUSE_REL) {
+            last->x += ev->x;
+            last->y += ev->y;
+            return;
+        }
+    }
     if (w->evn == EVQ) {
         w->evh = (w->evh + 1) % EVQ;
         w->evn--;
     }
     w->evq[(w->evh + w->evn) % EVQ] = *ev;
     w->evn++;
-    wakeup(w);
+    wakeup_exact(w);
 }
 
 static void push_simple(struct gwin *w, uint32_t type, int x, int y)
@@ -698,6 +713,8 @@ static void push_simple(struct gwin *w, uint32_t type, int x, int y)
 
 static bool app_resize(struct gwin *w, int cw, int ch)
 {
+    while (w->present_busy > 0)
+        sleep_on(&w->present_busy);
     uint32_t *px = kmalloc((size_t)cw * ch * 4);
     if (!px)
         return false;
@@ -721,6 +738,8 @@ static bool app_resize(struct gwin *w, int cw, int ch)
 static void win_destroy(int wi)
 {
     struct gwin *w = &wins[wi];
+    while (w->used && w->present_busy > 0)
+        sleep_on(&w->present_busy);
     if (!w->used)
         return;
     add_damage(anim_area(w));
@@ -951,6 +970,8 @@ static void pretty_appid(char *out, size_t cap, const char *id)
  * distinct unknown id with a prettified name, else the generic "Linux app" */
 static int app_for_id(const char *id)
 {
+    if (streq_ci(id, "minecraft"))
+        return APP_MINECRAFT;
     for (int i = 0; i < APP_COUNT; i++) {
         const char *path = apps[i].path;
         if (!path || strncmp(path, "/linux/", 7) != 0)
@@ -1142,7 +1163,7 @@ static int launch_app(int app, const char *arg)
             else
                 launch_q[launch_qt].arg[0] = 0;
             launch_qt = next;
-            wakeup(&gui_launch_chan);
+            wakeup_exact(&gui_launch_chan);
         }
         return 0;
     }
@@ -1488,7 +1509,7 @@ static void launch_terminal_cmd(const char *cmd)
             launch_q[launch_qt].has_arg = true;
             strlcpy(launch_q[launch_qt].arg, cmd, sizeof launch_q[launch_qt].arg);
             launch_qt = next;
-            wakeup(&gui_launch_chan);
+            wakeup_exact(&gui_launch_chan);
         }
         return;
     }
@@ -1631,7 +1652,7 @@ void gui_menu_char(uint32_t cp)
 #define KMENU_ANIM_MS 120
 
 #define CINNAMON_W 330
-#define CINNAMON_H 430
+#define CINNAMON_H 482
 #define CINNAMON_ACTION_W 44
 #define CINNAMON_SEARCH_H 32
 #define CINNAMON_ROW_H 52
@@ -1649,6 +1670,7 @@ struct cinnamon_app_def {
 
 static const struct cinnamon_app_def cinnamon_apps[] = {
     { N_("Firefox"),               N_("Web Browser"),             ICON_BROWSER,  APP_FIREFOX,   NULL },
+    { N_("Minecraft"),             N_("3D Block Sandbox Game"),   ICON_TILES2048, APP_MINECRAFT, NULL },
     { N_("Terminal"),              N_("Command Shell"),          ICON_TERMINAL, APP_TERMINAL,  NULL },
     { N_("Text Editor"),           N_("Notes and documents"),     ICON_EDITOR,   APP_NOTES,     NULL },
     { N_("Calculator"),            N_("Basic & scientific math"), ICON_CALC,     APP_CALC,      NULL },
@@ -2004,7 +2026,10 @@ static void draw_kmenu(struct surface *s)
             gfx_rrect(s, r.x, r.y, r.w, r.h, 6, RAISED_BG, a);
             gfx_fill(s, r.x + 1, r.y + 6, 3, r.h - 12, ACCENT);
         }
-        gfx_image_tint(s, r.x + 10, r.y + (r.h - 24) / 2, &icons[app->icon][ICON_40], is_sel ? ACCENT : TEXT_HI, a);
+        if (app->app_id >= 0 && app->app_id < APP_ALL && apps[app->app_id].cimg)
+            draw_app_glyph(s, app->app_id, r.x + 10, r.y + (r.h - 24) / 2, ICON_40, is_sel ? ACCENT : TEXT_HI, a);
+        else
+            gfx_image_tint(s, r.x + 10, r.y + (r.h - 24) / 2, &icons[app->icon][ICON_40], is_sel ? ACCENT : TEXT_HI, a);
         text_draw_a(s, r.x + 44, r.y + 6, &font_ui_bold, T(app->title), is_sel ? TEXT_HI : 0xEDEDED, a);
         text_draw_a(s, r.x + 44, r.y + 24, &font_ui, T(app->desc), is_sel ? 0xCBD5E1 : TEXT_DIM, a);
     }
@@ -3496,31 +3521,62 @@ static void compose_inner(struct rect r)
         struct gwin *tw = &wins[zorder[nz - 1]];
         if (!any_toast && shown(tw) && !tw->anim && !tw->closing &&
             (tw->kind != WIN_APP || tw->presented) &&
-            rect_empty(rect_intersect(r, rail_rect()))) {
+            (tw->fullscreen || rect_empty(rect_intersect(r, rail_rect())))) {
             int th = title_h(tw);
-            int pad = tw->maximized ? 0 : (RADIUS + 2);
+            int bpad = (tw->maximized || tw->fullscreen) ? 0 : (RADIUS + 1);
+            int spad = (tw->maximized || tw->fullscreen) ? 0 : 1;
             struct rect opaque = {
-                tw->x + pad,
-                tw->y + th + (tw->borderless ? pad : 0),
-                tw->w - 2 * pad,
-                tw->h - th - (tw->borderless ? 2 * pad : pad)
+                tw->x + spad,
+                tw->y + th + (tw->borderless ? bpad : 0),
+                tw->w - 2 * spad,
+                tw->h - th - (tw->borderless ? 2 * bpad : bpad)
             };
-            if (opaque.w > 0 && opaque.h > 0 &&
+            struct rect client = { tw->x, tw->y + th, tw->w, tw->h - th };
+            bool full_inside = opaque.w > 0 && opaque.h > 0 &&
                 r.x >= opaque.x && r.y >= opaque.y &&
                 r.x + r.w <= opaque.x + opaque.w &&
-                r.y + r.h <= opaque.y + opaque.h) {
-                int sx = r.x - tw->x;
-                int sy = r.y - (tw->y + th);
-                for (int y = 0; y < r.h; y++)
-                    memcpy(&back->px[(size_t)(r.y + y) * back->stride + r.x],
-                           &tw->content.px[(size_t)(sy + y) * tw->content.stride + sx],
-                           (size_t)r.w * 4);
-                struct rect cr = cursor_rect();
-                if (!rect_empty(rect_intersect(cr, r)))
-                    gfx_image(back, cr.x, cr.y, cursor_img(), 255);
-                back->clip = (struct rect){ 0, 0, W, H };
-                fb_blit(r);
-                return;
+                r.y + r.h <= opaque.y + opaque.h;
+            bool client_only = !full_inside && !tw->borderless && opaque.w > 0 && opaque.h > 0 &&
+                r.x >= client.x && r.y >= client.y &&
+                r.x + r.w <= client.x + client.w &&
+                r.y + r.h <= client.y + client.h;
+            if (full_inside || client_only) {
+                struct rect fast = full_inside ? r : rect_intersect(r, opaque);
+                if (!rect_empty(fast)) {
+                    int sx = fast.x - tw->x;
+                    int sy = fast.y - (tw->y + th);
+                    struct rect cr = cursor_rect();
+                    bool need_cursor = !tw->pointer_locked && !rect_empty(rect_intersect(cr, fast));
+                    if (!need_cursor) {
+                        /* Zero-copy direct Write-Combining blit straight to VRAM outside the BKL! */
+                        const uint32_t *spx = tw->content.px;
+                        int sstride = tw->content.stride;
+                        tw->present_busy++;
+                        uint32_t d = bkl_drop();
+                        fb_blit_src(spx, sstride, sx, sy, fast);
+                        bkl_retake(d);
+                        tw->present_busy--;
+                        if (!tw->present_busy)
+                            wakeup_exact(&tw->present_busy);
+                    } else {
+                        for (int y = 0; y < fast.h; y++)
+                            memcpy(&back->px[(size_t)(fast.y + y) * back->stride + fast.x],
+                                   &tw->content.px[(size_t)(sy + y) * tw->content.stride + sx],
+                                   (size_t)fast.w * 4);
+                        gfx_image(back, cr.x, cr.y, cursor_img(), 255);
+                        uint32_t d = bkl_drop();
+                        fb_blit(fast);
+                        bkl_retake(d);
+                    }
+                }
+                if (full_inside || r.y + r.h <= opaque.y + opaque.h) {
+                    back->clip = (struct rect){ 0, 0, W, H };
+                    return;
+                }
+                /* Only composite the tiny bottom rounded-corner strip (<= RADIUS+1 px tall). */
+                int bot_y = opaque.y + opaque.h;
+                r = (struct rect){ r.x, bot_y, r.w, (r.y + r.h) - bot_y };
+                back->clip = r;
             }
         }
     }
@@ -3560,7 +3616,10 @@ static void compose_inner(struct rect r)
         gfx_rrect(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 46);
         gfx_rrect_outline(back, sr.x, sr.y, sr.w, sr.h, RADIUS, ACCENT, 200);
     }
-    draw_rail(back);
+    int foc_i = focused();
+    bool fs_top = foc_i >= 0 && wins[foc_i].fullscreen && shown(&wins[foc_i]);
+    if (!fs_top)
+        draw_rail(back);
     if (status_open || status_closing)
         draw_status_sheet(back);
     if (cmdbar_open || cmdbar_closing)
@@ -3571,8 +3630,10 @@ static void compose_inner(struct rect r)
     draw_alttab(back);
     if (shutdown_dialog_active)
         draw_shutdown_dialog(back);
-    struct rect cr = cursor_rect();
-    gfx_image(back, cr.x, cr.y, cursor_img(), 255);
+    if (!(foc_i >= 0 && wins[foc_i].pointer_locked && !gui_menu_open())) {
+        struct rect cr = cursor_rect();
+        gfx_image(back, cr.x, cr.y, cursor_img(), 255);
+    }
     back->clip = (struct rect){ 0, 0, W, H };
     fb_blit(r);
 }
@@ -3997,6 +4058,23 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         }
         return;
     }
+    /* Pointer-locked gaming mode (zwp_pointer_constraints_v1 / zwp_relative_pointer_v1):
+     * keep cursor hidden and deliver unclamped relative deltas + button transitions directly. */
+    if (!gui_menu_open()) {
+        int f = focused();
+        if (f >= 0 && wins[f].kind == WIN_APP && wins[f].pointer_locked) {
+            struct gwin *w = &wins[f];
+            uint8_t prev_b = mbuttons;
+            mbuttons = buttons;
+            if (dx || dy)
+                push_simple(w, WEV_MOUSE_REL, dx, dy);
+            if ((buttons & ~prev_b) != 0)
+                push_simple(w, WEV_MOUSE_DOWN, mx - w->x, my - w->y - title_h(w));
+            if ((prev_b & ~buttons) != 0)
+                push_simple(w, WEV_MOUSE_UP, mx - w->x, my - w->y - title_h(w));
+            return;
+        }
+    }
     add_damage(cursor_rect());
     mx = clampi(mx + dx, 0, W - 1);
     my = clampi(my + dy, 0, H - 1);
@@ -4054,12 +4132,21 @@ void gui_mouse(int dx, int dy, uint8_t buttons)
         release();
     if (rdown && !was_rdown)
         rclick();
+    else if (!rdown && was_rdown) {
+        struct target t = hit_test(mx, my);
+        if (t.kind == T_WIN && t.part == P_CLIENT && wins[t.index].kind == WIN_APP && wins[t.index].raw_keys)
+            push_simple(&wins[t.index], WEV_MOUSE_UP, mx - wins[t.index].x, my - wins[t.index].y - title_h(&wins[t.index]));
+    }
     if (mdown && !was_mdown && !cmdbar_open && !alttab_open) {
         struct target t = hit_test(mx, my);
         if (t.kind == T_WIN && t.part == P_CLIENT && wins[t.index].kind == WIN_APP) {
             focus(t.index);
-            push_simple(&wins[t.index], WEV_MIDDLE, mx - wins[t.index].x, my - wins[t.index].y - TITLE_H);
+            push_simple(&wins[t.index], WEV_MIDDLE, mx - wins[t.index].x, my - wins[t.index].y - title_h(&wins[t.index]));
         }
+    } else if (!mdown && was_mdown) {
+        struct target t = hit_test(mx, my);
+        if (t.kind == T_WIN && t.part == P_CLIENT && wins[t.index].kind == WIN_APP && wins[t.index].raw_keys)
+            push_simple(&wins[t.index], WEV_MOUSE_UP, mx - wins[t.index].x, my - wins[t.index].y - title_h(&wins[t.index]));
     }
 }
 
@@ -4268,6 +4355,7 @@ void gui_init(void)
     if (!wallpaper)
         return;
     apps[APP_FIREFOX].cimg = app_icon_find("firefox");
+    apps[APP_MINECRAFT].cimg = app_icon_find("minecraft");
     build_wallpaper();
     mx = rail_w() + 40;
     my = H / 2;
@@ -4309,7 +4397,9 @@ static int gui_thread_worker(void *arg)
         gui_tick();
         if (launch_qh != launch_qt)
             continue;
-        current->wake_tick = timer_ticks() + 16;    /* ~60 FPS rate limiting, wakes immediately on launch */
+        uint64_t now_t = timer_ticks();
+        uint64_t next_t = last_frame + FRAME_MS;
+        current->wake_tick = next_t > now_t ? next_t : now_t + 1;    /* exact 60 FPS cadence, wakes immediately on launch/present */
         sleep_on(&gui_launch_chan);
         current->wake_tick = 0;
     }
@@ -4397,8 +4487,19 @@ int gui_app_present(int id, const struct win_blit *b)
                                    (struct rect){ 0, 0, w->content.w, w->content.h });
     if (rect_empty(r))
         return 0;
+    uint32_t *dst = w->content.px;
+    int dstride = w->content.stride;
+    w->present_busy++;
+    uint32_t d = bkl_drop();
     for (int y = r.y; y < r.y + r.h; y++)
-        memcpy(&w->content.px[y * w->content.stride + r.x], b->pixels + (size_t)y * b->stride + r.x, (size_t)r.w * 4);
+        memcpy(&dst[(size_t)y * dstride + r.x], b->pixels + (size_t)y * b->stride + r.x, (size_t)r.w * 4);
+    bkl_retake(d);
+    w->present_busy--;
+    if (!w->present_busy)
+        wakeup_exact(&w->present_busy);
+    w = app_win(id);
+    if (!w)
+        return -EBADF;
     if (!w->presented && hot.kind == T_WIN && hot.index == id - 1 && hot.part == P_CLIENT) {
         add_damage(cursor_rect());
         cursor_shape = w->cursor;
@@ -4408,7 +4509,7 @@ int gui_app_present(int id, const struct win_blit *b)
     if (shown(w)) {
         add_damage((struct rect){ w->x + r.x, w->y + title_h(w) + r.y, r.w, r.h });
         if (kcompositor_task && timer_ticks() - last_frame >= FRAME_MS)
-            wakeup(&gui_launch_chan);
+            wakeup_exact(&gui_launch_chan);
     }
     return 0;
 }
@@ -4489,8 +4590,26 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     if (op == WINCTL_WALLPAPER) {
         if (arg >= WALLPAPER_COUNT)
             return -EINVAL;
-        wallpaper_preset = (int)arg;
-        build_wallpaper();
+        if ((int)arg == wallpaper_preset && wallpaper)
+            return 0;
+        int rw = W, rh = H, preset = (int)arg;
+        uint32_t *tmp = kmalloc((size_t)rw * rh * 4);
+        if (tmp) {
+            uint32_t d = bkl_drop();
+            wallpaper_render(tmp, rw, rh, preset);
+            bkl_retake(d);
+            if (!active || W != rw || H != rh) {
+                kfree(tmp);
+                return active ? 0 : -ENODEV;
+            }
+            if (wallpaper)
+                kfree(wallpaper);
+            wallpaper = tmp;
+            wallpaper_preset = preset;
+        } else {
+            wallpaper_preset = preset;
+            build_wallpaper();
+        }
         add_damage((struct rect){ 0, 0, W, H });
         return 0;
     }
@@ -4516,6 +4635,14 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         uint32_t *new_wp = kmalloc((size_t)nw * nh * 4);
         if (!new_wp)
             return -ENOMEM;
+        int preset = wallpaper_preset;
+        uint32_t d = bkl_drop();
+        wallpaper_render(new_wp, nw, nh, preset);
+        bkl_retake(d);
+        if (!active) {
+            kfree(new_wp);
+            return -ENODEV;
+        }
         if (fb_set_resolution(nw, nh) < 0) {
             kfree(new_wp);
             return -EIO;
@@ -4528,7 +4655,8 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         H = back->h;
         mx = clampi(mx, 0, W - 1);
         my = clampi(my, 0, H - 1);
-        build_wallpaper();
+        if (W != nw || H != nh || wallpaper_preset != preset)
+            build_wallpaper();
         int rw = rail_w();
         for (int i = 0; i < MAXWIN; i++) {
             struct gwin *win = &wins[i];
@@ -4588,6 +4716,8 @@ int gui_app_ctl(int id, int op, uint64_t arg)
     switch (op) {
     case WINCTL_SET_TITLE:
         strlcpy(w->title, (const char *)arg, sizeof w->title);
+        if (!w->appid[0] && strstr(w->title, "Minecraft"))
+            set_appid(w, "minecraft");
         add_damage((struct rect){ w->x, w->y, w->w, TITLE_H });
         add_damage(rail_rect());
         return 0;
@@ -4643,6 +4773,31 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         if (!w->minimized)
             minimize(id - 1);
         return 0;
+    case WINCTL_POINTER_LOCK:
+        w->pointer_locked = (arg != 0);
+        add_damage(cursor_rect());
+        return 0;
+    case WINCTL_RAW_KEYS:
+        w->raw_keys = (arg != 0);
+        return 0;
+    case WINCTL_FULLSCREEN:
+        if (arg != 0 && !w->fullscreen) {
+            w->fs_x = w->x; w->fs_y = w->y; w->fs_w = w->w; w->fs_h = w->h;
+            w->fs_borderless = w->borderless;
+            w->fullscreen = true;
+            w->borderless = true;
+            w->maximized = false;
+            set_geometry(id - 1, 0, 0, W, H);
+            add_damage((struct rect){ 0, 0, W, H });
+        } else if (arg == 0 && w->fullscreen) {
+            w->fullscreen = false;
+            w->borderless = w->fs_borderless;
+            set_geometry(id - 1, w->fs_x, w->fs_y, w->fs_w, w->fs_h);
+            add_damage((struct rect){ 0, 0, W, H });
+        } else {
+            push_state_event(w);
+        }
+        return 0;
     }
     return -EINVAL;
 }
@@ -4676,6 +4831,24 @@ void gui_notify(const char *title, const char *body, uint32_t accent)
     gui_notify_sound(title, body, accent, SND_NOTIFY);
 }
 
+bool gui_app_raw_key(int evdev_code, bool pressed, uint32_t mods)
+{
+    if (!active || boot.state || locked || gui_menu_open())
+        return false;
+    int f = focused();
+    if (f < 0 || wins[f].kind != WIN_APP || !wins[f].raw_keys)
+        return false;
+    struct win_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = WEV_RAW_KEY;
+    ev.key = evdev_code;
+    ev.buttons = pressed ? 1u : 0u;
+    ev.layout = (uint32_t)keyboard_get_keymap();
+    ev.mods = mods;
+    push_event(&wins[f], &ev);
+    return true;
+}
+
 void gui_app_key(int key, uint32_t mods)
 {
     if (boot.state)
@@ -4689,7 +4862,7 @@ void gui_app_key(int key, uint32_t mods)
         return;
     }
     int f = focused();
-    if (f < 0 || wins[f].kind != WIN_APP)
+    if (f < 0 || wins[f].kind != WIN_APP || wins[f].raw_keys)
         return;
     struct win_event ev;
     memset(&ev, 0, sizeof ev);
@@ -4712,7 +4885,7 @@ void gui_app_char(uint32_t cp, uint32_t mods)
         return;
     }
     int f = focused();
-    if (f < 0 || wins[f].kind != WIN_APP)
+    if (f < 0 || wins[f].kind != WIN_APP || wins[f].raw_keys)
         return;
     struct win_event ev;
     memset(&ev, 0, sizeof ev);
@@ -4741,10 +4914,17 @@ void gui_app_seq(const char *seq, uint32_t mods)
 
 void gui_wheel(int dz)
 {
-    if (!active || hot.kind != T_WIN)
+    if (!active)
         return;
-    struct gwin *w = &wins[hot.index];
-    if (!w->used || w->closing)
+    struct gwin *w = NULL;
+    int f = focused();
+    if (!gui_menu_open() && f >= 0 && wins[f].used && !wins[f].closing &&
+        wins[f].kind == WIN_APP && wins[f].pointer_locked) {
+        w = &wins[f];
+    } else if (hot.kind == T_WIN) {
+        w = &wins[hot.index];
+    }
+    if (!w || !w->used || w->closing)
         return;
     if (w->kind == WIN_APP) {
         struct win_event ev;

@@ -216,8 +216,8 @@ static void deliver_to_handler(struct task *t, struct regs *r, int sig, struct k
     mc->cs = (uint16_t)r->cs; mc->ss_pad = (uint16_t)r->ss;
     mc->err = r->err; mc->trapno = r->int_no; mc->oldmask = t->sig_blocked;
     mc->cr2 = si->addr;
-    fpu_save(t->fpu);
-    memcpy(f->fpstate, t->fpu, sizeof f->fpstate);
+    fpu_save(task_fpu(t));
+    memcpy(f->fpstate, task_fpu(t), FPU_STATE_SIZE);
     mc->fpstate = (uint64_t)f->fpstate;
 
     if (use_altstack)
@@ -498,8 +498,15 @@ int64_t sys_rt_sigreturn(struct regs *r)
 
     t->sig_blocked = f->uc.uc_sigmask & ~(SIGBIT(LINUX_SIGKILL) | SIGBIT(LINUX_SIGSTOP));
     t->on_sigaltstack = false;
-    memcpy(t->fpu, f->fpstate, sizeof t->fpu);
-    fpu_restore(t->fpu);
+    memcpy(task_fpu(t), f->fpstate, FPU_STATE_SIZE);
+    if (cpu.xsave) {
+        /* Sanitize XSAVE header so malformed user frames cannot #GP on xrstor64 */
+        uint64_t *xh = (uint64_t *)(task_fpu(t) + 512);
+        xh[0] &= 7ULL;
+        xh[1] = 0;
+        memset(task_fpu(t) + 528, 0, 48);
+    }
+    fpu_restore(task_fpu(t));
     return (int64_t)r->rax;
 }
 

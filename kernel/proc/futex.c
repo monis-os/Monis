@@ -15,6 +15,7 @@ struct futex_waiter {
     uint64_t uaddr;
     uint32_t bitset;
     bool woken;
+    struct task *task;
     struct futex_waiter *next;
 };
 
@@ -56,7 +57,7 @@ int futex_wait(uint64_t uaddr, uint32_t val, uint32_t bitset, bool has_timeout, 
     if (!vmm_user_ok(current->mm->pml4, uaddr, 4, false))
         return -EFAULT;
 
-    struct futex_waiter w = { .bitset = bitset, .woken = false, .next = NULL };
+    struct futex_waiter w = { .bitset = bitset, .woken = false, .task = current, .next = NULL };
     futex_key(priv, uaddr, &w.mm, &w.uaddr);
     unsigned idx = futex_hash(w.mm, w.uaddr);
     uint64_t fl = spin_lock_irqsave(&futex_lock);
@@ -102,7 +103,7 @@ int futex_wake(uint64_t uaddr, int n, uint32_t bitset, bool priv)
     futex_key(priv, uaddr, &kmm, &kaddr);
     unsigned idx = futex_hash(kmm, kaddr);
     int count = 0;
-    struct futex_waiter *to_wake[32];
+    struct task *to_wake[64];
     int nwake = 0;
     uint64_t fl = spin_lock_irqsave(&futex_lock);
     struct futex_waiter **pp = &futex_table[idx];
@@ -111,10 +112,10 @@ int futex_wake(uint64_t uaddr, int n, uint32_t bitset, bool priv)
         if (w->mm == kmm && w->uaddr == kaddr && (w->bitset & bitset)) {
             *pp = w->next;          /* unlink */
             w->woken = true;
-            if (nwake < 32)
-                to_wake[nwake++] = w;
-            else
-                wakeup(w);
+            if (nwake < 64)
+                to_wake[nwake++] = w->task;
+            else if (w->task && w->task->state == TASK_SLEEPING)
+                sched_wake_task(w->task);
             count++;
         } else {
             pp = &(*pp)->next;
@@ -122,7 +123,8 @@ int futex_wake(uint64_t uaddr, int n, uint32_t bitset, bool priv)
     }
     spin_unlock_irqrestore(&futex_lock, fl);
     for (int i = 0; i < nwake; i++)
-        wakeup(to_wake[i]);
+        if (to_wake[i] && to_wake[i]->state == TASK_SLEEPING)
+            sched_wake_task(to_wake[i]);
     return count;
 }
 
@@ -194,7 +196,7 @@ int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, 
     /* Pull every waiter on `uaddr` out of bucket idx (bucket idx keeps
      * everyone else). */
     struct futex_waiter *matched = NULL, *rest = NULL;
-    struct futex_waiter *to_wake[32];
+    struct task *to_wake[64];
     int nwake = 0;
     uint64_t fl = spin_lock_irqsave(&futex_lock);
     struct futex_waiter *cur = futex_table[idx];
@@ -219,10 +221,10 @@ int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, 
         if (woken < nr_wake) {
             w->woken = true;
             w->next = NULL;
-            if (nwake < 32)
-                to_wake[nwake++] = w;
-            else
-                wakeup(w);
+            if (nwake < 64)
+                to_wake[nwake++] = w->task;
+            else if (w->task && w->task->state == TASK_SLEEPING)
+                sched_wake_task(w->task);
             woken++;
         } else if (moved < nr_requeue) {
             w->mm = kmm2;
@@ -237,6 +239,7 @@ int futex_requeue(uint64_t uaddr, int nr_wake, uint64_t uaddr2, int nr_requeue, 
     }
     spin_unlock_irqrestore(&futex_lock, fl);
     for (int i = 0; i < nwake; i++)
-        wakeup(to_wake[i]);
+        if (to_wake[i] && to_wake[i]->state == TASK_SLEEPING)
+            sched_wake_task(to_wake[i]);
     return woken;
 }

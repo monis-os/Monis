@@ -85,18 +85,6 @@ void irq_register(int irq, irq_handler_t handler)
 static void user_fault(struct regs *r)
 {
     struct task *t = current;
-    kprintf("\x1b[1;31m%s[%d]: %s", t->name, t->pid, exception_name(r->int_no));
-    if (r->int_no == 14)
-        kprintf(" at %p (%s, %s)", (void *)read_cr2(),
-                (r->err & 2) ? "write" : "read",
-                (r->err & 1) ? "protection violation" : "page not mapped");
-    kprintf(", rip=%p", (void *)r->rip);
-    if (t->mm) {   /* which mapping was the code in? (shared libraries: name + file offset) */
-        struct vma *v = vma_find(t, r->rip);
-        if (v)
-            kprintf(" [%s+%p]", v->ino ? v->ino->name : "anon", (void *)(r->rip - v->start + v->off));
-    }
-    kprintf("\x1b[0m\n");
 
     int sig = 11;                                     /* SIGSEGV (also #GP and anything else) */
     int code = 0;
@@ -115,6 +103,25 @@ static void user_fault(struct regs *r)
     } else if (r->int_no == 14) {
         addr = read_cr2();
         code = (r->err & 1) ? 2 : 1;                   /* SEGV_ACCERR : SEGV_MAPERR */
+    }
+
+    /* Caught Linux faults (e.g. JVM HotSpot implicit null checks & safepoint polls)
+     * are normal runtime events; only log uncaught crashes to avoid serial I/O stalls. */
+    bool caught = (t->personality == PERS_LINUX && t->sighand &&
+                   sig >= 1 && sig <= NSIG && t->sighand->action[sig].handler > 1);
+    if (!caught) {
+        kprintf("\x1b[1;31m%s[%d]: %s", t->name, t->pid, exception_name(r->int_no));
+        if (r->int_no == 14)
+            kprintf(" at %p (%s, %s)", (void *)addr,
+                    (r->err & 2) ? "write" : "read",
+                    (r->err & 1) ? "protection violation" : "page not mapped");
+        kprintf(", rip=%p", (void *)r->rip);
+        if (t->mm) {   /* which mapping was the code in? (shared libraries: name + file offset) */
+            struct vma *v = vma_find(t, r->rip);
+            if (v)
+                kprintf(" [%s+%p]", v->ino ? v->ino->name : "anon", (void *)(r->rip - v->start + v->off));
+        }
+        kprintf("\x1b[0m\n");
     }
 
     if (t->personality == PERS_LINUX) {
@@ -153,9 +160,11 @@ static void isr_dispatch_locked(struct regs *r)
                  * dropped any stale entry on the fault, so simply retrying the access is correct. */
                 if (current->mm) {
                     uint64_t pe = vmm_query(current->mm->pml4, fault_va);
-                    if (pe && (!(r->err & 2) || (pe & PTE_W)) && (!(r->err & 16) || !(pe & PTE_NX)) &&
-                        (!(r->err & 4) || (pe & PTE_U)))
+                    if ((pe & PTE_P) && (!(r->err & 2) || (pe & PTE_W)) && (!(r->err & 16) || !(pe & PTE_NX)) &&
+                        (!(r->err & 4) || (pe & PTE_U))) {
+                        invlpg(fault_va);
                         return;
+                    }
                 }
                 /* Demand paging (WP-193): a not-present fault (or a present
                  * write fault whose VMA prot was widened after mapping) inside

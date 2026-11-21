@@ -5,6 +5,7 @@
  * exit, getpid/getuid family, uname, clock_gettime, getrandom, prlimit64,
  * madvise, getdents64. Everything else logs once and returns -ENOSYS. */
 #include "arch.h"
+#include "smp.h"
 #include "lib.h"
 #include "sched.h"
 #include "prof.h"
@@ -22,6 +23,12 @@
  * for that error - it was Linux-derived to begin with - so there is nothing
  * to renumber today. Kept as a real function (not a macro) so a future Monis
  * errno that diverges from Linux has one place to add the mapping. */
+static void membarrier_ipi_nop(void *arg)
+{
+    (void)arg;
+    __asm__ volatile("mfence" ::: "memory");
+}
+
 int monis_to_linux_errno(int e)
 {
     return e;
@@ -407,18 +414,23 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
     mm_unlock(current->mm, fl);
 
     if (flags & LINUX_MAP_POPULATE)
-        for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE)
+        for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE) {
+            if (va > addr && (((va - addr) >> 12) & 255) == 0)
+                bkl_pause();
             if (!vmm_fault(current, va, false, false))
                 break;
+        }
     return (int64_t)addr;
 }
 
-/* Copies a NULL-terminated argv (or envp, unused) array of user pointers into a
- * kernel-side argv[] of kernel-side strings. Small fixed limits: enough for
- * BusyBox's own invocations, not a general execve(). */
-#define LX_MAX_ARGV 32
-static int lx_copy_argv(uint64_t uargv, char storage[LX_MAX_ARGV][PATH_MAX], char *argv[LX_MAX_ARGV], int *argc)
+/* Copies a NULL-terminated argv array of user pointers into a packed kernel
+ * buffer (up to LX_MAX_ARGV entries and 64 KiB total, e.g. Java -cp lines). */
+#define LX_MAX_ARGV 128
+static char lx_argbuf[65536];
+static char *lx_argv[LX_MAX_ARGV];
+static int lx_copy_argv(uint64_t uargv, int *argc)
 {
+    size_t off = 0;
     int n = 0;
     for (; n < LX_MAX_ARGV; n++) {
         if (!lok(uargv + n * 8, 8, false))
@@ -426,10 +438,27 @@ static int lx_copy_argv(uint64_t uargv, char storage[LX_MAX_ARGV][PATH_MAX], cha
         uint64_t p = ((uint64_t *)uargv)[n];
         if (!p)
             break;
-        int err = lx_copy_path(storage[n], p);
-        if (err)
-            return err;
-        argv[n] = storage[n];
+        size_t room = sizeof lx_argbuf - off;
+        size_t l = 0;
+        while (l < room) {
+            if ((l == 0 || ((p + l) & (PAGE_SIZE - 1)) == 0) && !lok(p + l, 1, false))
+                return -EFAULT;
+            if (!((const char *)p)[l])
+                break;
+            l++;
+        }
+        if (l >= room)
+            return -E2BIG;
+        memcpy(lx_argbuf + off, (const char *)p, l);
+        lx_argbuf[off + l] = 0;
+        lx_argv[n] = lx_argbuf + off;
+        off += l + 1;
+    }
+    if (n == LX_MAX_ARGV) {
+        if (!lok(uargv + n * 8, 8, false))
+            return -EFAULT;
+        if (((uint64_t *)uargv)[n])
+            return -E2BIG;
     }
     *argc = n;
     return 0;
@@ -1004,6 +1033,31 @@ void linux_syscall(struct regs *r)
         ret = 0;
         break;
     }
+    case LINUX_SYS_membarrier: { /* membarrier(cmd, flags, cpu_id): cross-CPU core-serializing barrier for OpenJDK 21 / LLVM */
+        int cmd = (int)a1;
+        unsigned flags = (unsigned)a2;
+        if (flags != 0) { ret = -EINVAL; break; }
+        const int mask = 1 | 8 | 16 | 32 | 64;
+        if (cmd == 0) { ret = mask; break; }
+        if (cmd == 16 || cmd == 64) { ret = 0; break; }
+        if (cmd == 1 || cmd == 8 || cmd == 32) {
+            extern int ncpu_slots;
+            int me = this_cpu()->id;
+            uint64_t my_pml4 = current->mm ? current->mm->pml4 : 0;
+            for (int i = 0; i < ncpu_slots; i++) {
+                if (i == me || !cpus[i].online)
+                    continue;
+                struct task *ct = cpus[i].cur;
+                if (cmd == 1 || (my_pml4 && ct && ct->mm && ct->mm->pml4 == my_pml4))
+                    smp_call_on_cpu(i, membarrier_ipi_nop, NULL, true);
+            }
+            __asm__ volatile("mfence" ::: "memory");
+            ret = 0;
+            break;
+        }
+        ret = -EINVAL;
+        break;
+    }
     case LINUX_SYS_getrandom: {
         if (!lok(a1, a2, true)) { ret = -EFAULT; break; }
         uint8_t *buf = (uint8_t *)a1;
@@ -1055,10 +1109,8 @@ void linux_syscall(struct regs *r)
         int err = lx_copy_path(path, a1);
         if (err) { ret = err; break; }
         lx_resolve_path(path, rpath, sizeof rpath);
-        static char storage[LX_MAX_ARGV][PATH_MAX];
-        static char *argv[LX_MAX_ARGV];
         int argc = 0;
-        err = a2 ? lx_copy_argv(a2, storage, argv, &argc) : 0;
+        err = a2 ? lx_copy_argv(a2, &argc) : 0;
         if (err) { ret = err; break; }
         for (int i = 0; i < MAX_FDS; i++)
             if (fd_get_cloexec(current->files, (uint64_t)i)) {
@@ -1072,7 +1124,7 @@ void linux_syscall(struct regs *r)
         int envc = 0;
         err = a3 ? lx_copy_envp(a3, &envc) : 0;
         if (err) { ret = err; break; }
-        ret = proc_exec(rpath, argv, argc, lx_envp, envc);
+        ret = proc_exec(rpath, lx_argv, argc, lx_envp, envc);
         break;
     }
     case LINUX_SYS_wait4: {
@@ -1154,9 +1206,6 @@ void linux_syscall(struct regs *r)
         if (a2 && lok(a2, 4, true)) *(uint32_t *)a2 = 0;
         ret = 0;
         break;
-    case LINUX_SYS_membarrier:
-        ret = 0;
-        break;
     case LINUX_SYS_lstat:
         ret = do_stat_path(a1, a2, false);
         break;
@@ -1210,6 +1259,7 @@ void linux_syscall(struct regs *r)
         ret = ino ? 0 : err;
         break;
     }
+    case 439: /* faccessat2(dirfd, path, mode, flags) */
     case LINUX_SYS_faccessat: {
         char path[PATH_MAX];
         int err = lx_copy_path_at((int64_t)a1, path, a2);
@@ -1218,6 +1268,11 @@ void linux_syscall(struct regs *r)
         ret = ino ? 0 : err;
         break;
     }
+    case 280: /* utimensat(dirfd, path, times, flags) */
+    case 251: /* ioprio_get */
+    case 252: /* ioprio_set */
+        ret = 0;
+        break;
     case LINUX_SYS_chdir: {
         char path[PATH_MAX];
         int err = lx_copy_path(path, a1);

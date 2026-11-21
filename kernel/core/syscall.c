@@ -20,7 +20,7 @@
 #include <monis/i18n.h>
 #include <monis/keymap.h>
 
-#define MAX_ARGS  32
+#define MAX_ARGS  128
 #define ARG_BYTES 4096
 
 #define SYSCALL(name) static int64_t name(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)

@@ -38,6 +38,8 @@ void vmm_init(void);
 uint64_t vmm_hhdm_size(void);
 int vmm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags);
 uint64_t vmm_unmap(uint64_t pml4, uint64_t va);        /* returns the old frame or 0 */
+void vmm_unmap_range(uint64_t pml4, uint64_t start, uint64_t end);
+void vmm_protect_range(uint64_t pml4, uint64_t start, uint64_t end, uint32_t prot);
 uint64_t vmm_query(uint64_t pml4, uint64_t va);        /* leaf PTE of a 4K page or 0 */
 uint64_t vmm_new_space(void);
 uint64_t vmm_clone_space(uint64_t src);

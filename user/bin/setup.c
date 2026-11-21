@@ -43,8 +43,8 @@ static void do_install(void)
         mkdir(dirs[i], 0755);
 
     char cfg[128];
-    snprintf(cfg, sizeof cfg, "lang=%s\nkeymap=%d\n",
-             sel_lang == LANG_TR ? "tr" : "en", sel_keymap);
+    snprintf(cfg, sizeof cfg, "lang=%s\nkeymap=%s\n",
+             sel_lang == LANG_TR ? "tr" : "en", kbd_layout_name(sel_keymap));
     mark_file("/home/.settings", cfg);
     mark_file("/home/.monis_installed", "installed=1\n");
     mark_file("/tmp/.monis_live", "live=1\n");
@@ -121,13 +121,13 @@ int main(void)
         int r = win_wait(&w, &ev, 500);
         if (r < 0)
             break;
-        if (r > 0) {
-            if (ev.type == WEV_CLOSE) {
-                do_live_desktop();
-                break;
-            }
-            ui_feed(&ui, &ev);
+        if (r == 0)
+            continue;
+        if (ev.type == WEV_CLOSE || (ev.type == WEV_KEY && ev.key == 27)) {
+            do_live_desktop();
+            break;
         }
+        ui_feed(&ui, &ev);
         draw(&ui, &should_exit);
         ui_end(&ui);
         win_present(&w);

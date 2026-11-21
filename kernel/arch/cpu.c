@@ -4,7 +4,7 @@
 #include "smp.h"
 
 struct cpu_info cpu;
-uint8_t fpu_default_state[512] __attribute__((aligned(16)));
+uint8_t fpu_default_state[FPU_STATE_SIZE] __attribute__((aligned(64)));
 
 void cpu_init(void)
 {
@@ -26,8 +26,29 @@ void cpu_init(void)
             cpu.family += (a >> 20) & 0xFF;
         if (cpu.family == 0x6 || cpu.family >= 0xF)
             cpu.model |= ((a >> 16) & 0xF) << 4;
-        cpu.fxsr = d & (1u << 24);
-        cpu.sse2 = d & (1u << 26);
+        cpu.fxsr   = (d & (1u << 24)) != 0;
+        cpu.sse2   = (d & (1u << 26)) != 0;
+        cpu.ssse3  = (c & (1u << 9))  != 0;
+        cpu.fma    = (c & (1u << 12)) != 0;
+        cpu.sse4_1 = (c & (1u << 19)) != 0;
+        cpu.sse4_2 = (c & (1u << 20)) != 0;
+        cpu.popcnt = (c & (1u << 23)) != 0;
+        bool has_xsave = (c & (1u << 26)) != 0;
+        bool has_avx   = (c & (1u << 28)) != 0;
+        if (has_xsave && has_avx && max_leaf >= 0x0D) {
+            uint32_t xa, xb, xc, xd;
+            cpuid(0x0D, 0, &xa, &xb, &xc, &xd);
+            if ((xa & 7u) == 7u) {
+                cpu.xsave = true;
+                cpu.avx = true;
+            }
+        }
+    }
+    if (max_leaf >= 7 && cpu.avx) {
+        cpuid(7, 0, &a, &b, &c, &d);
+        cpu.bmi1 = (b & (1u << 3)) != 0;
+        cpu.avx2 = (b & (1u << 5)) != 0;
+        cpu.bmi2 = (b & (1u << 8)) != 0;
     }
 
     cpuid(0x80000000, 0, &a, &b, &c, &d);
@@ -51,6 +72,7 @@ void cpu_init(void)
     }
 
     cpu_setup_percpu();
+    memset(fpu_default_state, 0, sizeof fpu_default_state);
     fpu_save(fpu_default_state);
 }
 
@@ -58,12 +80,18 @@ void cpu_init(void)
 extern bool pat_init_cpu(void) __attribute__((weak));   /* fb.c (WP-242): IA32_PAT layout shared by all CPUs */
 void cpu_setup_percpu(void)
 {
-    /* x87 + SSE: CR0.EM=0, CR0.TS=0, CR0.MP=1, CR0.NE=1; CR4.OSFXSR, CR4.OSXMMEXCPT */
+    /* x87 + SSE (+ AVX via XSAVE when supported): CR0.EM=0, CR0.TS=0, CR0.MP=1, CR0.NE=1;
+     * CR4.OSFXSR, CR4.OSXMMEXCPT, and CR4.OSXSAVE + XCR0=7 (x87|SSE|AVX). */
     uint64_t cr0 = read_cr0();
     cr0 &= ~((1ULL << 2) | (1ULL << 3));
     cr0 |= (1ULL << 1) | (1ULL << 5);
     write_cr0(cr0);
-    write_cr4(read_cr4() | (1ULL << 9) | (1ULL << 10));
+    uint64_t cr4 = read_cr4() | (1ULL << 9) | (1ULL << 10);
+    if (cpu.xsave)
+        cr4 |= (1ULL << 18);
+    write_cr4(cr4);
+    if (cpu.xsave)
+        __asm__ volatile("xsetbv" :: "c"(0u), "a"(7u), "d"(0u));
     __asm__ volatile("fninit");
 
     /* `syscall`/`sysret`: EFER.SCE, kernel CS 0x08 (SS 0x10) on entry, user base 0x10
