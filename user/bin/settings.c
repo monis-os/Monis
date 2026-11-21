@@ -378,6 +378,30 @@ static void page_system(struct cc *c)
             }
         }
     }
+    /* Show detected NVIDIA GPU & GSP-RM acceleration status from /proc/nv */
+    {
+        FILE *gf = fopen("/proc/nv", "r");
+        if (gf) {
+            char gline[160], gname[64] = "", gstat[64] = "";
+            bool online = false;
+            while (fgets(gline, sizeof gline, gf)) {
+                char *nl = strchr(gline, '\n');
+                if (nl) *nl = 0;
+                if (strncmp(gline, "GPU      : ", 11) == 0)
+                    snprintf(gname, sizeof gname, "%s", gline + 11);
+                else if (strncmp(gline, "Status   : ", 11) == 0) {
+                    snprintf(gstat, sizeof gstat, "%s", gline + 11);
+                    if (strstr(gstat, "ONLINE"))
+                        online = true;
+                }
+            }
+            fclose(gf);
+            if (gname[0]) {
+                struct rect gr = card(c, 64, "NVIDIA GPU", gname, 220);
+                value_text(c, gr, online ? "GSP-RM Online" : "Detected", online ? THEME_OK : THEME_ACCENT);
+            }
+        }
+    }
     struct sysinfo info;
     if (sysinfo(&info) >= 0) {
         struct rect r = card_box(c, 92);

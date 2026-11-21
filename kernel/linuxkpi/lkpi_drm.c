@@ -10,8 +10,16 @@
 #include "../include/hw.h"
 extern bool lx_ok(uint64_t p, uint64_t n, bool write);
 
-#define MAX_GEM_OBJS 32
-#define MAX_DRM_FBS  16
+#define MAX_GEM_OBJS   256
+#define MAX_DRM_FBS    32
+#define MAX_SYNCOBJS   128
+
+struct drm_syncobj {
+    bool     used;
+    uint32_t handle;
+    bool     signaled;
+    uint64_t point;
+};
 
 struct drm_gem_obj {
     bool     used;
@@ -37,7 +45,9 @@ static struct monis_drm_driver active_drv;
 static bool drm_ready = false;
 static struct drm_gem_obj gem_objs[MAX_GEM_OBJS];
 static struct drm_fb_obj  drm_fbs[MAX_DRM_FBS];
+static struct drm_syncobj drm_syncobjs[MAX_SYNCOBJS];
 static uint32_t next_handle = 1;
+static uint32_t next_syncobj_handle = 1;
 static uint32_t next_fb_id = 100;
 static uint32_t active_fb_id = 100;
 static uint64_t drm_flips = 0;
@@ -300,6 +310,8 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         case DRM_CAP_DUMB_PREFERRED_DEPTH: c.value = 24; break;
         case DRM_CAP_CURSOR_WIDTH:         c.value = 64; break;
         case DRM_CAP_CURSOR_HEIGHT:        c.value = 64; break;
+        case 0x13: /* DRM_CAP_SYNCOBJ */   c.value = 1; break;
+        case 0x14: /* DRM_CAP_SYNCOBJ_TIMELINE */ c.value = 1; break;
         default:                           c.value = 0; break;
         }
         memcpy((void *)arg, &c, sizeof(c));
@@ -624,6 +636,105 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         ph.handle = gem_objs[slot].handle;
         memcpy((void *)arg, &ph, sizeof(ph));
         drm_publish();
+        return 0;
+    }
+    case 0xBF: { /* DRM_IOCTL_SYNCOBJ_CREATE */
+        struct { uint32_t handle, flags; } sc;
+        if (!arg || !lx_ok(arg, sizeof(sc), true))
+            return -EFAULT;
+        memcpy(&sc, (const void *)arg, sizeof(sc));
+        for (int i = 0; i < MAX_SYNCOBJS; i++) {
+            if (!drm_syncobjs[i].used) {
+                drm_syncobjs[i].used = true;
+                drm_syncobjs[i].handle = next_syncobj_handle++;
+                drm_syncobjs[i].signaled = !!(sc.flags & 1U);
+                drm_syncobjs[i].point = (sc.flags & 1U) ? 1ULL : 0ULL;
+                sc.handle = drm_syncobjs[i].handle;
+                memcpy((void *)arg, &sc, sizeof(sc));
+                return 0;
+            }
+        }
+        return -ENOSPC;
+    }
+    case 0xC0: { /* DRM_IOCTL_SYNCOBJ_DESTROY */
+        struct { uint32_t handle, pad; } sd;
+        if (!arg || !lx_ok(arg, sizeof(sd), false))
+            return -EFAULT;
+        memcpy(&sd, (const void *)arg, sizeof(sd));
+        for (int i = 0; i < MAX_SYNCOBJS; i++) {
+            if (drm_syncobjs[i].used && drm_syncobjs[i].handle == sd.handle) {
+                drm_syncobjs[i].used = false;
+                return 0;
+            }
+        }
+        return -ENOENT;
+    }
+    case 0xC3: { /* DRM_IOCTL_SYNCOBJ_WAIT */
+        struct { uint64_t handles; int64_t timeout_nsec; uint32_t count_handles, flags, first_signaled, pad; } sw;
+        if (!arg || !lx_ok(arg, sizeof(sw), true))
+            return -EFAULT;
+        memcpy(&sw, (const void *)arg, sizeof(sw));
+        sw.first_signaled = 0;
+        memcpy((void *)arg, &sw, sizeof(sw));
+        return 0;
+    }
+    case 0xC4: { /* DRM_IOCTL_SYNCOBJ_RESET */
+        struct { uint64_t handles; uint32_t count_handles, pad; } sr;
+        if (!arg || !lx_ok(arg, sizeof(sr), false))
+            return -EFAULT;
+        memcpy(&sr, (const void *)arg, sizeof(sr));
+        for (uint32_t k = 0; k < sr.count_handles && k < 32; k++) {
+            uint32_t h = 0;
+            if (lx_ok(sr.handles + (uint64_t)k * 4, 4, false))
+                memcpy(&h, (const void *)(sr.handles + (uint64_t)k * 4), 4);
+            for (int i = 0; i < MAX_SYNCOBJS; i++)
+                if (drm_syncobjs[i].used && drm_syncobjs[i].handle == h) {
+                    drm_syncobjs[i].signaled = false;
+                    drm_syncobjs[i].point = 0;
+                    break;
+                }
+        }
+        return 0;
+    }
+    case 0xC5: { /* DRM_IOCTL_SYNCOBJ_SIGNAL */
+        struct { uint64_t handles; uint32_t count_handles, pad; } ss;
+        if (!arg || !lx_ok(arg, sizeof(ss), false))
+            return -EFAULT;
+        memcpy(&ss, (const void *)arg, sizeof(ss));
+        for (uint32_t k = 0; k < ss.count_handles && k < 32; k++) {
+            uint32_t h = 0;
+            if (lx_ok(ss.handles + (uint64_t)k * 4, 4, false))
+                memcpy(&h, (const void *)(ss.handles + (uint64_t)k * 4), 4);
+            for (int i = 0; i < MAX_SYNCOBJS; i++)
+                if (drm_syncobjs[i].used && drm_syncobjs[i].handle == h) {
+                    drm_syncobjs[i].signaled = true;
+                    drm_syncobjs[i].point++;
+                    break;
+                }
+        }
+        return 0;
+    }
+    case 0xCA:   /* DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT */
+    case 0xCD:   /* DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL */
+        return 0;
+    case 0xCB: { /* DRM_IOCTL_SYNCOBJ_QUERY */
+        struct { uint64_t handles, points; uint32_t count_handles, flags; } sq;
+        if (!arg || !lx_ok(arg, sizeof(sq), false))
+            return -EFAULT;
+        memcpy(&sq, (const void *)arg, sizeof(sq));
+        for (uint32_t k = 0; k < sq.count_handles && k < 32; k++) {
+            uint32_t h = 0;
+            uint64_t pt = 1;
+            if (lx_ok(sq.handles + (uint64_t)k * 4, 4, false))
+                memcpy(&h, (const void *)(sq.handles + (uint64_t)k * 4), 4);
+            for (int i = 0; i < MAX_SYNCOBJS; i++)
+                if (drm_syncobjs[i].used && drm_syncobjs[i].handle == h) {
+                    pt = drm_syncobjs[i].point;
+                    break;
+                }
+            if (lx_ok(sq.points + (uint64_t)k * 8, 8, true))
+                memcpy((void *)(sq.points + (uint64_t)k * 8), &pt, 8);
+        }
         return 0;
     }
     default:
