@@ -574,6 +574,56 @@ static void nv_gsp_init_rm_hierarchy(void)
     nv_rm_objects_ready = true;
 }
 
+/* Extract printable ASCII lines from GSP LOGINIT / LOGRM DMA buffers into /proc/nvlog */
+static void nv_dump_gsp_logs(void)
+{
+    static char out[4096];
+    size_t pos = 0;
+    const uint64_t pas[2] = { nv_loginit_pa, nv_logrm_pa };
+    const char *tags[2] = { "--- GSP LOGINIT ---\n", "\n--- GSP LOGRM ---\n" };
+    for (int b = 0; b < 2; b++) {
+        if (!pas[b] || pos + 64 >= sizeof(out)) continue;
+        size_t tlen = strlen(tags[b]);
+        memcpy(out + pos, tags[b], tlen);
+        pos += tlen;
+        const uint8_t *src = (const uint8_t *)P2V(pas[b]);
+        size_t start_pos = pos;
+        for (size_t i = 0; i < 65536 && pos + 2 < sizeof(out); i++) {
+            uint8_t c = src[i];
+            if ((c >= 32 && c < 127) || c == '\n' || c == '\t')
+                out[pos++] = (char)c;
+        }
+        if (pos == start_pos) {
+            const char *empty = "(empty)\n";
+            size_t elen = strlen(empty);
+            if (pos + elen < sizeof(out)) { memcpy(out + pos, empty, elen); pos += elen; }
+        }
+    }
+    out[pos] = '\0';
+    vfs_write_file("/proc/nvlog", out, pos);
+}
+
+/* Poll GSP msgq for RPC replies (e.g. NV_VGPU_MSG_EVENT_GSP_INIT_DONE = 0x1013) */
+static uint32_t nv_gsp_poll_msgq(void)
+{
+    if (!nv_msgq_va)
+        return 0;
+    struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
+    struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_msgq_va + 64);
+    __asm__ volatile("lfence" ::: "memory");
+    uint32_t wp = gsp_tx->write_ptr % (GSP_QUEUE_PAGES - 1U);
+    uint32_t rp = cpu_rx->read_ptr % (GSP_QUEUE_PAGES - 1U);
+    if (wp == rp)
+        return 0;
+    uint8_t *slot = nv_msgq_va + (1U + rp) * GSP_PAGE_SIZE;
+    struct gsp_msg_header *mh = (struct gsp_msg_header *)slot;
+    struct gsp_rpc_header *rh = (struct gsp_rpc_header *)(slot + sizeof(*mh));
+    uint32_t fn = (rh->signature == GSP_MSG_HDR_MAGIC) ? rh->function : 0xFFFFFFFFU;
+    uint32_t step = mh->elem_count ? mh->elem_count : 1U;
+    cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+    return fn;
+}
+
 void nvidia_turing_post_payload_init(void)
 {
     if (!nv_present || !nv_bar0)
@@ -770,7 +820,8 @@ void nvidia_turing_post_payload_init(void)
         nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
 
         for (int i = 0; i < 400; i++) {
-            if (nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
+            uint32_t fn = nv_gsp_poll_msgq();
+            if (fn == NV_VGPU_MSG_EVENT_GSP_INIT_DONE || nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
                 nv_gsp_init_done = true;
                 break;
             }
@@ -779,6 +830,7 @@ void nvidia_turing_post_payload_init(void)
         nv_riscv_cpuctl = nv_rd32(NV_PRISCV_RISCV_CPUCTL);
         nv_riscv_bcr    = nv_rd32(NV_PRISCV_RISCV_BCR_CTRL);
         nv_riscv_br_ret = nv_rd32(NV_PRISCV_RISCV_BR_RETCODE);
+        nv_dump_gsp_logs();
     }
 
     if (nv_gsp_init_done) {
@@ -935,16 +987,37 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         }
         if (ch && ch->gpfifo_entries && nv_bar1_va &&
             ch->gpfifo_vram_off + (uint64_t)ch->gpfifo_entries * 8ULL <= nv_bar1_map_sz) {
-            uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
+            struct { uint64_t user_priv; uint32_t handle, read_domains, write_domains, valid_domains; uint64_t presumed_off; uint32_t presumed_dom, presumed_ok; } bo_ent;
+            struct { uint32_t bo_index, pad; uint64_t offset, length; } push_ent;
             volatile uint64_t *gp = (volatile uint64_t *)(nv_bar1_va + ch->gpfifo_vram_off);
-            gp[put] = ((uint64_t)pb.nr_push << 42) | 0x201ULL;
-            ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
+            uint32_t npush = pb.nr_push > 32 ? 32 : pb.nr_push;
+            for (uint32_t k = 0; k < npush; k++) {
+                uint64_t gva = 0, len_dw = 0;
+                if (pb.push && lx_ok(pb.push + (uint64_t)k * sizeof(push_ent), sizeof(push_ent), false)) {
+                    memcpy(&push_ent, (const void *)(pb.push + (uint64_t)k * sizeof(push_ent)), sizeof(push_ent));
+                    len_dw = (push_ent.length & 0x7FFFFFULL) >> 2;
+                    if (pb.buffers && push_ent.bo_index < pb.nr_buffers &&
+                        lx_ok(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent), sizeof(bo_ent), false)) {
+                        memcpy(&bo_ent, (const void *)(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent)), sizeof(bo_ent));
+                        for (int bi = 0; bi < NV_MAX_BOS; bi++) {
+                            if (nv_bos[bi].used && nv_bos[bi].handle == bo_ent.handle) {
+                                gva = nv_bos[bi].gpu_va + push_ent.offset;
+                                break;
+                            }
+                        }
+                    }
+                }
+                uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
+                gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
+                ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
+            }
             if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
                 volatile uint32_t *userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
                 userd[0x8C >> 2] = ch->gpfifo_put;
             }
             if (nv_rm_objects_ready)
                 nv_wr32(NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+            nv_fence_seq++;
             nv_exec_submits++;
         }
         pb.vram_available = nv_vram_usable_top - nv_vram_cursor;

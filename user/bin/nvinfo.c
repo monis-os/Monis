@@ -39,6 +39,8 @@ int main(int argc, char **argv)
     dump_file("/proc/nv", out);
     fprintf(out, "\n=== Monis DRM/KMS Subsystem (/proc/dri) ===\n");
     dump_file("/proc/dri", out);
+    fprintf(out, "\n=== GSP Firmware Logs (/proc/nvlog) ===\n");
+    dump_file("/proc/nvlog", out);
     fprintf(out, "\n=== PCI GPU Devices (/proc/gpu) ===\n");
     dump_file("/proc/gpu", out);
 
