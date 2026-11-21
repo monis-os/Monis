@@ -108,6 +108,7 @@ extern struct cpu_info cpu;
 extern uint8_t fpu_default_state[FPU_STATE_SIZE];
 void cpu_init(void);
 void cpu_calibrate_tsc(void);
+int  cpu_temp_c(void); /* Intel DTS/PTM CPU temperature in °C, or -1 if unavailable */
 static inline void fpu_save(void *area)
 {
     if (cpu.xsave)

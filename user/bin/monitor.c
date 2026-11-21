@@ -25,6 +25,7 @@ static struct sysinfo si;
 static int my_pid;
 static char gpu_drv[48] = "GOP";
 static char gpu_stats[48] = "0 flips";
+static char cpu_temp_str[32] = "";
 
 /* Take a memory/process snapshot; called once at start and every 1000ms. */
 static void sample(void)
@@ -62,6 +63,18 @@ static void sample(void)
             }
         }
         fclose(df);
+    }
+
+    cpu_temp_str[0] = 0;
+    FILE *tf = fopen("/proc/thermal", "r");
+    if (tf) {
+        char tline[64];
+        if (fgets(tline, sizeof tline, tf) && strncmp(tline, "CPU Temp: ", 10) == 0) {
+            tline[strcspn(tline, "\r\n")] = 0;
+            if (strcmp(tline + 10, "N/A") != 0)
+                snprintf(cpu_temp_str, sizeof cpu_temp_str, "CPU %s", tline + 10);
+        }
+        fclose(tf);
     }
 }
 
@@ -170,9 +183,9 @@ static void draw_cards(struct surface *s, struct rect r)
     text_draw(s, c2.x + 12, c2.y + 32, &font_large, ub, UI_TEXT);
 
     ui_panel(s, c3);
-    text_draw(s, c3.x + 12, c3.y + 10, &font_ui_bold, T("GPU / DRM"), UI_TEXT);
+    text_draw(s, c3.x + 12, c3.y + 10, &font_ui_bold, cpu_temp_str[0] ? T("GPU / Temp") : T("GPU / DRM"), UI_TEXT);
     text_draw_fit(s, c3.x + 12, c3.y + 32, c3.w - 24, &font_ui_bold, gpu_drv, UI_ACCENT);
-    text_draw_fit(s, c3.x + 12, c3.y + 52, c3.w - 24, &font_ui, gpu_stats, UI_DIM);
+    text_draw_fit(s, c3.x + 12, c3.y + 52, c3.w - 24, &font_ui, cpu_temp_str[0] ? cpu_temp_str : gpu_stats, UI_DIM);
 }
 
 /* Memory history graph with grid lines. */

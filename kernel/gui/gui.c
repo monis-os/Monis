@@ -4917,6 +4917,11 @@ void gui_tick(void)
             if (status_open)
                 add_damage(status_sheet_rect());
         }
+        int tc = cpu_temp_c();
+        char tbuf[48];
+        int tlen = tc >= 0 ? ksnprintf(tbuf, sizeof tbuf, "CPU Temp: %d C\n", tc)
+                           : ksnprintf(tbuf, sizeof tbuf, "CPU Temp: N/A\n");
+        vfs_write_file("/proc/thermal", tbuf, (size_t)tlen);
     }
     uint64_t minute = rtc_now() / 60;
     if (minute != last_minute) {

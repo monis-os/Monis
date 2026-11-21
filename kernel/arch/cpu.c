@@ -146,6 +146,38 @@ void cpu_setup_percpu(void)
         pat_init_cpu();
 }
 
+/* Read live Intel Digital Thermal Sensor / Package Thermal Status in °C (CPUID-guarded).
+ * Returns -1 on QEMU or CPUs without Intel DTS. */
+int cpu_temp_c(void)
+{
+    if (memcmp(cpu.vendor, "GenuineIntel", 12) != 0)
+        return -1;
+    uint32_t ma, mb, mc, md;
+    cpuid(0, 0, &ma, &mb, &mc, &md);
+    if (ma < 6)
+        return -1;
+    uint32_t pa, pb, pc, pd;
+    cpuid(6, 0, &pa, &pb, &pc, &pd);
+    bool has_pkg = (pa & (1u << 6)) != 0;
+    bool has_dts = (pa & (1u << 0)) != 0;
+    if (!has_pkg && !has_dts)
+        return -1;
+
+    uint64_t ttarget = rdmsr(0x1A2); /* MSR_TEMPERATURE_TARGET */
+    int tjmax = (int)((ttarget >> 16) & 0xFFu);
+    if (tjmax < 70 || tjmax > 125)
+        tjmax = 100;
+
+    uint64_t status = has_pkg ? rdmsr(0x1B1) : rdmsr(0x19C);
+    if (has_dts && !has_pkg && !(status & (1ULL << 31)))
+        return -1;
+    int delta = (int)((status >> 16) & 0x7Fu);
+    int temp = tjmax - delta;
+    if (temp < 0 || temp > 130)
+        return -1;
+    return temp;
+}
+
 /* Needs the PIT running and interrupts enabled. */
 void cpu_calibrate_tsc(void)
 {
