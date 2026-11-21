@@ -2982,14 +2982,14 @@ static void draw_rail(struct surface *s)
     }
 }
 
-/* The Status / Quick Settings sheet (Windows-11-style split tiles, inline Wi-Fi &
- * Bluetooth pickers with auto-scan, Brightness & Volume sliders, compact Power row,
- * and Battery + Settings footer). Fixed-offset layout, shared by drawing & hit-testing. */
-#define STATUS_W    360
+/* Monis Control Deck (original Rail-native design: top status/power header,
+ * wide hero Wi-Fi card + Bluetooth/Airplane row, chunky tactile capsule faders
+ * with inline percentages, and inline Wi-Fi/BT auto-scan pickers). */
+#define STATUS_W    368
 #define STATUS_PAD  16
 static struct rect status_sheet_rect(void)
 {
-    int h = status_subview == STATUS_SUB_MAIN ? 308 : 384;
+    int h = status_subview == STATUS_SUB_MAIN ? 326 : 388;
     int y = H - RAIL_STATUS_H - h - 8;
     if (y < 8)
         y = 8;
@@ -3000,79 +3000,83 @@ static struct rect status_row(int y, int h)
     struct rect r = status_sheet_rect();
     return (struct rect){ r.x + STATUS_PAD, r.y + y, r.w - 2 * STATUS_PAD, h };
 }
-/* 3 top tiles (Wi-Fi split, Bluetooth split, Airplane), pill height 48, label below */
+/* Top header: battery pill on left, circular Settings + Lock/Restart/Power buttons on right */
+static struct rect status_gear_rect(void)
+{
+    struct rect r = status_sheet_rect();
+    return (struct rect){ r.x + r.w - 16 - 4 * 32 - 3 * 6, r.y + 14, 32, 32 };
+}
+static struct rect status_power_row(int i) /* 0 Lock, 1 Restart, 2 Shut down (circular header buttons) */
+{
+    struct rect r = status_sheet_rect();
+    int x0 = r.x + r.w - 16 - 3 * 32 - 2 * 6;
+    return (struct rect){ x0 + i * 38, r.y + 14, 32, 32 };
+}
+/* Hero Radio Cards:
+ *   0 = Full-width Wi-Fi card (y=60, h=56)
+ *   1 = Bluetooth card (y=126, h=54, left 64%)
+ *   2 = Airplane card  (y=126, h=54, right 36%) */
 static struct rect status_tile_rect(int i)
 {
-    struct rect r = status_row(16, 48);
+    if (i == 0)
+        return status_row(60, 56);
+    struct rect row = status_row(126, 54);
     int gap = 10;
-    int tw = (r.w - 2 * gap) / 3;
-    return (struct rect){ r.x + i * (tw + gap), r.y, tw, 48 };
+    int lw = (row.w - gap) * 64 / 100;
+    if (i == 1)
+        return (struct rect){ row.x, row.y, lw, row.h };
+    return (struct rect){ row.x + lw + gap, row.y, row.w - lw - gap, row.h };
 }
 static struct rect status_tile_main_rect(int i)
 {
     struct rect tr = status_tile_rect(i);
-    if (i == 0 || i == 1)
-        tr.w = tr.w * 60 / 100;
+    if (i == 0)
+        return (struct rect){ tr.x, tr.y, 58, tr.h };      /* circular icon badge toggles ON/OFF */
+    if (i == 1)
+        return (struct rect){ tr.x, tr.y, 54, tr.h };      /* circular icon badge toggles ON/OFF */
     return tr;
 }
 static struct rect status_tile_arrow_rect(int i)
 {
     struct rect tr = status_tile_rect(i);
-    int lw = tr.w * 60 / 100;
-    return (struct rect){ tr.x + lw, tr.y, tr.w - lw, tr.h };
+    int lw = (i == 0) ? 58 : 54;
+    return (struct rect){ tr.x + lw, tr.y, tr.w - lw, tr.h }; /* clicking body/chevron opens picker */
 }
+/* Chunky Monis Capsule Faders (36px tall rounded bars with icon + live % inside) */
 static struct rect status_disp_slider(void)
 {
-    struct rect r = status_row(116, 20);
-    return (struct rect){ r.x + 30, r.y, r.w - 30, r.h };
+    return status_row(214, 36);
 }
 static struct rect status_sound_slider(void)
 {
-    struct rect r = status_row(156, 20);
-    return (struct rect){ r.x + 30, r.y, r.w - 30, r.h };
+    struct rect r = status_row(262, 36);
+    return (struct rect){ r.x + 40, r.y, r.w - 40, r.h };
 }
 static struct rect status_mute_rect(void)
 {
-    struct rect r = status_row(154, 24);
-    return (struct rect){ r.x, r.y, 26, 24 };
-}
-static struct rect status_power_row(int i)
-{
-    struct rect r = status_row(204, 34);
-    int gap = 8;
-    int bw = (r.w - 2 * gap) / 3;
-    return (struct rect){ r.x + i * (bw + gap), r.y, bw, 34 };
-}
-static struct rect status_footer_rect(void)
-{
-    struct rect r = status_sheet_rect();
-    return (struct rect){ r.x, r.y + r.h - 46, r.w, 46 };
-}
-static struct rect status_gear_rect(void)
-{
-    struct rect fr = status_footer_rect();
-    return (struct rect){ fr.x + fr.w - 42, fr.y + 7, 32, 32 };
+    struct rect r = status_row(262, 36);
+    return (struct rect){ r.x, r.y, 36, 36 };
 }
 /* Sub-view (Wi-Fi / Bluetooth inline picker) geometry */
 static struct rect status_back_rect(void)
 {
     struct rect r = status_sheet_rect();
-    return (struct rect){ r.x + 12, r.y + 12, 32, 30 };
+    return (struct rect){ r.x + 14, r.y + 14, 32, 30 };
 }
 static struct rect status_sub_toggle_rect(void)
 {
     struct rect r = status_sheet_rect();
-    return (struct rect){ r.x + r.w - 60, r.y + 15, 44, 24 };
+    return (struct rect){ r.x + r.w - 60, r.y + 17, 44, 24 };
 }
 static struct rect status_list_row_rect(int i)
 {
     struct rect r = status_sheet_rect();
-    return (struct rect){ r.x + 12, r.y + 54 + i * 38, r.w - 24, 34 };
+    return (struct rect){ r.x + 14, r.y + 58 + i * 40, r.w - 28, 36 };
 }
 static struct rect status_pw_connect_rect(void)
 {
     struct rect r = status_sheet_rect();
-    return (struct rect){ r.x + r.w - 94, r.y + 294, 80, 30 };
+    return (struct rect){ r.x + r.w - 96, r.y + 334, 82, 32 };
 }
 
 static bool airplane_mode;                       /* in memory only: Wi-Fi + BT radios switched off */
@@ -3335,7 +3339,7 @@ static void slider_set_from_mouse(int index, int x)
 }
 
 /* `value` is 0..1000 (kernel code has no SSE/FPU access, so no float). */
-static void draw_slider(struct surface *s, struct rect r, int value, bool enabled, int hoveridx, int myidx)
+static void __attribute__((unused)) draw_slider(struct surface *s, struct rect r, int value, bool enabled, int hoveridx, int myidx)
 {
     int cy = r.y + r.h / 2, knob = 14;
     int x0 = r.x + knob / 2, w = r.w - knob;
@@ -3474,8 +3478,34 @@ static void draw_qs_toggle(struct surface *s, struct rect r, bool on, bool hv)
     gfx_circle_aa(s, kx, r.y + r.h / 2, r.h / 2 - 4, on ? 0x111318 : TEXT_HI, 255);
 }
 
-/* Status / Quick Settings sheet (Windows-11-style split tiles, inline Wi-Fi & Bluetooth pickers,
- * Brightness & Volume sliders, compact Power row, Battery + Settings footer). */
+/* Chunky tactile Monis capsule fader (36px tall rounded pill filled edge-to-edge) */
+static void draw_capsule_fader(struct surface *s, struct rect r, int value, bool enabled,
+                               bool hv, int icon, const char *pct_txt)
+{
+    int rad = r.h / 2;
+    gfx_rrect(s, r.x, r.y, r.w, r.h, rad, RAISED_BG, hv ? 255 : 220);
+    gfx_rrect_outline(s, r.x, r.y, r.w, r.h, rad, hv ? ACCENT : EDGE_PANEL, 200);
+    int v = clampi(value, 0, 1000);
+    int fw = (r.w * v) / 1000;
+    if (fw > 0 && enabled) {
+        if (fw < r.h) fw = r.h;
+        if (fw > r.w) fw = r.w;
+        gfx_rrect(s, r.x, r.y, fw, r.h, rad, hv ? ACCENT_HOVER : ACCENT, 235);
+    }
+    if (icon >= 0) {
+        uint32_t icol = (enabled && fw > 28) ? 0x111318 : (enabled ? TEXT_HI : TEXT_FAINT);
+        gfx_image_tint(s, r.x + 12, r.y + (r.h - 16) / 2, &icons[icon][ICON_16], icol, 255);
+    }
+    if (pct_txt && pct_txt[0]) {
+        int tw = text_width(&font_ui_bold, pct_txt);
+        uint32_t tcol = (enabled && fw > r.w - tw - 18) ? 0x111318 : TEXT_HI;
+        text_draw(s, r.x + r.w - tw - 14, r.y + (r.h - font_ui_bold.line_h) / 2, &font_ui_bold, pct_txt, tcol);
+    }
+}
+
+/* Monis Control Deck (original Rail-native design: top status/power header,
+ * wide hero Wi-Fi card + Bluetooth/Airplane row, chunky tactile capsule faders
+ * with inline percentages, and inline Wi-Fi/BT auto-scan pickers). */
 static void draw_status_sheet(struct surface *s)
 {
     struct rect r = status_sheet_rect();
@@ -3490,9 +3520,9 @@ static void draw_status_sheet(struct surface *s)
     int slide = (STATUS_W + 16) * (256 - e) / 256;
     int ox = r.x - slide;
 
-    gfx_shadow(s, ox, r.y + 4, r.w, r.h, 14, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
-    gfx_rrect(s, ox, r.y, r.w, r.h, 14, RAIL_BG, 255);
-    gfx_rrect_outline(s, ox, r.y, r.w, r.h, 14, EDGE_PANEL, 255);
+    gfx_shadow(s, ox, r.y + 4, r.w, r.h, 18, THEME_SHADOW_SIZE_POPOVER, THEME_SHADOW_ALPHA_POPOVER);
+    gfx_rrect(s, ox, r.y, r.w, r.h, 18, RAIL_BG, 255);
+    gfx_rrect_outline(s, ox, r.y, r.w, r.h, 18, EDGE_PANEL, 255);
     int dx = ox - r.x;
 
     struct wifi_status wst;
@@ -3506,107 +3536,166 @@ static void draw_status_sheet(struct surface *s)
     bool bt_on = (brc >= 0 && bst.active && bst.enabled && !airplane_mode);
 
     if (status_subview == STATUS_SUB_MAIN) {
-        /* 1. Three Windows-11-style pill tiles: Wi-Fi (split), Bluetooth (split), Airplane */
+        /* 1. Top Header: Battery capsule on left, 4 circular action buttons (Settings, Lock, Restart, Power) on right */
+        struct battery_info bat;
+        power_battery_info(&bat);
+        int bpct = (bat.present && bat.percent >= 0) ? bat.percent : 100;
+        bool bchg = bat.present ? bat.charging : true;
+        char bat_msg[32];
+        if (bat.present && bat.percent >= 0)
+            ksnprintf(bat_msg, sizeof bat_msg, "%d%%", bat.percent);
+        else
+            ksnprintf(bat_msg, sizeof bat_msg, "AC");
+        int bpw = 48 + text_width(&font_ui_bold, bat_msg);
+        gfx_rrect(s, ox + 16, r.y + 14, bpw, 32, 16, RAISED_BG, 220);
+        gfx_rrect_outline(s, ox + 16, r.y + 14, bpw, 32, 16, EDGE_PANEL, 180);
+        draw_battery(s, ox + 26, r.y + 24, bpct, bchg, TEXT);
+        uint32_t bcol = (bat.present && bat.percent <= 20) ? 0xF2706B : TEXT_HI;
+        text_draw(s, ox + 56, r.y + 14 + (32 - font_ui_bold.line_h) / 2, &font_ui_bold, bat_msg, bcol);
+
+        struct rect gr = status_gear_rect();
+        gr.x += dx;
+        bool ghv = (hot.kind == T_STATUS_GEAR);
+        gfx_rrect(s, gr.x, gr.y, gr.w, gr.h, 16, RAISED_BG, ghv ? 255 : 200);
+        gfx_image_tint(s, gr.x + 8, gr.y + 8, &icons[ICON_SETTINGS][ICON_16], ghv ? ACCENT : TEXT_DIM, 255);
+
+        static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
         for (int i = 0; i < 3; i++) {
-            struct rect tr = status_tile_rect(i);
-            tr.x += dx;
-            bool on = (i == 0) ? wifi_on : (i == 1) ? bt_on : airplane_mode;
-            bool hv_main = (hot.kind == T_STATUS_TILE && hot.index == i);
-            bool hv_arr  = (hot.kind == T_STATUS_TILE_ARROW && hot.index == i);
-            uint32_t bg = on ? ACCENT : RAISED_BG;
-            uint8_t alpha = (hv_main || hv_arr) ? 255 : (on ? 235 : 215);
-            gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 10, bg, alpha);
-            if (!on)
-                gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 10, EDGE_PANEL, 180);
-
-            uint32_t fg = on ? 0x111318 : (hv_main ? TEXT_HI : TEXT);
-            int icon = ICON_PLANE;
-            if (i == 0) {
-                if (wst.state == WIFI_S_CONNECTED)
-                    icon = wst.rssi >= 28 ? ICON_WIFI3 : wst.rssi >= 18 ? ICON_WIFI2 : wst.rssi >= 8 ? ICON_WIFI1 : ICON_WIFI0;
-                else if (wst.state == WIFI_S_CONNECTING || wst.state == WIFI_S_SCANNING)
-                    icon = ICON_WIFI0 + (int)((timer_ticks() / 300) % 4);
-                else
-                    icon = wifi_on ? ICON_WIFI2 : ICON_WIFI0;
-            } else if (i == 1) {
-                icon = ICON_BLUETOOTH;
-            }
-
-            if (i == 0 || i == 1) {
-                int lw = tr.w * 60 / 100;
-                if (hv_main)
-                    gfx_rrect(s, tr.x, tr.y, lw, tr.h, 10, on ? ACCENT_HOVER : rgb_mix(RAISED_BG, 0xFFFFFF, 16), 255);
-                if (hv_arr)
-                    gfx_rrect(s, tr.x + lw, tr.y, tr.w - lw, tr.h, 10, on ? ACCENT_HOVER : rgb_mix(RAISED_BG, 0xFFFFFF, 16), 255);
-                gfx_fill(s, tr.x + lw, tr.y + 8, 1, tr.h - 16, on ? 0x111318 : EDGE_PANEL);
-                gfx_image_tint(s, tr.x + (lw - 16) / 2, tr.y + (tr.h - 16) / 2, &icons[icon][ICON_16], fg, 255);
-                draw_chevron(s, tr.x + lw + (tr.w - lw) / 2, tr.y + tr.h / 2, 1, on ? 0x111318 : (hv_arr ? TEXT_HI : TEXT_DIM));
-            } else {
-                gfx_image_tint(s, tr.x + (tr.w - 16) / 2, tr.y + (tr.h - 16) / 2, &icons[icon][ICON_16], fg, 255);
-            }
-
-            const char *lbl = (i == 0) ? ((wst.state == WIFI_S_CONNECTED && wst.ssid[0]) ? wst.ssid : T("Wi-Fi"))
-                            : (i == 1) ? T("Bluetooth") : T("Airplane");
-            int lw_txt = text_width(&font_ui, lbl);
-            if (lw_txt <= tr.w)
-                text_draw_center(s, (struct rect){ tr.x, tr.y + tr.h + 6, tr.w, font_ui.line_h }, &font_ui, lbl, TEXT);
-            else
-                text_draw_fit(s, tr.x, tr.y + tr.h + 6, tr.w, &font_ui, lbl, TEXT);
+            struct rect pr = status_power_row(i);
+            pr.x += dx;
+            bool hv = (hot.kind == T_STATUS_POWER && hot.index == i);
+            uint32_t pbg = (hv && i == 2) ? 0xF2706B : RAISED_BG;
+            uint32_t pfg = (hv && i == 2) ? 0x111318 : (hv ? TEXT_HI : TEXT_DIM);
+            gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 16, pbg, hv ? 255 : 200);
+            gfx_image_tint(s, pr.x + 8, pr.y + 8, &icons[power_icons[i]][ICON_16], pfg, 255);
         }
 
-        /* 2. Brightness & Volume sliders (with icons on the left, Windows 11 style) */
+        /* 2. Hero Wide Wi-Fi Card (i == 0) */
+        {
+            struct rect tr = status_tile_rect(0);
+            tr.x += dx;
+            bool hv_main = (hot.kind == T_STATUS_TILE && hot.index == 0);
+            bool hv_arr  = (hot.kind == T_STATUS_TILE_ARROW && hot.index == 0);
+            uint32_t cbg = wifi_on ? rgb_mix(RAISED_BG, ACCENT, 24) : RAISED_BG;
+            gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 16, cbg, (hv_main || hv_arr) ? 255 : 225);
+            gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 16, wifi_on ? ACCENT : EDGE_PANEL, wifi_on ? 160 : 180);
+
+            /* Left circular ON/OFF icon badge */
+            int bx = tr.x + 10, by = tr.y + (tr.h - 38) / 2;
+            gfx_rrect(s, bx, by, 38, 38, 19, wifi_on ? (hv_main ? ACCENT_HOVER : ACCENT) : rgb_mix(RAIL_BG, RAISED_BG, 140), 255);
+            int wicon = wifi_on ? ICON_WIFI2 : ICON_WIFI0;
+            if (wst.state == WIFI_S_CONNECTED)
+                wicon = wst.rssi >= 28 ? ICON_WIFI3 : wst.rssi >= 18 ? ICON_WIFI2 : wst.rssi >= 8 ? ICON_WIFI1 : ICON_WIFI0;
+            else if (wst.state == WIFI_S_CONNECTING || wst.state == WIFI_S_SCANNING)
+                wicon = ICON_WIFI0 + (int)((timer_ticks() / 300) % 4);
+            gfx_image_tint(s, bx + 11, by + 11, &icons[wicon][ICON_16], wifi_on ? 0x111318 : TEXT_DIM, 255);
+
+            /* Center SSID + live status subtitle */
+            const char *wtitle = (wst.state == WIFI_S_CONNECTED && wst.ssid[0]) ? wst.ssid : T("Wi-Fi");
+            const char *wsub = !wifi_on ? T("Off")
+                             : (wst.state == WIFI_S_CONNECTED) ? T("Connected")
+                             : (wst.state == WIFI_S_CONNECTING) ? T("Connecting...")
+                             : (wst.state == WIFI_S_SCANNING) ? T("Scanning...")
+                             : T("Tap to choose network");
+            text_draw_fit(s, tr.x + 60, tr.y + 10, tr.w - 98, &font_ui_bold, wtitle, TEXT_HI);
+            text_draw_fit(s, tr.x + 60, tr.y + 30, tr.w - 98, &font_ui, wsub,
+                          (wst.state == WIFI_S_CONNECTED) ? 0x4ADE80 : TEXT_DIM);
+
+            /* Right chevron pill */
+            if (hv_arr)
+                gfx_rrect(s, tr.x + tr.w - 34, tr.y + 12, 24, tr.h - 24, 12, rgb_mix(RAISED_BG, 0xFFFFFF, 25), 220);
+            draw_chevron(s, tr.x + tr.w - 22, tr.y + tr.h / 2, 1, hv_arr ? TEXT_HI : TEXT_DIM);
+        }
+
+        /* 3. Row 2: Bluetooth Card (i == 1) + Airplane Pill (i == 2) */
+        {
+            struct rect tr = status_tile_rect(1);
+            tr.x += dx;
+            bool hv_main = (hot.kind == T_STATUS_TILE && hot.index == 1);
+            bool hv_arr  = (hot.kind == T_STATUS_TILE_ARROW && hot.index == 1);
+            uint32_t cbg = bt_on ? rgb_mix(RAISED_BG, ACCENT, 24) : RAISED_BG;
+            gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 16, cbg, (hv_main || hv_arr) ? 255 : 225);
+            gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 16, bt_on ? ACCENT : EDGE_PANEL, bt_on ? 160 : 180);
+
+            int bx = tr.x + 9, by = tr.y + (tr.h - 36) / 2;
+            gfx_rrect(s, bx, by, 36, 36, 18, bt_on ? (hv_main ? ACCENT_HOVER : ACCENT) : rgb_mix(RAIL_BG, RAISED_BG, 140), 255);
+            gfx_image_tint(s, bx + 10, by + 10, &icons[ICON_BLUETOOTH][ICON_16], bt_on ? 0x111318 : TEXT_DIM, 255);
+
+            text_draw_fit(s, tr.x + 54, tr.y + 9, tr.w - 82, &font_ui_bold, T("Bluetooth"), TEXT_HI);
+            text_draw_fit(s, tr.x + 54, tr.y + 29, tr.w - 82, &font_ui,
+                          bt_on ? T("Ready") : T("Off"), bt_on ? ACCENT : TEXT_DIM);
+            draw_chevron(s, tr.x + tr.w - 18, tr.y + tr.h / 2, 1, hv_arr ? TEXT_HI : TEXT_DIM);
+        }
+        {
+            struct rect tr = status_tile_rect(2);
+            tr.x += dx;
+            bool hv = (hot.kind == T_STATUS_TILE && hot.index == 2);
+            uint32_t cbg = airplane_mode ? ACCENT : RAISED_BG;
+            gfx_rrect(s, tr.x, tr.y, tr.w, tr.h, 16, cbg, hv ? 255 : 220);
+            if (!airplane_mode)
+                gfx_rrect_outline(s, tr.x, tr.y, tr.w, tr.h, 16, EDGE_PANEL, 180);
+            uint32_t fg = airplane_mode ? 0x111318 : (hv ? TEXT_HI : TEXT);
+            gfx_image_tint(s, tr.x + (tr.w - 16) / 2, tr.y + 9, &icons[ICON_PLANE][ICON_16], fg, 255);
+            text_draw_center(s, (struct rect){ tr.x + 4, tr.y + 30, tr.w - 8, font_ui.line_h }, &font_ui,
+                             T("Airplane"), airplane_mode ? 0x111318 : TEXT_DIM);
+        }
+
+        /* 4. Monis Signature Capsule Faders (Brightness + Volume with live % inside) */
+        text_draw(s, r.x + STATUS_PAD + dx + 4, r.y + 194, &font_caps, T("LEVELS"), TEXT_DIM);
+
         struct rect dr = status_disp_slider();
         dr.x += dx;
-        gfx_image_tint(s, r.x + STATUS_PAD + dx + 2, dr.y + (dr.h - 16) / 2, &icons[ICON_DISPLAY][ICON_16], TEXT, 255);
-        draw_slider(s, dr, brightness_level, true, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 1);
+        char bp_str[12];
+        ksnprintf(bp_str, sizeof bp_str, "%d%%", brightness_level / 10);
+        draw_capsule_fader(s, dr, brightness_level, true,
+                           hot.kind == T_STATUS_SLIDER && hot.index == 1, ICON_DISPLAY, bp_str);
 
         struct audio_info ainfo;
         audio_get_info(&ainfo);
         bool have_audio = ainfo.state != AUDIO_S_NONE;
         bool mute = audio_muted() || !have_audio;
         int vol = mute ? 0 : audio_master();
-        struct rect sr = status_sound_slider();
-        sr.x += dx;
+
         struct rect mr = status_mute_rect();
         mr.x += dx;
-        draw_speaker(s, mr.x + 2, mr.y + 4, vol, mute, hot.kind == T_STATUS_MUTE ? TEXT_HI : TEXT);
-        draw_slider(s, sr, mute ? 0 : vol * 10, have_audio, hot.kind == T_STATUS_SLIDER ? hot.index : -1, 0);
+        bool mhv = (hot.kind == T_STATUS_MUTE);
+        gfx_rrect(s, mr.x, mr.y, mr.w, mr.h, 18, RAISED_BG, mhv ? 255 : 220);
+        gfx_rrect_outline(s, mr.x, mr.y, mr.w, mr.h, 18, mhv ? ACCENT : EDGE_PANEL, 180);
+        draw_speaker(s, mr.x + 8, mr.y + 10, vol, mute, mhv ? TEXT_HI : TEXT);
 
-        /* 3. Compact 3-button Power row (Lock | Restart | Shut down) */
-        static const int power_icons[3] = { ICON_MOON, ICON_REBOOT, ICON_POWER };
-        static const char *const power_labels[3] = { N_("Lock"), N_("Restart"), N_("Shut down") };
-        for (int i = 0; i < 3; i++) {
-            struct rect pr = status_power_row(i);
-            pr.x += dx;
-            bool hv = hot.kind == T_STATUS_POWER && hot.index == i;
-            gfx_rrect(s, pr.x, pr.y, pr.w, pr.h, 8, RAISED_BG, hv ? 255 : 195);
-            gfx_image_tint(s, pr.x + 10, pr.y + (pr.h - 16) / 2, &icons[power_icons[i]][ICON_16], hv ? TEXT_HI : TEXT, 255);
-            text_draw_fit(s, pr.x + 30, pr.y + (pr.h - font_ui.line_h) / 2, pr.w - 34, &font_ui, T(power_labels[i]), hv ? TEXT_HI : TEXT);
-        }
+        struct rect sr = status_sound_slider();
+        sr.x += dx;
+        char vp_str[12];
+        if (mute)
+            ksnprintf(vp_str, sizeof vp_str, "%s", T("Mute"));
+        else
+            ksnprintf(vp_str, sizeof vp_str, "%d%%", vol);
+        draw_capsule_fader(s, sr, mute ? 0 : vol * 10, have_audio,
+                           hot.kind == T_STATUS_SLIDER && hot.index == 0, -1, vp_str);
     } else if (status_subview == STATUS_SUB_WIFI) {
         /* Inline Wi-Fi picker (auto-scan, zero Scan button) */
         struct rect bk = status_back_rect();
         bk.x += dx;
         if (hot.kind == T_STATUS_BACK)
-            gfx_rrect(s, bk.x, bk.y, bk.w, bk.h, 8, RAISED_BG, 230);
+            gfx_rrect(s, bk.x, bk.y, bk.w, bk.h, 15, RAISED_BG, 230);
         draw_chevron(s, bk.x + bk.w / 2, bk.y + bk.h / 2, -1, TEXT_HI);
         text_draw(s, bk.x + 38, bk.y + (bk.h - font_ui_bold.line_h) / 2, &font_ui_bold, T("Wi-Fi"), TEXT_HI);
 
         struct rect tg = status_sub_toggle_rect();
         tg.x += dx;
         draw_qs_toggle(s, tg, wifi_on, hot.kind == T_STATUS_SUB_TOGGLE);
-        gfx_fill(s, ox + 12, r.y + 46, r.w - 24, 1, EDGE_PANEL);
+        gfx_fill(s, ox + 14, r.y + 50, r.w - 28, 1, EDGE_PANEL);
 
         if (wrc < 0 || wst.state == WIFI_S_NONE) {
-            text_draw(s, ox + 18, r.y + 72, &font_ui, T("No Wi-Fi card detected."), TEXT_DIM);
+            text_draw(s, ox + 20, r.y + 76, &font_ui, T("No Wi-Fi card detected."), TEXT_DIM);
         } else if (!wifi_on) {
-            text_draw(s, ox + 18, r.y + 72, &font_ui, T("Wi-Fi is turned off."), TEXT_DIM);
+            text_draw(s, ox + 20, r.y + 76, &font_ui, T("Wi-Fi is turned off."), TEXT_DIM);
         } else if (qs_wifi_count == 0) {
-            text_draw(s, ox + 18, r.y + 72, &font_ui,
+            text_draw(s, ox + 20, r.y + 76, &font_ui,
                       wst.state == WIFI_S_SCANNING ? T("Scanning for networks...") : T("Searching for Wi-Fi networks..."),
                       TEXT_DIM);
         } else {
-            int max_rows = qs_wifi_pw_open ? 5 : 6;
+            int max_rows = qs_wifi_pw_open ? 6 : 7;
             for (int i = 0; i < qs_wifi_count && i < max_rows; i++) {
                 struct wifi_bss *bs = &qs_wifi_list[i];
                 struct rect lr = status_list_row_rect(i);
@@ -3615,38 +3704,36 @@ static void draw_status_sheet(struct surface *s)
                 bool is_sel = (qs_wifi_pw_open && strcmp(qs_wifi_sel_ssid, bs->ssid) == 0);
                 bool hv = (hot.kind == T_STATUS_LIST_ROW && hot.index == i);
                 if (hv || is_cur || is_sel)
-                    gfx_rrect(s, lr.x, lr.y, lr.w, lr.h, 8, is_cur ? rgb_mix(RAISED_BG, ACCENT, 45) : RAISED_BG, hv ? 255 : 210);
-                draw_qs_signal_bars(s, lr.x + 10, lr.y + 10, bs->rssi);
+                    gfx_rrect(s, lr.x, lr.y, lr.w, lr.h, 10, is_cur ? rgb_mix(RAISED_BG, ACCENT, 45) : RAISED_BG, hv ? 255 : 210);
+                draw_qs_signal_bars(s, lr.x + 12, lr.y + 11, bs->rssi);
                 if (bs->security != WIFI_OPEN)
-                    gfx_rrect(s, lr.x + 36, lr.y + 13, 8, 8, 2, TEXT_DIM, 220);
-                text_draw_fit(s, lr.x + 50, lr.y + (lr.h - font_ui.line_h) / 2, lr.w - 134, &font_ui, bs->ssid, TEXT_HI);
+                    gfx_rrect(s, lr.x + 38, lr.y + 14, 8, 8, 2, TEXT_DIM, 220);
+                text_draw_fit(s, lr.x + 52, lr.y + (lr.h - font_ui.line_h) / 2, lr.w - 138, &font_ui, bs->ssid, TEXT_HI);
                 if (is_cur)
-                    text_draw(s, lr.x + lr.w - 78, lr.y + (lr.h - font_ui.line_h) / 2, &font_ui, T("Connected"), 0x4ADE80);
+                    text_draw(s, lr.x + lr.w - 80, lr.y + (lr.h - font_ui.line_h) / 2, &font_ui, T("Connected"), 0x4ADE80);
             }
         }
 
         if (qs_wifi_pw_open) {
-            int py = r.y + 266;
-            gfx_fill(s, ox + 12, py - 8, r.w - 24, 1, EDGE_PANEL);
-            char ptitle[56];
-            ksnprintf(ptitle, sizeof ptitle, "%s", qs_wifi_sel_ssid);
-            text_draw_fit(s, ox + 16, py, r.w - 32, &font_ui_bold, ptitle, TEXT_HI);
-            struct rect box = { ox + 14, py + 24, r.w - 116, 30 };
-            gfx_rrect(s, box.x, box.y, box.w, box.h, 6, 0x111318, 255);
-            gfx_rrect_outline(s, box.x, box.y, box.w, box.h, 6, ACCENT, 220);
+            int py = r.y + 306;
+            gfx_fill(s, ox + 14, py - 8, r.w - 28, 1, EDGE_PANEL);
+            text_draw_fit(s, ox + 16, py, r.w - 32, &font_ui_bold, qs_wifi_sel_ssid, TEXT_HI);
+            struct rect box = { ox + 14, py + 28, r.w - 118, 32 };
+            gfx_rrect(s, box.x, box.y, box.w, box.h, 10, 0x111318, 255);
+            gfx_rrect_outline(s, box.x, box.y, box.w, box.h, 10, ACCENT, 220);
             if (qs_wifi_pw_len == 0) {
-                text_draw(s, box.x + 8, box.y + (box.h - font_ui.line_h) / 2, &font_ui, T("Password..."), TEXT_DIM);
+                text_draw(s, box.x + 10, box.y + (box.h - font_ui.line_h) / 2, &font_ui, T("Password..."), TEXT_DIM);
             } else {
                 char dots[65];
                 int dl = qs_wifi_pw_len > 24 ? 24 : qs_wifi_pw_len;
                 for (int k = 0; k < dl; k++) dots[k] = '*';
                 dots[dl] = 0;
-                text_draw_fit(s, box.x + 8, box.y + (box.h - font_ui.line_h) / 2, box.w - 16, &font_ui, dots, TEXT_HI);
+                text_draw_fit(s, box.x + 10, box.y + (box.h - font_ui.line_h) / 2, box.w - 20, &font_ui, dots, TEXT_HI);
             }
             struct rect cb = status_pw_connect_rect();
             cb.x += dx;
             bool chv = (hot.kind == T_STATUS_CONNECT);
-            gfx_rrect(s, cb.x, cb.y, cb.w, cb.h, 6, chv ? ACCENT_HOVER : ACCENT, 255);
+            gfx_rrect(s, cb.x, cb.y, cb.w, cb.h, 10, chv ? ACCENT_HOVER : ACCENT, 255);
             text_draw_center(s, (struct rect){ cb.x, cb.y + (cb.h - font_ui_bold.line_h) / 2, cb.w, font_ui_bold.line_h },
                              &font_ui_bold, T("Connect"), 0x111318);
         }
@@ -3655,34 +3742,34 @@ static void draw_status_sheet(struct surface *s)
         struct rect bk = status_back_rect();
         bk.x += dx;
         if (hot.kind == T_STATUS_BACK)
-            gfx_rrect(s, bk.x, bk.y, bk.w, bk.h, 8, RAISED_BG, 230);
+            gfx_rrect(s, bk.x, bk.y, bk.w, bk.h, 15, RAISED_BG, 230);
         draw_chevron(s, bk.x + bk.w / 2, bk.y + bk.h / 2, -1, TEXT_HI);
         text_draw(s, bk.x + 38, bk.y + (bk.h - font_ui_bold.line_h) / 2, &font_ui_bold, T("Bluetooth"), TEXT_HI);
 
         struct rect tg = status_sub_toggle_rect();
         tg.x += dx;
         draw_qs_toggle(s, tg, bt_on, hot.kind == T_STATUS_SUB_TOGGLE);
-        gfx_fill(s, ox + 12, r.y + 46, r.w - 24, 1, EDGE_PANEL);
+        gfx_fill(s, ox + 14, r.y + 50, r.w - 28, 1, EDGE_PANEL);
 
         if (brc < 0 || !bst.active) {
-            text_draw(s, ox + 18, r.y + 72, &font_ui, T("No Bluetooth adapter detected."), TEXT_DIM);
+            text_draw(s, ox + 20, r.y + 76, &font_ui, T("No Bluetooth adapter detected."), TEXT_DIM);
         } else if (!bt_on) {
-            text_draw(s, ox + 18, r.y + 72, &font_ui, T("Bluetooth is turned off."), TEXT_DIM);
+            text_draw(s, ox + 20, r.y + 76, &font_ui, T("Bluetooth is turned off."), TEXT_DIM);
         } else if (qs_bt_count == 0) {
-            text_draw(s, ox + 18, r.y + 72, &font_ui, T("Searching for Bluetooth devices..."), TEXT_DIM);
+            text_draw(s, ox + 20, r.y + 76, &font_ui, T("Searching for Bluetooth devices..."), TEXT_DIM);
         } else {
-            for (int i = 0; i < qs_bt_count && i < 6; i++) {
+            for (int i = 0; i < qs_bt_count && i < 7; i++) {
                 struct bt_peer_info *bp = &qs_bt_list[i];
                 struct rect lr = status_list_row_rect(i);
                 lr.x += dx;
                 bool hv = (hot.kind == T_STATUS_LIST_ROW && hot.index == i);
                 if (hv || bp->connected)
-                    gfx_rrect(s, lr.x, lr.y, lr.w, lr.h, 8, bp->connected ? rgb_mix(RAISED_BG, ACCENT, 45) : RAISED_BG, hv ? 255 : 210);
-                gfx_image_tint(s, lr.x + 10, lr.y + (lr.h - 16) / 2, &icons[ICON_BLUETOOTH][ICON_16],
+                    gfx_rrect(s, lr.x, lr.y, lr.w, lr.h, 10, bp->connected ? rgb_mix(RAISED_BG, ACCENT, 45) : RAISED_BG, hv ? 255 : 210);
+                gfx_image_tint(s, lr.x + 12, lr.y + (lr.h - 16) / 2, &icons[ICON_BLUETOOTH][ICON_16],
                                bp->connected ? ACCENT : TEXT, 255);
-                text_draw_fit(s, lr.x + 34, lr.y + (lr.h - font_ui.line_h) / 2, lr.w - 116, &font_ui, bp->name, TEXT_HI);
+                text_draw_fit(s, lr.x + 36, lr.y + (lr.h - font_ui.line_h) / 2, lr.w - 118, &font_ui, bp->name, TEXT_HI);
                 if (bp->connected) {
-                    text_draw(s, lr.x + lr.w - 78, lr.y + (lr.h - font_ui.line_h) / 2, &font_ui, T("Connected"), 0x4ADE80);
+                    text_draw(s, lr.x + lr.w - 80, lr.y + (lr.h - font_ui.line_h) / 2, &font_ui, T("Connected"), 0x4ADE80);
                 } else {
                     char rbuf[16];
                     ksnprintf(rbuf, sizeof rbuf, "%d dBm", (int)bp->rssi);
@@ -3691,30 +3778,6 @@ static void draw_status_sheet(struct surface *s)
             }
         }
     }
-
-    /* Windows-11-style Footer bar: Battery % on left, Settings gear on right */
-    struct rect fr = status_footer_rect();
-    fr.x += dx;
-    gfx_fill(s, fr.x + 1, fr.y, fr.w - 2, 1, EDGE_PANEL);
-    struct battery_info bat;
-    power_battery_info(&bat);
-    int bpct = (bat.present && bat.percent >= 0) ? bat.percent : 100;
-    bool bchg = bat.present ? bat.charging : true;
-    draw_battery(s, fr.x + 16, fr.y + (fr.h - 12) / 2, bpct, bchg, TEXT);
-    char bat_msg[32];
-    if (bat.present && bat.percent >= 0)
-        ksnprintf(bat_msg, sizeof bat_msg, "%%%d", bat.percent);
-    else
-        ksnprintf(bat_msg, sizeof bat_msg, "AC");
-    uint32_t bcol = (bat.present && bat.percent <= 20) ? 0xF2706B : TEXT;
-    text_draw(s, fr.x + 48, fr.y + (fr.h - font_ui_bold.line_h) / 2, &font_ui_bold, bat_msg, bcol);
-
-    struct rect gr = status_gear_rect();
-    gr.x += dx;
-    if (hot.kind == T_STATUS_GEAR)
-        gfx_rrect(s, gr.x, gr.y, gr.w, gr.h, 8, RAISED_BG, 230);
-    gfx_image_tint(s, gr.x + (gr.w - 16) / 2, gr.y + (gr.h - 16) / 2, &icons[ICON_SETTINGS][ICON_16],
-                   hot.kind == T_STATUS_GEAR ? TEXT_HI : TEXT_DIM, 255);
 
     if (status_hint[0] && timer_ticks() - status_hint_t0 < STATUS_HINT_MS) {
         int hw = text_width(&font_ui, status_hint) + 28;
@@ -4175,9 +4238,9 @@ static struct target hit_test(int x, int y)
                 return (struct target){ T_CMDBAR_ROW, k, 0, 0, cmdbar_row_rect(k) };
     }
     if (status_open) {
-        if (rect_contains(status_gear_rect(), x, y))
-            return (struct target){ T_STATUS_GEAR, 0, 0, 0, status_gear_rect() };
         if (status_subview == STATUS_SUB_MAIN) {
+            if (rect_contains(status_gear_rect(), x, y))
+                return (struct target){ T_STATUS_GEAR, 0, 0, 0, status_gear_rect() };
             for (int i = 0; i < 3; i++)
                 if (rect_contains(status_power_row(i), x, y))
                     return (struct target){ T_STATUS_POWER, i, 0, 0, status_power_row(i) };

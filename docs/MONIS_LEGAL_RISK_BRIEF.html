@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Monis OS — Intellectual Property &amp; Legal Risk Briefing</title>
+<style>
+  /* Strictly no-color, black-and-white printer-friendly stylesheet */
+  @page {
+    size: A4;
+    margin: 18mm 16mm 18mm 16mm;
+  }
+  * {
+    box-sizing: border-box;
+    color: #000000 !important;
+    background: #FFFFFF !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+  body {
+    font-family: "Georgia", "Times New Roman", serif;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 20px;
+  }
+  header {
+    border-top: 3px solid #000;
+    border-bottom: 1.5px solid #000;
+    padding: 12px 0;
+    margin-bottom: 18px;
+  }
+  h1 {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 18pt;
+    margin: 0 0 6px 0;
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+  }
+  .meta {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 9pt;
+    margin: 2px 0;
+  }
+  .disclaimer {
+    border: 1px solid #000;
+    padding: 8px 12px;
+    font-size: 9.2pt;
+    font-style: italic;
+    margin-bottom: 18px;
+  }
+  h2 {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 12.5pt;
+    border-bottom: 1.5px solid #000;
+    padding-bottom: 3px;
+    margin-top: 22px;
+    margin-bottom: 10px;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 10.5pt;
+    margin: 12px 0 4px 0;
+    page-break-after: avoid;
+  }
+  p {
+    margin: 0 0 8px 0;
+  }
+  ul, ol {
+    margin: 4px 0 10px 0;
+    padding-left: 20px;
+  }
+  li {
+    margin-bottom: 4px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10px 0 16px 0;
+    font-size: 9.2pt;
+  }
+  th, td {
+    border: 1px solid #000;
+    padding: 6px 8px;
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-weight: bold;
+    border-bottom: 2px solid #000;
+  }
+  .case-box {
+    border: 1px solid #000;
+    border-left: 4px solid #000;
+    padding: 8px 12px;
+    margin: 8px 0 12px 0;
+    page-break-inside: avoid;
+  }
+  .case-title {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-weight: bold;
+    font-size: 9.8pt;
+    margin-bottom: 4px;
+  }
+  .risk-tag {
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-weight: bold;
+    font-size: 8.5pt;
+    border: 1px solid #000;
+    padding: 1px 5px;
+    display: inline-block;
+    margin-left: 6px;
+    text-transform: uppercase;
+  }
+  .section {
+    page-break-inside: avoid;
+  }
+  .checklist li {
+    list-style-type: none;
+    margin-left: -18px;
+  }
+  .checklist li::before {
+    content: "[ ] ";
+    font-family: "Courier New", monospace;
+    font-weight: bold;
+  }
+  footer {
+    margin-top: 24px;
+    padding-top: 8px;
+    border-top: 1px solid #000;
+    font-family: "Arial", "Helvetica", sans-serif;
+    font-size: 8.5pt;
+    text-align: center;
+  }
+  @media print {
+    body { padding: 0; max-width: none; }
+    .no-print { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Monis OS — Legal &amp; Intellectual Property Risk Briefing</h1>
+  <div class="meta"><strong>Project:</strong> Monis OS (Custom x86_64 Operating System) &nbsp;|&nbsp; <strong>Prepared:</strong> November 2026 &nbsp;|&nbsp; <strong>Format:</strong> Monochrome Print Edition</div>
+  <div class="meta"><strong>Purpose:</strong> Identify where Monis could face lawsuits before a public beta release, analyze landmark real-world court cases, and define exact engineering safeguards.</div>
+</header>
+
+<div class="disclaimer">
+  <strong>Note:</strong> This document is an engineering and historical legal-literacy briefing based on public court decisions and open-source licenses. It is not formal legal advice from a licensed attorney. Before any commercial release or public distribution, consult an IP attorney if needed.
+</div>
+
+<h2>1. Executive Risk Summary Table</h2>
+<table>
+  <thead>
+    <tr>
+      <th style="width:20%;">Feature / Area in Monis</th>
+      <th style="width:12%;">Risk Level</th>
+      <th style="width:28%;">Legal Theory (Why We Could Be Sued)</th>
+      <th style="width:40%;">Required Action Before Public Beta</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Bundled Minecraft 1.18 JAR &amp; Game Assets</strong></td>
+      <td><strong>CRITICAL</strong></td>
+      <td>Copyright infringement &amp; Mojang/Microsoft EULA violation (redistributing copyrighted game files without license).</td>
+      <td>Remove Mojang JAR/assets from public ISO/USB. Ship only a clean launcher that downloads files after user logs in.</td>
+    </tr>
+    <tr>
+      <td><strong>GPL / LGPL Binaries &amp; Linux Driver Code</strong><br>(GRUB, BusyBox, OpenJDK, glibc, iwlwifi/btintel)</td>
+      <td><strong>HIGH</strong></td>
+      <td>GPLv2 / GPLv3 copyright infringement if binaries are shipped without Complete Corresponding Source (CCS), or if GPLv2 code is mixed into a closed kernel.</td>
+      <td>License kernel cleanly (GPLv2 if any Linux code is copied, or pure clean-room/BSD); include all license texts &amp; source offer.</td>
+    </tr>
+    <tr>
+      <td><strong>Firefox Branding &amp; Logo</strong><br>(Rail icon &amp; app name)</td>
+      <td><strong>MEDIUM-HIGH</strong></td>
+      <td>Trademark infringement (Mozilla Trademark Policy). Code is MPL 2.0, but "Firefox" name &amp; logo are strictly controlled.</td>
+      <td>Ship unmodified official Mozilla binaries, download on demand via installer, or rebrand if custom-patched.</td>
+    </tr>
+    <tr>
+      <td><strong>UI "Look and Feel" / Icons / Design</strong><br>(Quick Settings, Desktop Shell)</td>
+      <td><strong>MEDIUM</strong></td>
+      <td>Design patents &amp; trade dress (if a UI clones Windows/macOS 1:1); copyright on exact icons, fonts, or sounds.</td>
+      <td>Keep Monis's original Rail &amp; Control Deck design, original sounds, and open-licensed fonts (Inter, JetBrains Mono).</td>
+    </tr>
+    <tr>
+      <td><strong>Patent-Encumbered Media Codecs</strong><br>(H.264 / H.265 / AAC in FFmpeg)</td>
+      <td><strong>MEDIUM</strong></td>
+      <td>Patent infringement (MPEG LA / Via LA patent pools) for distributing commercial/public decoders without royalty.</td>
+      <td>Default to royalty-free codecs (VP9, AV1, Opus) or let users install codec packs separately after boot.</td>
+    </tr>
+    <tr>
+      <td><strong>Intel Binary Firmware</strong><br>(<code>iwlwifi-*.ucode</code>, <code>ibt-*.sfi/.ddc</code>)</td>
+      <td><strong>LOW (If Compliant)</strong></td>
+      <td>License breach only if firmware is modified or <code>LICENCE.iwlwifi_firmware</code> is omitted.</td>
+      <td>Keep binaries 100% unmodified and bundle <code>LICENCE.iwlwifi_firmware</code> in <code>/usr/share/doc/</code>.</td>
+    </tr>
+    <tr>
+      <td><strong>Linux Syscall ABI &amp; WCL (.exe Layer)</strong></td>
+      <td><strong>LOW (If Clean-Room)</strong></td>
+      <td>API copyright (largely defeated by Fair Use) or trade-secret contamination if leaked Windows code is ever copied.</td>
+      <td>Keep 100% clean-room (never copy Microsoft DLLs or leaked source); document APIs from public specs only.</td>
+    </tr>
+    <tr>
+      <td><strong>OS Name ("Monis") &amp; Installer Liability</strong></td>
+      <td><strong>LOW-MEDIUM</strong></td>
+      <td>Trademark conflict with an existing software product; negligence claims if installer wipes a user's SSD.</td>
+      <td>Check trademark databases (USPTO/EUIPO/TurkPatent); include clear "AS IS / NO WARRANTY" notice &amp; disk-wipe confirmation.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>2. Detailed Risk Analysis &amp; Real-World Lawsuits</h2>
+
+<h3>2.1 Bundled Copyrighted Game Files (Minecraft 1.18) <span class="risk-tag">Risk: Critical</span></h3>
+<p><strong>Where in Monis:</strong> Currently, our personal test USB image bundles Minecraft 1.18 client files and assets inside the payload partition for offline boot testing.</p>
+<p><strong>Why we can get sued:</strong> Making an OS <em>capable</em> of running Minecraft is 100% legal. However, distributing Mojang/Microsoft's copyrighted <code>client.jar</code>, textures, sounds, or assets inside a downloadable public OS image is direct copyright infringement and violates the Minecraft EULA.</p>
+<div class="case-box">
+  <div class="case-title">Real Example 1: Nintendo of America Inc. v. Tropic Haze LLC (Yuzu Emulator) — 2024 (D.R.I.)</div>
+  <p><strong>What happened:</strong> Nintendo sued the creators of the Yuzu Nintendo Switch emulator, alleging that the team facilitated bypassing encryption keys and that internal/Patreon channels circulated copyrighted Switch game files (specifically <em>The Legend of Zelda: Tears of the Kingdom</em> before launch).</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>Nintendo won.</strong> Within one week, Tropic Haze settled for <strong>$2.4 million</strong>, agreed to a permanent injunction shutting down Yuzu and Citra, and surrendered the domain and source repositories.</p>
+</div>
+<div class="case-box">
+  <div class="case-title">Real Example 2: Bukkit / CraftBukkit DMCA Takedown — 2014</div>
+  <p><strong>What happened:</strong> CraftBukkit distributed Minecraft server software combining Mojang's proprietary server code with GPL-licensed wrapper code. A major contributor (Wesley Wolfe) filed a DMCA takedown arguing that Mojang had not released the server source under GPL.</p>
+  <p><strong>Who won &amp; how it ended:</strong> The DMCA takedown succeeded; CraftBukkit downloads were pulled offline permanently, forcing the Minecraft community to rebuild around clean-room build tools (Spigot BuildTools) that patch user-downloaded Mojang JARs locally rather than redistributing them.</p>
+</div>
+<p><strong>How Monis stays safe:</strong> Never ship Mojang's JAR or assets in any public image. Ship only a clean launcher script/UI that downloads Minecraft after the user signs into their own Microsoft/Mojang account.</p>
+
+<h3>2.2 Open-Source Copyleft Licenses (GPLv2 / GPLv3 / LGPL) <span class="risk-tag">Risk: High</span></h3>
+<p><strong>Where in Monis:</strong> Monis uses GRUB 2 (GPLv3), BusyBox (GPLv2), OpenJDK 21 (GPLv2 + Classpath Exception), glibc (LGPLv2.1), and driver behavior modeled after Linux's <code>iwlwifi</code> and <code>btusb</code>/<code>btintel</code>.</p>
+<p><strong>Why we can get sued:</strong> GPL is a copyright license, not "public domain." If you distribute GPL binaries without offering the Complete Corresponding Source (CCS) — or if you copy GPLv2 Linux kernel source code directly into a closed-source/non-GPL kernel — copyright holders can sue for copyright infringement and force an injunction stopping distribution.</p>
+<div class="case-box">
+  <div class="case-title">Real Example 1: BusyBox GPL Enforcement Lawsuits (SFLC / Andersen &amp; Landley v. Monsoon, Westinghouse, Best Buy, et al.) — 2007–2010 (S.D.N.Y.)</div>
+  <p><strong>What happened:</strong> Electronics companies bundled the GPLv2 BusyBox binary inside firmware/devices without providing BusyBox's source code.</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>The BusyBox developers won.</strong> Most defendants settled by releasing source code, paying undisclosed damages, and appointing an internal Open Source Compliance Officer. Against Westinghouse (which defaulted), the court awarded <strong>triple damages, attorney fees, an injunction, and seizure of infringing inventory</strong>.</p>
+</div>
+<div class="case-box">
+  <div class="case-title">Real Example 2: Software Freedom Conservancy (SFC) v. Vizio, Inc. — 2021–Present (California Superior Court)</div>
+  <p><strong>What happened:</strong> SFC sued Vizio for shipping Linux kernel and GPLv2 components inside SmartCast TVs without providing the complete source code needed to rebuild and reinstall them.</p>
+  <p><strong>Who won &amp; how it ended:</strong> Ongoing, but in 2024 the court issued a landmark ruling that <strong>end-user consumers have standing to sue as third-party beneficiaries</strong> of the GPLv2 license to demand source code.</p>
+</div>
+<div class="case-box">
+  <div class="case-title">Real Example 3: Christoph Hellwig v. VMware, Inc. — 2015–2019 (Germany)</div>
+  <p><strong>What happened:</strong> Linux kernel developer Christoph Hellwig sued VMware alleging VMware created a derivative work of the GPLv2 Linux kernel by linking Linux drivers to VMware's proprietary <code>vmkernel</code> through a shim layer (<code>vmklinux</code>).</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>VMware won on procedural/evidentiary grounds</strong> (German courts found Hellwig had not isolated which specific lines were solely his copyright). However, the lawsuit was expensive and damaged VMware's reputation enough that <strong>VMware permanently deprecated and removed <code>vmklinux</code></strong>.</p>
+</div>
+<p><strong>How Monis stays safe:</strong> (1) Always include full license texts and a public source repository/tarball for GRUB, BusyBox, glibc, and OpenJDK. (2) Keep Monis's kernel either GPLv2-licensed (if any Linux driver code is directly ported) or strictly clean-room written from hardware specifications / BSD-licensed sources.</p>
+
+<h3>2.3 Trademarks &amp; Pre-Installed App Branding (Firefox, OS Name) <span class="risk-tag">Risk: Medium-High</span></h3>
+<p><strong>Where in Monis:</strong> Shipping Firefox pre-installed with the official Firefox name and Fox-and-Globe icon on the Rail, plus choosing the OS name ("Monis").</p>
+<p><strong>Why we can get sued:</strong> Open-source code licenses (like Mozilla's MPL 2.0) do <em>not</em> grant trademark rights. Distributing a modified build under the "Firefox" name/logo without approval violates Mozilla's trademark policy. Similarly, naming an OS something confusingly close to an existing OS trademark invites a trademark lawsuit.</p>
+<div class="case-box">
+  <div class="case-title">Real Example 1: Microsoft Corp. v. Lindows, Inc. — 2001–2004 (W.D. Wash.)</div>
+  <p><strong>What happened:</strong> A Linux distribution called "LindowsOS" aimed to run Windows apps on Linux. Microsoft sued for trademark infringement over the similarity to "Windows."</p>
+  <p><strong>Who won &amp; how it ended:</strong> Although Lindows initially argued "windows" was generic in the US, Microsoft won injunctions in Europe (Netherlands, Finland, Sweden). The case ended in a <strong>$20 million settlement</strong> where Lindows agreed to rename itself to <strong>Linspire</strong> and transfer the Lindows domains to Microsoft.</p>
+</div>
+<div class="case-box">
+  <div class="case-title">Real Example 2: Debian vs. Mozilla Trademark Dispute — 2006–2016</div>
+  <p><strong>What happened:</strong> Debian applied security patches and custom changes to Firefox while using the official Firefox name and logo. Mozilla objected under its trademark policy.</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>Mozilla's trademark control held.</strong> Debian had to strip the branding and rename the browser to <strong>Iceweasel</strong> for 10 years until Debian and Mozilla agreed on patch/branding rules in 2016.</p>
+</div>
+<p><strong>How Monis stays safe:</strong> Either download unmodified official Mozilla Firefox binaries on first launch via an app installer, or use unbranded/rebranded builds if custom patches are ever applied. Run a quick trademark check on "Monis" in the OS/software class (Nice Class 9) before public beta.</p>
+
+<h3>2.4 UI "Look and Feel", Design Patents &amp; Trade Dress <span class="risk-tag">Risk: Medium</span></h3>
+<p><strong>Where in Monis:</strong> Desktop shell, Quick Settings / Control Deck, icons, window controls, boot animation, and system sounds.</p>
+<p><strong>Why we can get sued:</strong> Basic functional UI concepts (overlapping windows, taskbars, sliders, toggles) cannot be copyrighted. However, <strong>exact icons, exact artwork, proprietary fonts (Segoe UI / San Francisco), proprietary sounds, and patented ornamental UI designs</strong> <em>are</em> legally protected.</p>
+<div class="case-box">
+  <div class="case-title">Real Example 1: Apple Computer, Inc. v. Microsoft Corp. — 1988–1994 (9th Cir.)</div>
+  <p><strong>What happened:</strong> Apple sued Microsoft and HP claiming Windows 2.03 and 3.0 illegally copied the Macintosh GUI "look and feel" (overlapping windows, icons, menus, trash can).</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>Microsoft won.</strong> The 9th Circuit ruled that functional GUI ideas and standard desktop metaphors are uncopyrightable under the merger doctrine and <em>scènes à faire</em>; only "virtually identical" copying of original artistic expression infringes copyright.</p>
+</div>
+<div class="case-box">
+  <div class="case-title">Real Example 2: Apple Inc. v. Samsung Electronics Co. — 2011–2018 (N.D. Cal. / U.S. Supreme Court)</div>
+  <p><strong>What happened:</strong> Apple sued Samsung not just on copyright, but on <strong>Design Patents</strong> covering the ornamental appearance of the iPhone hardware and its rounded-rectangle grid of app icons.</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>Apple won.</strong> After years of appeals (including a U.S. Supreme Court ruling on damages calculation), a 2018 jury awarded Apple <strong>$539 million</strong>, after which both sides reached a final confidential settlement.</p>
+</div>
+<p><strong>How Monis stays safe:</strong> Keep Monis's own original <strong>Rail &amp; Control Deck</strong> visual language (as we just redesigned!), keep all 27 original Monis system sounds, use only open-licensed fonts (Inter, JetBrains Mono under SIL OFL), and never copy icon SVGs/PNGs from Windows or macOS.</p>
+
+<h3>2.5 Compatibility Layers (Linux Syscalls &amp; WCL Windows PE32+ Layer) <span class="risk-tag">Risk: Low (If Clean-Room)</span></h3>
+<p><strong>Where in Monis:</strong> <code>kernel/linux/</code> (Linux x86_64 syscall ABI) and <code>kernel/wcl/</code> (Windows PE32+ <code>.exe</code> loader/API layer).</p>
+<p><strong>Why we could be sued (and why clean-room implementations win):</strong> Reimplementing an OS's public APIs so users can run software they already own has been repeatedly upheld as lawful interoperability — <em>provided</em> you never copy proprietary binaries/DLLs or leaked source code.</p>
+<div class="case-box">
+  <div class="case-title">Real Example 1: Google LLC v. Oracle America, Inc. — 2021 (U.S. Supreme Court)</div>
+  <p><strong>What happened:</strong> Oracle sued Google for roughly $9 billion because Android reimplemented 11,500 lines of Java SE API declaring code so Java programmers could write Android apps.</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>Google won (6–2).</strong> The U.S. Supreme Court held that reimplementing declaring APIs for software interoperability and developer compatibility is <strong>Fair Use</strong> as a matter of law.</p>
+</div>
+<div class="case-box">
+  <div class="case-title">Real Example 2: Sony Computer Entertainment, Inc. v. Connectix Corp. — 2000 (9th Cir.)</div>
+  <p><strong>What happened:</strong> Connectix reverse-engineered the PlayStation BIOS to build a clean-room Virtual Game Station emulator for Mac/PC. Sony sued for copyright infringement.</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>Connectix won.</strong> The 9th Circuit ruled that intermediate copying during reverse engineering to achieve functional compatibility is <strong>Fair Use</strong>, as long as the final product contains no copyrighted Sony code.</p>
+</div>
+<p><strong>How Monis stays safe:</strong> Never include Microsoft Windows DLLs in Monis, never inspect leaked Windows source code, and document all WCL APIs from public Microsoft Docs or clean-room testing (the exact model used by Wine for 30+ years).</p>
+
+<h3>2.6 Media Codecs &amp; Filesystem Patents (FFmpeg H.264/AAC, FAT) <span class="risk-tag">Risk: Medium</span></h3>
+<p><strong>Where in Monis:</strong> Bundling <code>libavcodec.so.61</code> (FFmpeg) inside the Linux sysroot for Firefox video playback.</p>
+<p><strong>Why we can get sued:</strong> While FFmpeg itself is open source (LGPL/GPL), the H.264, H.265/HEVC, and AAC standards are covered by patent pools (Via LA / MPEG LA) that require per-unit royalties if you distribute compiled decoders to the public above small thresholds.</p>
+<div class="case-box">
+  <div class="case-title">Real Example: Microsoft Corp. v. TomTom N.V. — 2009 (W.D. Wash.)</div>
+  <p><strong>What happened:</strong> Microsoft sued GPS maker TomTom because TomTom's Linux kernel used the <code>vfat</code> driver, which implemented Microsoft's then-active patents on FAT32 Long File Names (LFN).</p>
+  <p><strong>Who won &amp; how it ended:</strong> <strong>Settled out of court.</strong> TomTom paid Microsoft for a patent license and agreed to remove certain FAT LFN code. (Note: Microsoft's FAT LFN patents have since <strong>expired</strong>, and Microsoft opened exFAT for Linux in 2019 — but H.264/HEVC codec patents remain active in many jurisdictions.)</p>
+</div>
+<p><strong>How Monis stays safe:</strong> For public releases, build/ship FFmpeg with royalty-free codecs only (<strong>VP9, AV1, Opus, Vorbis, Theora</strong> — which YouTube serves natively!) and let users optionally install extra codecs themselves (the same approach used by Fedora Linux).</p>
+
+<h3>2.7 Proprietary Hardware Firmware (Intel Wi-Fi &amp; Bluetooth) <span class="risk-tag">Risk: Low (If Compliant)</span></h3>
+<p><strong>Where in Monis:</strong> <code>/lib/firmware/iwlwifi-Qu*.ucode</code> and <code>/lib/firmware/intel/ibt-*.sfi</code> / <code>.ddc</code>.</p>
+<p><strong>Why we can get sued:</strong> Redistributing Intel's binary firmware without complying with Intel's redistribution license (<code>LICENCE.iwlwifi_firmware</code>).</p>
+<p><strong>How Monis stays safe:</strong> Intel's license explicitly permits free redistribution of <strong>unmodified</strong> firmware binaries provided you include the license text and do not reverse-engineer the firmware. Monis already copies <code>LICENCE.iwlwifi_firmware</code> into <code>/usr/share/doc/iwlwifi/</code> — keep that intact for both Wi-Fi and Bluetooth firmware.</p>
+
+<h2>3. Pre-Public-Beta Compliance Checklist for Monis OS</h2>
+<ul class="checklist">
+  <li><strong>Remove Mojang Minecraft JAR &amp; assets</strong> from any public ISO/USB image; replace with a clean launcher/downloader requiring the user's own account.</li>
+  <li><strong>Verify Firefox distribution policy:</strong> either download official unmodified Mozilla binaries on demand or comply with Mozilla's trademark rules.</li>
+  <li><strong>Publish GPL/LGPL source bundle &amp; license directory:</strong> include <code>/usr/share/doc/licenses/</code> covering GRUB (GPLv3), BusyBox (GPLv2), OpenJDK (GPLv2+CE), glibc (LGPLv2.1), Mesa (MIT), and Intel Firmware (<code>LICENCE.iwlwifi_firmware</code>).</li>
+  <li><strong>Audit kernel license alignment:</strong> ensure any Linux-derived driver code is either licensed GPLv2 or clean-room rewritten from hardware docs / BSD drivers.</li>
+  <li><strong>Keep UI &amp; assets 100% original:</strong> use Monis's own Rail &amp; Control Deck design, original sounds, and open-licensed fonts (SIL OFL).</li>
+  <li><strong>Strip patent-encumbered codecs</strong> (H.264/HEVC/AAC) from public FFmpeg builds; rely on royalty-free VP9/AV1/Opus.</li>
+  <li><strong>Keep WCL strictly clean-room:</strong> zero Microsoft DLLs, zero leaked source code.</li>
+  <li><strong>Add "AS IS / NO WARRANTY" license + explicit SSD-wipe confirmation</strong> in the Monis installer.</li>
+  <li><strong>Run a trademark search for "Monis"</strong> (USPTO, EUIPO, TurkPatent — Class 9 Software/OS) before public beta launch.</li>
+</ul>
+
+<footer>
+  Monis OS Engineering Documentation — Black &amp; White Print Edition — Page-break &amp; Monochrome Optimized (Ctrl+P to Print / Save PDF)
+</footer>
+
+</body>
+</html>
