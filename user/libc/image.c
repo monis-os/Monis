@@ -367,6 +367,59 @@ done:
 /* format sniffing                                                     */
 /* ------------------------------------------------------------------ */
 
+/* Uncompressed 24-bit / 32-bit Windows BMP decoder (handles both bottom-up and top-down). */
+static int bmp_decode(const uint8_t *data, size_t len, struct bitmap *out, size_t max_pixels)
+{
+    if (len < 54 || data[0] != 'B' || data[1] != 'M')
+        return IMG_E_FORMAT;
+    uint32_t pix_off = (uint32_t)data[10] | ((uint32_t)data[11] << 8) |
+                       ((uint32_t)data[12] << 16) | ((uint32_t)data[13] << 24);
+    int32_t w = (int32_t)((uint32_t)data[18] | ((uint32_t)data[19] << 8) |
+                          ((uint32_t)data[20] << 16) | ((uint32_t)data[21] << 24));
+    int32_t h_raw = (int32_t)((uint32_t)data[22] | ((uint32_t)data[23] << 8) |
+                              ((uint32_t)data[24] << 16) | ((uint32_t)data[25] << 24));
+    uint16_t bpp = (uint16_t)data[28] | ((uint16_t)data[29] << 8);
+    uint32_t comp = (uint32_t)data[30] | ((uint32_t)data[31] << 8) |
+                    ((uint32_t)data[32] << 16) | ((uint32_t)data[33] << 24);
+    int top_down = h_raw < 0;
+    int32_t h = top_down ? -h_raw : h_raw;
+    if (w <= 0 || h <= 0 || (bpp != 24 && bpp != 32) || comp != 0)
+        return IMG_E_FORMAT;
+    size_t npix = (size_t)w * (size_t)h;
+    if (max_pixels && npix > max_pixels)
+        return IMG_E_TOOBIG;
+    size_t row_bytes = bpp == 24 ? (((size_t)w * 3u + 3u) & ~3u) : ((size_t)w * 4u);
+    if ((size_t)pix_off + row_bytes * (size_t)h > len)
+        return IMG_E_FORMAT;
+    uint32_t *px = malloc(npix * sizeof(uint32_t));
+    if (!px)
+        return IMG_E_NOMEM;
+    for (int32_t y = 0; y < h; y++) {
+        const uint8_t *src = data + pix_off + (size_t)(top_down ? y : (h - 1 - y)) * row_bytes;
+        uint32_t *dst = px + (size_t)y * (size_t)w;
+        if (bpp == 24) {
+            for (int32_t x = 0; x < w; x++) {
+                uint32_t b = src[x * 3 + 0];
+                uint32_t g = src[x * 3 + 1];
+                uint32_t r = src[x * 3 + 2];
+                dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+            }
+        } else {
+            for (int32_t x = 0; x < w; x++) {
+                uint32_t b = src[x * 4 + 0];
+                uint32_t g = src[x * 4 + 1];
+                uint32_t r = src[x * 4 + 2];
+                uint32_t a = src[x * 4 + 3];
+                dst[x] = ((a ? a : 0xFFu) << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+    out->w = w;
+    out->h = h;
+    out->px = px;
+    return 0;
+}
+
 int image_decode(const uint8_t *data, size_t len, struct bitmap *out, size_t max_pixels)
 {
     if (!data || !out) return IMG_E_FORMAT;
@@ -379,6 +432,9 @@ int image_decode(const uint8_t *data, size_t len, struct bitmap *out, size_t max
 
     if (len >= 4 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8')
         return gif_decode(data, len, out, max_pixels);
+
+    if (len >= 54 && data[0] == 'B' && data[1] == 'M')
+        return bmp_decode(data, len, out, max_pixels);
 
     return IMG_E_FORMAT;
 }
