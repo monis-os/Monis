@@ -448,6 +448,69 @@ static int cmd_sensors(int argc, char **argv) {
     return 0;
 }
 
+/* df: show filesystem storage summary (/home persistent partition + RAM tmpfs) */
+static int cmd_df(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    printf("%-16s %8s %8s %8s %5s %s\n", "Filesystem", "Size", "Used", "Avail", "Use%", "Mounted on");
+    struct sysinfo si;
+    if (sysinfo(&si) == 0 && si.total_ram > 0) {
+        unsigned long long tot = (unsigned long long)(si.total_ram >> 20);
+        unsigned long long used = (unsigned long long)((si.total_ram - si.free_ram) >> 20);
+        unsigned long long avail = (unsigned long long)(si.free_ram >> 20);
+        unsigned pct = tot ? (unsigned)(used * 100 / tot) : 0;
+        printf("%-16s %7lluM %7lluM %7lluM %4u%% %s\n", "tmpfs", tot, used, avail, pct, "/");
+    }
+    struct storage_info st;
+    if (storage_info(&st) == 0 && st.partition_bytes > 0) {
+        unsigned long long tot = (unsigned long long)(st.partition_bytes >> 20);
+        unsigned long long used = (unsigned long long)(st.used_bytes >> 20);
+        unsigned long long avail = tot > used ? tot - used : 0;
+        unsigned pct = tot ? (unsigned)(used * 100 / tot) : 0;
+        printf("%-16s %7lluM %7lluM %7lluM %4u%% %s\n",
+               st.device[0] ? "usb0p2" : "persist", tot, used, avail, pct, "/home");
+    }
+    return 0;
+}
+
+/* cal: print current month calendar with today's date highlighted */
+static int cmd_cal(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    struct rtc_time tm;
+    if (gettime(&tm) < 0 || tm.month < 1 || tm.month > 12)
+        return 1;
+    int yr = tm.year;
+    unsigned mon = tm.month;
+    unsigned day = tm.day;
+    static const char *const mnames[12] = {
+        "January","February","March","April","May","June",
+        "July","August","September","October","November","December"
+    };
+    static const unsigned mdays[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
+    unsigned dim = mdays[mon - 1];
+    if (mon == 2 && ((yr % 4 == 0 && yr % 100 != 0) || yr % 400 == 0))
+        dim = 29;
+    int dow1 = ((int)tm.weekday - (int)(day - 1)) % 7;
+    if (dow1 < 0) dow1 += 7;
+
+    printf("    %s %d\n", mnames[mon - 1], yr);
+    printf("Su Mo Tu We Th Fr Sa\n");
+    for (int i = 0; i < dow1; i++)
+        printf("   ");
+    for (unsigned d = 1; d <= dim; d++) {
+        if (d == day)
+            printf("\033[7m%2u\033[0m", d);
+        else
+            printf("%2u", d);
+        if ((dow1 + (int)d) % 7 == 0 || d == dim)
+            printf("\n");
+        else
+            printf(" ");
+    }
+    return 0;
+}
+
 /* Helper to extract basename from path */
 static const char *get_basename(const char *path) {
     if (!path || !*path) return "sysutils";
@@ -490,6 +553,8 @@ int main(int argc, char **argv) {
     if (strcmp(applet, "whoami") == 0) return cmd_whoami(argc, argv);
     if (strcmp(applet, "lsblk") == 0) return cmd_lsblk(argc, argv);
     if (strcmp(applet, "sensors") == 0) return cmd_sensors(argc, argv);
+    if (strcmp(applet, "df") == 0) return cmd_df(argc, argv);
+    if (strcmp(applet, "cal") == 0) return cmd_cal(argc, argv);
 
     fprintf(stderr, T("%s: applet not found\n"), applet);
     return 1;
