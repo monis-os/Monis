@@ -1,0 +1,211 @@
+/* kernel/drivers/nvidia_gsp.h - Clean-room NVIDIA Turing/Ampere/Ada GSP-RM 535.113.01
+ * register definitions, firmware headers, WPR2 metadata, and RPC queue ABI.
+ * Based on NVIDIA's MIT-licensed open-gpu-kernel-modules 535.113.01 interface.
+ */
+#ifndef MONIS_NVIDIA_GSP_H
+#define MONIS_NVIDIA_GSP_H
+
+#include "types.h"
+
+/* ---- Master / Bus / FB / MMU Registers ---- */
+#define NV_PMC_BOOT_0                    0x000000U
+#define NV_PMC_ENABLE                    0x000200U
+#define NV_PBUS_BAR0_WINDOW              0x001700U
+#define NV_PRAMIN_BASE                   0x700000U
+#define NV_PRAMIN_SIZE                   0x100000U /* 1 MiB sliding VRAM window */
+
+#define NV_PFB_CSTATUS                   0x10020CU
+#define NV_PFB_PRI_MMU_LOCAL_MEM_RANGE   0x100CE0U
+#define NV_PFB_PRI_MMU_WPR2_ADDR_LO      0x1FA824U
+#define NV_PFB_PRI_MMU_WPR2_ADDR_HI      0x1FA828U
+
+/* ---- Falcon Engine Base Addresses ---- */
+#define NV_PGSP_BASE                     0x110000U
+#define NV_PSEC_BASE                     0x840000U
+
+/* Common Falcon register offsets from engine base */
+#define NV_FLCN_IRQSSET                  0x0000U
+#define NV_FLCN_IRQSCLR                  0x0004U
+#define NV_FLCN_IRQSTAT                  0x0008U
+#define NV_FLCN_MAILBOX0                 0x0040U
+#define NV_FLCN_MAILBOX1                 0x0044U
+#define NV_FLCN_IDLESTATE                0x004CU
+#define NV_FLCN_CPUCTL                   0x0100U
+#define NV_FLCN_BOOTVEC                  0x0104U
+#define NV_FLCN_HWCFG                    0x0108U
+#define NV_FLCN_DMACTL                   0x010CU
+#define NV_FLCN_DMATRFBASE               0x0110U
+#define NV_FLCN_DMATRFMOFFS              0x0114U
+#define NV_FLCN_DMATRFCMD                0x0118U
+#define NV_FLCN_DMATRFFBOFFS             0x011CU
+#define NV_FLCN_DMATRFBASE1              0x0128U
+#define NV_FLCN_IMEMC(i)                 (0x0180U + (i) * 16U)
+#define NV_FLCN_IMEMD(i)                 (0x0184U + (i) * 16U)
+#define NV_FLCN_IMEMT(i)                 (0x0188U + (i) * 16U)
+#define NV_FLCN_DMEMC(i)                 (0x01C0U + (i) * 8U)
+#define NV_FLCN_DMEMD(i)                 (0x01C4U + (i) * 8U)
+#define NV_FLCN_ENGINE                   0x03C0U
+
+/* Falcon CPUCTL bits */
+#define NV_FLCN_CPUCTL_STARTCPU          (1U << 1)
+#define NV_FLCN_CPUCTL_HALTED            (1U << 4)
+#define NV_FLCN_CPUCTL_ALIAS_EN          (1U << 6)
+
+/* Falcon DMACTL scrubbing bits */
+#define NV_FLCN_DMACTL_DMEM_SCRUBBING    (1U << 1)
+#define NV_FLCN_DMACTL_IMEM_SCRUBBING    (1U << 2)
+
+/* Falcon IMEMC / DMEMC auto-increment & security bits */
+#define NV_FLCN_IMEMC_AINCW              (1U << 24)
+#define NV_FLCN_IMEMC_SECURE             (1U << 28)
+#define NV_FLCN_DMEMC_AINCW              (1U << 24)
+
+/* GSP RISC-V & Queue Doorbells */
+#define NV_PGSP_QUEUE_HEAD(i)            (NV_PGSP_BASE + 0x0C00U + (i) * 8U)
+#define NV_PGSP_QUEUE_TAIL(i)            (NV_PGSP_BASE + 0x0C04U + (i) * 8U)
+#define NV_PGSP_FALCON_OS                (NV_PGSP_BASE + 0x0080U)
+#define NV_PRISCV_RISCV_CPUCTL           (NV_PGSP_BASE + 0x1388U)
+
+/* Usermode channel doorbell */
+#define NV_USERMODE_NOTIFY_CHANNEL       0x810090U
+
+/* ---- Firmware Container Binary Headers (linux-firmware nvidia/tu102/gsp) ---- */
+#define NVFW_BIN_MAGIC                   0x000010DEU
+
+struct nvfw_bin_hdr {
+    uint32_t bin_magic;
+    uint32_t bin_ver;
+    uint32_t bin_size;
+    uint32_t header_offset;
+    uint32_t data_offset;
+    uint32_t data_size;
+} __attribute__((packed));
+
+struct nvfw_hs_header_v2 {
+    uint32_t sig_dbg_offset;
+    uint32_t sig_dbg_size;
+    uint32_t sig_prod_offset;
+    uint32_t sig_prod_size;
+    uint32_t patch_loc;
+    uint32_t patch_sig;
+    uint32_t header_offset;
+    uint32_t header_size;
+} __attribute__((packed));
+
+struct nvfw_hs_load_header_v2 {
+    uint32_t non_sec_code_off;
+    uint32_t non_sec_code_size;
+    uint32_t data_dma_base;
+    uint32_t data_size;
+    uint32_t num_apps;
+    struct {
+        uint32_t sec_code_off;
+        uint32_t sec_code_size;
+    } apps[4];
+} __attribute__((packed));
+
+struct nvfw_bl_desc {
+    uint32_t start_tag;
+    uint32_t dmem_load_off;
+    uint32_t code_off;
+    uint32_t code_size;
+    uint32_t data_off;
+    uint32_t data_size;
+} __attribute__((packed));
+
+/* ---- GSP-RM 535.113.01 WPR2 Metadata (passed to booter_load via SEC2 MAILBOX0/1) ---- */
+#define GSP_FW_WPR_META_MAGIC            0xDC3AAE21371A60B3ULL
+#define GSP_FW_WPR_META_REVISION         1ULL
+
+struct gsp_fw_wpr_meta {
+    uint64_t magic;
+    uint64_t revision;
+    uint64_t sysmem_addr_of_radix3_elf;
+    uint64_t size_of_radix3_elf;
+    uint64_t sysmem_addr_of_boot_loader;
+    uint64_t size_of_boot_loader;
+    uint64_t boot_loader_code_offset;
+    uint64_t boot_loader_data_offset;
+    uint64_t boot_loader_code_size;
+    uint64_t boot_loader_data_size;
+    uint64_t sysmem_addr_of_signature;
+    uint64_t size_of_signature;
+    uint64_t gsp_firmware_heap_size;
+    uint64_t non_wpr_heap_offset;
+    uint64_t non_wpr_heap_size;
+    uint64_t gsp_firmware_heap_offset;
+    uint64_t gsp_firmware_offset;
+    uint64_t boot_bin_offset;
+    uint64_t frts_offset;
+    uint64_t frts_size;
+    uint64_t gsp_firmware_wpr_end;
+    uint64_t fb_size;
+    uint64_t vga_workspace_offset;
+    uint64_t vga_workspace_size;
+    uint64_t boot_count;
+    uint64_t partition_rpc_addr;
+    uint16_t partition_rpc_request_offset;
+    uint16_t partition_rpc_reply_offset;
+    uint32_t verified;
+} __attribute__((packed));
+
+/* ---- Libos Memory Region Init Argument (passed to GSP bootloader) ---- */
+#define LIBOS_MEMORY_REGION_NONE         0
+#define LIBOS_MEMORY_REGION_CONTIGUOUS   1
+#define LIBOS_MEMORY_REGION_RADIX3       2
+
+#define LIBOS_MEMORY_REGION_LOC_NONE     0
+#define LIBOS_MEMORY_REGION_LOC_SYSMEM   1
+#define LIBOS_MEMORY_REGION_LOC_FB       2
+
+struct libos_mem_region_arg {
+    uint64_t id8;
+    uint64_t pa;
+    uint64_t size;
+    uint8_t  kind;
+    uint8_t  loc;
+    uint8_t  pad[6];
+} __attribute__((packed));
+
+/* ---- GSP-RM 535.113.01 Lockless RPC Queue Structures ---- */
+#define GSP_MSG_HDR_MAGIC                0x43505256U /* 'VRPC' */
+#define GSP_PAGE_SIZE                    4096U
+#define GSP_QUEUE_PAGES                  64U         /* 256 KiB per queue */
+
+struct gsp_queue_tx_hdr {
+    uint32_t write_ptr;
+    uint32_t reserved[15];
+} __attribute__((packed));
+
+struct gsp_queue_rx_hdr {
+    uint32_t read_ptr;
+    uint32_t reserved[15];
+} __attribute__((packed));
+
+struct gsp_msg_header {
+    uint32_t auth_tag_buffer[4];
+    uint32_t aad_buffer[4];
+    uint32_t checksum;
+    uint32_t sequence;
+    uint32_t elem_count;
+    uint32_t pad;
+} __attribute__((packed));
+
+struct gsp_rpc_header {
+    uint32_t header_version; /* (3 << 24) | 0 */
+    uint32_t signature;      /* GSP_MSG_HDR_MAGIC */
+    uint32_t length;
+    uint32_t function;
+    uint32_t rpc_result;
+    uint32_t rpc_result_private;
+    uint32_t sequence;
+    uint32_t cpu_rm_gfid;
+} __attribute__((packed));
+
+/* GSP-RM RPC Function / Event IDs (535.113.01) */
+#define NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO    72U
+#define NV_VGPU_MSG_FUNCTION_SET_REGISTRY           73U
+#define NV_VGPU_MSG_FUNCTION_GSP_INIT_POST_OBJGPU   74U
+#define NV_VGPU_MSG_EVENT_GSP_INIT_DONE             0x1013U
+
+#endif /* MONIS_NVIDIA_GSP_H */

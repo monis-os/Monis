@@ -17,6 +17,7 @@ void fb_bench(void);                         /* boot: framebuffer throughput + M
 extern bool fb_tune_old;
 void fb_blit(struct rect r);                 /* back buffer -> screen */
 void fb_blit_src(const uint32_t *src_base, int src_stride, int sx, int sy, struct rect dst); /* direct WC blit -> screen */
+void fb_blit_src_scaled(const uint32_t *src_base, int src_stride, int sx, int sy, int sw, int sh, int dx, int dy, int scale); /* 2x/3x integer WC upscale -> screen */
 void fb_set_brightness(int b);               /* 200..1000 display brightness scaling */
 int  fb_get_brightness(void);
 void fb_set_night_light(bool on);            /* warm amber color temperature filter */

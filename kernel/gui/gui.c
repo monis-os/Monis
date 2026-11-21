@@ -132,6 +132,7 @@ struct gwin {
     bool raw_keys;                    /* WINCTL_RAW_KEYS: deliver WEV_RAW_KEY press/release */
     bool pointer_locked;              /* WINCTL_POINTER_LOCK: hide cursor, send WEV_MOUSE_REL */
     bool fullscreen, fs_borderless;   /* WINCTL_FULLSCREEN: borderless full screen (0,0,W,H) */
+    int scale_factor;                 /* WINCTL_SCALE2X: 0/1 = 1x, 2 = 2x, 3 = 3x integer upscale */
     int fs_x, fs_y, fs_w, fs_h;
     char appid[32];                   /* WP-227: Wayland app id (WINCTL_SET_APP_ID) */
 };
@@ -5251,8 +5252,11 @@ int gui_app_present(int id, const struct win_blit *b)
     struct gwin *w = app_win(id);
     if (!w)
         return -EBADF;
+    int sf = (w->scale_factor == 2 || w->scale_factor == 3) ? w->scale_factor : 1;
+    int cw_lim = sf > 1 ? (w->content.w + sf - 1) / sf : w->content.w;
+    int ch_lim = sf > 1 ? (w->content.h + sf - 1) / sf : w->content.h;
     struct rect r = rect_intersect((struct rect){ b->x, b->y, b->w, b->h },
-                                   (struct rect){ 0, 0, w->content.w, w->content.h });
+                                   (struct rect){ 0, 0, cw_lim, ch_lim });
     if (rect_empty(r))
         return 0;
     /* Wave 6: Direct 1-copy Write-Combining blit from wl_shm straight to VRAM (bypassing
@@ -5271,7 +5275,10 @@ int gui_app_present(int id, const struct win_blit *b)
             fb_direct_busy = 1;
             w->present_busy++;
             uint32_t d = bkl_drop();
-            fb_blit_src(b->pixels, b->stride, r.x, r.y, dst_r);
+            if (sf > 1)
+                fb_blit_src_scaled(b->pixels, b->stride, r.x, r.y, r.w, r.h, w->x + r.x * sf, w->y + r.y * sf, sf);
+            else
+                fb_blit_src(b->pixels, b->stride, r.x, r.y, dst_r);
             bkl_retake(d);
             w->present_busy--;
             fb_direct_busy = 0;
@@ -5283,10 +5290,38 @@ int gui_app_present(int id, const struct win_blit *b)
     }
     uint32_t *dst = w->content.px;
     int dstride = w->content.stride;
+    int dw = w->content.w, dh = w->content.h;
     w->present_busy++;
     uint32_t d = bkl_drop();
-    for (int y = r.y; y < r.y + r.h; y++)
-        memcpy(&dst[(size_t)y * dstride + r.x], b->pixels + (size_t)y * b->stride + r.x, (size_t)r.w * 4);
+    if (sf > 1) {
+        for (int y = r.y; y < r.y + r.h; y++) {
+            int dy = y * sf;
+            if (dy >= dh) break;
+            const uint32_t *sp = b->pixels + (size_t)y * b->stride + r.x;
+            uint32_t *dp0 = &dst[(size_t)dy * dstride + r.x * sf];
+            int sw = r.w;
+            if (r.x * sf + sw * sf > dw) sw = (dw - r.x * sf) / sf;
+            if (sf == 2) {
+                uint64_t *d64 = (uint64_t *)dp0;
+                for (int i = 0; i < sw; i++) {
+                    uint64_t c = sp[i];
+                    d64[i] = c | (c << 32);
+                }
+            } else {
+                uint32_t *dp = dp0;
+                for (int i = 0; i < sw; i++) {
+                    uint32_t c = sp[i];
+                    dp[0] = c; dp[1] = c; dp[2] = c;
+                    dp += 3;
+                }
+            }
+            for (int k = 1; k < sf && dy + k < dh; k++)
+                memcpy(&dst[(size_t)(dy + k) * dstride + r.x * sf], dp0, (size_t)sw * (size_t)sf * 4);
+        }
+    } else {
+        for (int y = r.y; y < r.y + r.h; y++)
+            memcpy(&dst[(size_t)y * dstride + r.x], b->pixels + (size_t)y * b->stride + r.x, (size_t)r.w * 4);
+    }
     bkl_retake(d);
     w->present_busy--;
     if (!w->present_busy)
@@ -5301,7 +5336,7 @@ int gui_app_present(int id, const struct win_blit *b)
     }
     w->presented = true;
     if (shown(w)) {
-        add_damage((struct rect){ w->x + r.x, w->y + title_h(w) + r.y, r.w, r.h });
+        add_damage((struct rect){ w->x + r.x * sf, w->y + title_h(w) + r.y * sf, r.w * sf, r.h * sf });
         if (kcompositor_task && timer_ticks() - last_frame >= FRAME_MS)
             wakeup_exact(&gui_launch_chan);
     }
@@ -5554,6 +5589,9 @@ int gui_app_ctl(int id, int op, uint64_t arg)
         return 0;
     case WINCTL_BORDERLESS:
         set_borderless(id - 1, arg != 0);
+        return 0;
+    case WINCTL_SCALE2X:
+        w->scale_factor = (arg == 2 || arg == 3) ? (int)arg : (arg ? 2 : 1);
         return 0;
     case WINCTL_MOVE:
     case WINCTL_RESIZE:

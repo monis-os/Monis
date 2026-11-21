@@ -23,7 +23,8 @@ static char cp_buf[65536];
 
 static char cfg_user[32] = "MonisPlayer";
 static int  cfg_ram_gb = 3;
-static int  cfg_render_dist = 6;
+static int  cfg_render_dist = 5;
+static int  cfg_perf_mode = 0; /* 0 = 540p Turbo (2x FS), 1 = 720p, 2 = Native */
 
 /* Verified Microsoft account state */
 static bool acc_signed_in = false;
@@ -72,6 +73,9 @@ static void load_launcher_cfg(int default_ram_gb)
         } else if (strncmp(line, "rd=", 3) == 0) {
             int rd = atoi(line + 3);
             if (rd >= 4 && rd <= 12) cfg_render_dist = rd;
+        } else if (strncmp(line, "perf=", 5) == 0) {
+            int pm = atoi(line + 5);
+            if (pm >= 0 && pm <= 2) cfg_perf_mode = pm;
         }
     }
     fclose(f);
@@ -83,12 +87,23 @@ static void save_launcher_cfg(void)
     FILE *f = fopen(CFG_PATH, "w");
     if (!f)
         return;
-    fprintf(f, "user=%s\nram=%d\nrd=%d\n", cfg_user[0] ? cfg_user : "MonisPlayer", cfg_ram_gb, cfg_render_dist);
+    fprintf(f, "user=%s\nram=%d\nrd=%d\nperf=%d\n",
+            cfg_user[0] ? cfg_user : "MonisPlayer", cfg_ram_gb, cfg_render_dist, cfg_perf_mode);
     fclose(f);
 }
 
-static void ensure_default_options(int chunk_threads, int render_dist)
+static void ensure_default_options(int chunk_threads, int render_dist, int perf_mode)
 {
+    int ow = (perf_mode == 0) ? 640 : (perf_mode == 1 ? 960 : 1280);
+    int oh = (perf_mode == 0) ? 360 : (perf_mode == 1 ? 540 : 720);
+    int sim_dist = render_dist < 5 ? 5 : (render_dist > 5 ? 5 : render_dist);
+    /* Always keep /tmp/mc-scale2x in sync with perf_mode (3 = 3x FS, 2 = 2x FS) */
+    if (perf_mode == 0 || perf_mode == 1) {
+        FILE *tf = fopen("/tmp/mc-scale2x", "w");
+        if (tf) { fprintf(tf, "%d\n", perf_mode == 0 ? 3 : 2); fclose(tf); }
+    } else {
+        unlink("/tmp/mc-scale2x");
+    }
     struct stat st;
     if (stat("/home/minecraft/options.txt", &st) != 0) {
         FILE *f = fopen("/home/minecraft/options.txt", "w");
@@ -105,50 +120,49 @@ static void ensure_default_options(int chunk_threads, int render_dist)
                 "renderClouds:false\n"
                 "renderDistance:%d\n"
                 "simulationDistance:%d\n"
-                "entityDistanceScaling:0.75\n"
-                "maxFps:60\n"
+                "entityDistanceScaling:0.5\n"
+                "maxFps:260\n"
                 "mipmapLevels:0\n"
                 "particles:2\n"
-                "overrideWidth:1280\n"
-                "overrideHeight:720\n"
-                "guiScale:2\n"
+                "overrideWidth:%d\n"
+                "overrideHeight:%d\n"
+                "guiScale:%d\n"
                 "narrator:0\n"
                 "skipMultiplayerWarning:true\n"
                 "tutorialStep:none\n",
-                render_dist, render_dist);
+                render_dist, sim_dist, ow, oh, perf_mode == 0 ? 1 : 2);
             fclose(f);
         }
     }
-    if (stat("/home/minecraft/config/sodium-options.json", &st) != 0) {
-        FILE *sf = fopen("/home/minecraft/config/sodium-options.json", "w");
-        if (sf) {
-            fprintf(sf,
-                "{\n"
-                "  \"quality\": {\n"
-                "    \"weather_quality\": \"FAST\",\n"
-                "    \"leaves_quality\": \"FAST\",\n"
-                "    \"enable_vignette\": false\n"
-                "  },\n"
-                "  \"advanced\": {\n"
-                "    \"enable_memory_tracing\": false,\n"
-                "    \"use_advanced_staging_buffers\": true,\n"
-                "    \"disable_incompatible_mod_warnings\": true\n"
-                "  },\n"
-                "  \"performance\": {\n"
-                "    \"chunk_builder_threads\": %d,\n"
-                "    \"always_defer_chunk_updates\": true,\n"
-                "    \"animate_only_visible_textures\": true,\n"
-                "    \"use_entity_culling\": true,\n"
-                "    \"use_fog_occlusion\": true,\n"
-                "    \"use_block_face_culling\": true,\n"
-                "    \"use_compact_vertex_format\": true,\n"
-                "    \"use_translucent_face_sorting\": false,\n"
-                "    \"use_no_error_g_l_context\": true\n"
-                "  }\n"
-                "}\n",
-                chunk_threads);
-            fclose(sf);
-        }
+    /* Always write llvmpipe-tuned Sodium options */
+    FILE *sf = fopen("/home/minecraft/config/sodium-options.json", "w");
+    if (sf) {
+        fprintf(sf,
+            "{\n"
+            "  \"quality\": {\n"
+            "    \"weather_quality\": \"FAST\",\n"
+            "    \"leaves_quality\": \"FAST\",\n"
+            "    \"enable_vignette\": false\n"
+            "  },\n"
+            "  \"advanced\": {\n"
+            "    \"enable_memory_tracing\": false,\n"
+            "    \"use_advanced_staging_buffers\": false,\n"
+            "    \"disable_incompatible_mod_warnings\": true\n"
+            "  },\n"
+            "  \"performance\": {\n"
+            "    \"chunk_builder_threads\": %d,\n"
+            "    \"always_defer_chunk_updates\": true,\n"
+            "    \"animate_only_visible_textures\": true,\n"
+            "    \"use_entity_culling\": true,\n"
+            "    \"use_fog_occlusion\": true,\n"
+            "    \"use_block_face_culling\": true,\n"
+            "    \"use_compact_vertex_format\": true,\n"
+            "    \"use_translucent_face_sorting\": false,\n"
+            "    \"use_no_error_g_l_context\": true\n"
+            "  }\n"
+            "}\n",
+            chunk_threads);
+        fclose(sf);
     }
 }
 
@@ -181,7 +195,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
     sysinfo(&si);
     int ncpu = si.ncpus > 0 ? (int)si.ncpus : 4;
     int lp_threads = ncpu >= 8 ? ncpu / 2 : (ncpu > 2 ? ncpu - 1 : 2);
-    int chunk_threads = ncpu >= 8 ? 3 : 2;
+    int chunk_threads = ncpu >= 8 ? 2 : 1;
     char xmx[16];
     snprintf(xmx, sizeof xmx, "%dG", ram_gb);
 
@@ -191,7 +205,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
     mkdir("/home/minecraft/mods", 0755);
     mkdir("/home/logs", 0755);
     mkdir("/tmp/xdg", 0755);
-    ensure_default_options(chunk_threads, render_dist);
+    ensure_default_options(chunk_threads, render_dist, cfg_perf_mode);
 
     char cp_path[128];
     snprintf(cp_path, sizeof cp_path, "%s/%s", mc_root,
@@ -239,6 +253,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "export LIBGL_ALWAYS_SOFTWARE=1\n"
         "export GALLIUM_DRIVER=llvmpipe\n"
         "export LP_NUM_THREADS=%d\n"
+        "export LP_PERF=no_mipmap,no_mip_linear,no_rho_approx,no_linear\n"
         "export LIBGL_DRIVERS_PATH=/linux/usr/lib/x86_64-linux-gnu/dri\n"
         "export __EGL_VENDOR_LIBRARY_FILENAMES=/linux/usr/share/glvnd/egl_vendor.d/50_mesa.json\n"
         "export MESA_GL_VERSION_OVERRIDE=4.5\n"
@@ -251,7 +266,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java \\\n"
         "  -Xmx%s -Xms512M \\\n"
         "  -XX:+ErrorFileToStderr \\\n"
-        "  -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 \\\n"
+        "  -XX:+UseG1GC -XX:MaxGCPauseMillis=15 -XX:+ParallelRefProcEnabled -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=25 -XX:G1ReservePercent=20 -XX:G1HeapRegionSize=8M \\\n"
         "  -Djava.library.path=/linux/opt/minecraft/natives \\\n"
         "  -Dorg.lwjgl.librarypath=/linux/opt/minecraft/natives \\\n"
         "  -Dorg.lwjgl.glfw.libname=/linux/usr/lib/x86_64-linux-gnu/libglfw_monis.so \\\n"
@@ -300,10 +315,10 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
                 "export LD_LIBRARY_PATH=/tmp/mc-glfw:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu:/linux/opt/minecraft/natives\n"
                 "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64\n"
                 "export XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-0 XCOMPOSEFILE=/tmp/.XCompose\n"
-                "export EGL_PLATFORM=wayland LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=%d\n"
+                "export EGL_PLATFORM=wayland LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=%d LP_PERF=no_mipmap,no_mip_linear,no_rho_approx,no_linear\n"
                 "export LIBGL_DRIVERS_PATH=/linux/usr/lib/x86_64-linux-gnu/dri __EGL_VENDOR_LIBRARY_FILENAMES=/linux/usr/share/glvnd/egl_vendor.d/50_mesa.json\n"
                 "export MESA_GL_VERSION_OVERRIDE=4.5 MESA_GLSL_VERSION_OVERRIDE=450 MESA_NO_ERROR=1 MESA_SHADER_CACHE_DIR=/home/minecraft/.mesa_cache ALSOFT_DRIVERS=alsa HOME=/home\n"
-                "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx%s -Xms512M -XX:+ErrorFileToStderr -XX:+UseG1GC -XX:MaxGCPauseMillis=20 \\\n"
+                "exec /linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Xmx%s -Xms512M -XX:+ErrorFileToStderr -XX:+UseG1GC -XX:MaxGCPauseMillis=15 -XX:+ParallelRefProcEnabled -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=25 -XX:G1ReservePercent=20 -XX:G1HeapRegionSize=8M \\\n"
                 "  -Djava.library.path=/linux/opt/minecraft/natives -Dorg.lwjgl.librarypath=/linux/opt/minecraft/natives \\\n"
                 "  -Dorg.lwjgl.glfw.libname=/linux/usr/lib/x86_64-linux-gnu/libglfw_monis.so -Dorg.lwjgl.openal.libname=/linux/usr/lib/x86_64-linux-gnu/libopenal.so.1 \\\n"
                 "  -Dorg.lwjgl.opengl.libname=/linux/usr/lib/x86_64-linux-gnu/libGL.so.1 -Dorg.lwjgl.util.NoChecks=true \\\n"
@@ -483,7 +498,7 @@ int main(int argc, char **argv)
     }
 
     struct window w;
-    if (win_open(&w, "Monis Minecraft 1.18 Launcher", 580, 506, ICON_TILES2048, 0) < 0)
+    if (win_open(&w, "Monis Minecraft 1.18 Launcher", 580, 560, ICON_TILES2048, 0) < 0)
         return launch_minecraft(cfg_user, cfg_ram_gb, cfg_render_dist);
 
     struct ui ui = { 0 };
@@ -543,8 +558,8 @@ int main(int argc, char **argv)
             }
         }
 
-        /* 3. Settings Card: Offline/Dev Name, RAM, Render Distance */
-        struct rect sc = { 20, 206, s->w - 40, 194 };
+        /* 3. Settings Card: Offline/Dev Name, RAM, Render Distance, Performance Mode */
+        struct rect sc = { 20, 206, s->w - 40, 248 };
         gfx_rrect(s, sc.x, sc.y, sc.w, sc.h, 14, THEME_SURFACE_WINDOW, 255);
         gfx_rrect_outline(s, sc.x, sc.y, sc.w, sc.h, 14, THEME_LINE, 255);
 
@@ -567,7 +582,7 @@ int main(int argc, char **argv)
 
         gfx_fill(s, sc.x + 16, sc.y + 128, sc.w - 32, 1, THEME_LINE);
         char rd_sub[48];
-        snprintf(rd_sub, sizeof rd_sub, "%d chunks (recommended: 6)", cfg_render_dist);
+        snprintf(rd_sub, sizeof rd_sub, "%d chunks (recommended: 5)", cfg_render_dist);
         text_draw(s, sc.x + 20, sc.y + 142, &font_ui_bold, "Render distance", THEME_TEXT_HI);
         text_draw(s, sc.x + 20, sc.y + 162, &font_ui, rd_sub, THEME_TEXT_DIM);
         float rdf = (float)(cfg_render_dist - 4) / 8.0f;
@@ -577,16 +592,34 @@ int main(int argc, char **argv)
             save_launcher_cfg();
         }
 
+        gfx_fill(s, sc.x + 16, sc.y + 188, sc.w - 32, 1, THEME_LINE);
+        text_draw(s, sc.x + 20, sc.y + 200, &font_ui_bold, "Performance mode", THEME_TEXT_HI);
+        text_draw(s, sc.x + 20, sc.y + 220, &font_ui,
+                  cfg_perf_mode == 0 ? "640x360 + 3x crisp fullscreen (30-60 FPS)"
+                  : (cfg_perf_mode == 1 ? "960x540 + 2x crisp fullscreen (25-35 FPS)" : "1280x720 balanced software GL"),
+                  THEME_TEXT_DIM);
+        static const char *const perf_lbl[3] = { "360p Max", "540p", "720p" };
+        static const int perf_w[3] = { 80, 56, 56 };
+        int px = sc.x + sc.w - 210;
+        for (int i = 0; i < 3; i++) {
+            struct rect pb_btn = { px, sc.y + 202, perf_w[i], 30 };
+            if (ui_button(&ui, 350 + i, pb_btn, perf_lbl[i], cfg_perf_mode == i)) {
+                cfg_perf_mode = i;
+                save_launcher_cfg();
+            }
+            px += perf_w[i] + 6;
+        }
+
         /* 4. Action Area: Progress bar or Primary Play / Download button */
         if (dl_pid > 0) {
-            struct rect pb = { 20, 414, s->w - 40, 14 };
+            struct rect pb = { 20, 468, s->w - 40, 14 };
             gfx_rrect(s, pb.x, pb.y, pb.w, pb.h, 7, THEME_SURFACE_WINDOW, 255);
             int fw = dl_pct > 0 ? (pb.w * (dl_pct > 100 ? 100 : dl_pct)) / 100 : 0;
             if (fw > 0)
                 gfx_rrect(s, pb.x, pb.y, fw, pb.h, 7, THEME_ACCENT, 255);
-            text_draw_fit(s, 20, 434, s->w - 40, &font_ui, dl_msg, THEME_TEXT_HI);
+            text_draw_fit(s, 20, 488, s->w - 40, &font_ui, dl_msg, THEME_TEXT_HI);
         } else {
-            struct rect act = { 20, 412, s->w - 40, 44 };
+            struct rect act = { 20, 466, s->w - 40, 44 };
             if (ready) {
                 if (ui_button(&ui, 400, act, "Play Minecraft 1.18", true)) {
                     save_launcher_cfg();
@@ -600,7 +633,7 @@ int main(int argc, char **argv)
                 }
             }
             if (dl_pct < 0 && dl_msg[0])
-                text_draw_fit(s, 20, 460, s->w - 40, &font_ui, dl_msg, THEME_DANGER);
+                text_draw_fit(s, 20, 514, s->w - 40, &font_ui, dl_msg, THEME_DANGER);
         }
 
         text_draw_center(s, (struct rect){ 16, s->h - 24, s->w - 32, font_ui.line_h }, &font_ui,

@@ -553,6 +553,60 @@ void fb_blit_src(const uint32_t *src_base, int src_stride, int sx, int sy, struc
     prof_blit(rdtsc() - t0, (uint64_t)r.w * r.h * bytespp);
 }
 
+void fb_blit_src_scaled(const uint32_t *src_base, int src_stride, int sx, int sy, int sw, int sh, int dx, int dy, int scale)
+{
+    if (!present || !src_base || !std32 || sw <= 0 || sh <= 0 || scale < 2 || scale > 3)
+        return;
+    int b_lvl = fb_brightness;
+    if (b_lvl < 150) b_lvl = 150;
+    if (b_lvl > 1000) b_lvl = 1000;
+    bool sw_dim = (!intel_mmio && b_lvl < 1000);
+    bool warm = fb_night_light;
+    uint32_t b_q8 = sw_dim ? ((uint32_t)b_lvl * 256 / 1000) : 256;
+    uint32_t r_q8 = b_q8;
+    uint32_t g_q8 = warm ? (b_q8 * 224 / 256) : b_q8;
+    uint32_t bl_q8 = warm ? (b_q8 * 168 / 256) : b_q8;
+    static uint32_t row_sc[4096];
+    int max_sw = ((int)width - dx) / scale;
+    if (max_sw <= 0)
+        return;
+    if (sw > max_sw) sw = max_sw;
+    if (sw * scale > 4096) sw = 4096 / scale;
+    uint64_t t0 = rdtsc();
+    for (int y = 0; y < sh; y++) {
+        int out_y = dy + y * scale;
+        if (out_y >= (int)height)
+            break;
+        const uint32_t *src = src_base + (size_t)(sy + y) * src_stride + sx;
+        if (scale == 2 && !sw_dim && !warm) {
+            uint64_t *d64 = (uint64_t *)row_sc;
+            for (int i = 0; i < sw; i++) {
+                uint64_t c = src[i];
+                d64[i] = c | (c << 32);
+            }
+        } else {
+            uint32_t *dp = row_sc;
+            for (int i = 0; i < sw; i++) {
+                uint32_t c = src[i];
+                if (sw_dim || warm) {
+                    uint32_t rc = (((c >> 16) & 0xFF) * r_q8 >> 8) << 16;
+                    uint32_t gc = (((c >> 8) & 0xFF) * g_q8 >> 8) << 8;
+                    uint32_t bc = ((c & 0xFF) * bl_q8 >> 8);
+                    c = (c & 0xFF000000) | rc | gc | bc;
+                }
+                dp[0] = c; dp[1] = c;
+                if (scale == 3) dp[2] = c;
+                dp += scale;
+            }
+        }
+        size_t bytes = (size_t)sw * (size_t)scale * 4;
+        uint8_t *dst0 = front + (size_t)out_y * pitch + (size_t)dx * 4;
+        for (int r = 0; r < scale && out_y + r < (int)height; r++)
+            fb_copy_line_wc(dst0 + (size_t)r * pitch, row_sc, bytes);
+    }
+    prof_blit(rdtsc() - t0, (uint64_t)sw * sh * (uint64_t)scale * (uint64_t)scale * 4);
+}
+
 void fb_blit(struct rect r)
 {
     if (!present || !back.px)

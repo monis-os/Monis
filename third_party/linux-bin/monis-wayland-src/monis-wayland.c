@@ -84,6 +84,7 @@ struct win_event { uint32_t type; int32_t x, y; uint32_t buttons; int32_t key; u
 #define WINCTL_POINTER_LOCK 20
 #define WINCTL_RAW_KEYS 21
 #define WINCTL_FULLSCREEN 22
+#define WINCTL_SCALE2X 25
 #define WSTATE_MAXIMIZED 1
 #define WSTATE_TILED_L 2
 #define WSTATE_TILED_R 4
@@ -224,6 +225,8 @@ struct toplevel {
     int deco_mode;                  /* zxdg_toplevel_decoration_v1 request: 0 none, 1 server, 2 client */
     struct wl_resource *deco;
     bool borderless;                /* the Monis window has no Rail title bar (client-side decorations) */
+    bool fullscreen;                /* xdg_toplevel fullscreen requested */
+    int scale_factor;               /* 1, 2, or 3 integer fullscreen upscaling (e.g. Minecraft 360p/540p -> 1080p) */
     uint32_t wstate;                /* WSTATE_* from the last WEV_RESIZE */
     struct wl_list popups;
     uint32_t *out;                  /* composed buffer when popups are present */
@@ -726,11 +729,21 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
         }
     }
     s->has_dmg = false;
-    /* frame callbacks fire on the next 16 ms tick */
+    /* frame callbacks: fire immediately if >=16ms elapsed (zero-stall for <60fps games), else on tick */
     struct frame_cb *f, *fn;
-    wl_list_for_each_safe(f, fn, &s->pend_frames, link) {
-        wl_list_remove(&f->link);
-        wl_list_insert(S.frames.prev, &f->link);
+    uint32_t now = now_ms();
+    if ((int32_t)(now - S.last_frame_ms) >= 16 && !wl_list_empty(&s->pend_frames)) {
+        S.last_frame_ms = now;
+        wl_list_for_each_safe(f, fn, &s->pend_frames, link) {
+            wl_callback_send_done(f->res, now);
+            wl_resource_destroy(f->res);
+        }
+        wl_display_flush_clients(S.dpy);
+    } else {
+        wl_list_for_each_safe(f, fn, &s->pend_frames, link) {
+            wl_list_remove(&f->link);
+            wl_list_insert(S.frames.prev, &f->link);
+        }
     }
 }
 
@@ -996,10 +1009,38 @@ static void tl_unmaximize(struct wl_client *c, struct wl_resource *r)
 static void tl_minimize(struct wl_client *c, struct wl_resource *r)
 { (void)c; struct toplevel *t = wl_resource_get_user_data(r); if (t && t->win) win_ctl(t->win, WINCTL_MINIMIZE, 0); }
 static void tl_size(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h) { (void)c; (void)r; (void)w; (void)h; }
+static int read_mc_scale_factor(void)
+{
+    FILE *f = fopen("/tmp/mc-scale2x", "r");
+    if (!f) return 1;
+    int s = 2;
+    if (fscanf(f, "%d", &s) != 1 || (s != 2 && s != 3)) s = 2;
+    fclose(f);
+    return s;
+}
 static void tl_fullscreen(struct wl_client *c, struct wl_resource *r, struct wl_resource *o)
-{ (void)c; (void)o; struct toplevel *t = wl_resource_get_user_data(r); if (t && t->win) win_ctl(t->win, WINCTL_FULLSCREEN, 1); }
+{
+    (void)c; (void)o;
+    struct toplevel *t = wl_resource_get_user_data(r);
+    if (t && t->win) {
+        t->fullscreen = true;
+        int sf = (strstr(t->title, "Minecraft") != NULL) ? read_mc_scale_factor() : 1;
+        t->scale_factor = sf;
+        win_ctl(t->win, WINCTL_SCALE2X, sf > 1 ? sf : 0);
+        win_ctl(t->win, WINCTL_FULLSCREEN, 1);
+    }
+}
 static void tl_unfullscreen(struct wl_client *c, struct wl_resource *r)
-{ (void)c; struct toplevel *t = wl_resource_get_user_data(r); if (t && t->win) win_ctl(t->win, WINCTL_FULLSCREEN, 0); }
+{
+    (void)c;
+    struct toplevel *t = wl_resource_get_user_data(r);
+    if (t && t->win) {
+        t->fullscreen = false;
+        t->scale_factor = 1;
+        win_ctl(t->win, WINCTL_SCALE2X, 0);
+        win_ctl(t->win, WINCTL_FULLSCREEN, 0);
+    }
+}
 static const struct xdg_toplevel_interface toplevel_impl = {
     .destroy = surf_destroy_req, .set_parent = tl_parent, .set_title = tl_set_title, .set_app_id = tl_set_app_id,
     .show_window_menu = tl_menu, .move = tl_move, .resize = tl_resize, .set_max_size = tl_size, .set_min_size = tl_size,
@@ -1479,13 +1520,18 @@ static void do_raw_key(struct toplevel *t, int evdev, bool pressed, uint32_t mod
 
 static void handle_event(struct toplevel *t, const struct win_event *e)
 {
+    int sf = t->scale_factor > 1 ? t->scale_factor : 1;
+    int mx = e->x / sf;
+    int my = e->y / sf;
     switch (e->type) {
     case WEV_MOUSE_MOVE:
-        pointer_at(t, e->x, e->y);
+        pointer_at(t, mx, my);
         break;
     case WEV_MOUSE_REL:
         if (t->s) {
-            if (S.ptr_surf != t->s) ptr_to(t->s, t->w / 2, t->h / 2);
+            int cx = t->w / (2 * sf);
+            int cy = t->h / (2 * sf);
+            if (S.ptr_surf != t->s) ptr_to(t->s, cx, cy);
             struct wl_resource *r;
             uint64_t us = (uint64_t)now_ms() * 1000ULL;
             wl_fixed_t dx = wl_fixed_from_int(e->x), dy = wl_fixed_from_int(e->y);
@@ -1495,8 +1541,8 @@ static void handle_event(struct toplevel *t, const struct win_event *e)
         }
         break;
     case WEV_MOUSE_DOWN: {
-        if (!popup_at(t, e->x, e->y) && !wl_list_empty(&t->popups)) { popups_dismiss(t); break; }
-        if (S.locked_tl != t) pointer_at(t, e->x, e->y);
+        if (!popup_at(t, mx, my) && !wl_list_empty(&t->popups)) { popups_dismiss(t); break; }
+        if (S.locked_tl != t) pointer_at(t, mx, my);
         kbd_focus(t->s);
         uint32_t nb = e->buttons ? e->buttons : (t->buttons | 1);
         if (nb == t->buttons) nb |= 1;
@@ -1507,17 +1553,17 @@ static void handle_event(struct toplevel *t, const struct win_event *e)
         break;
     }
     case WEV_CONTEXT:
-        if (S.locked_tl != t) pointer_at(t, e->x, e->y);
+        if (S.locked_tl != t) pointer_at(t, mx, my);
         kbd_focus(t->s);
         if (!(t->buttons & 2)) { send_button(0x111, true); t->buttons |= 2; }
         break;
     case WEV_MIDDLE:
-        if (S.locked_tl != t) pointer_at(t, e->x, e->y);
+        if (S.locked_tl != t) pointer_at(t, mx, my);
         kbd_focus(t->s);
         if (!(t->buttons & 4)) { send_button(0x112, true); t->buttons |= 4; }
         break;
     case WEV_MOUSE_UP: {
-        if (S.locked_tl != t) pointer_at(t, e->x, e->y);
+        if (S.locked_tl != t) pointer_at(t, mx, my);
         uint32_t nb = e->buttons;
         if (nb == t->buttons) nb = 0;
         uint32_t ch = t->buttons & ~nb;
@@ -1546,7 +1592,11 @@ static void handle_event(struct toplevel *t, const struct win_event *e)
         break;
     case WEV_RESIZE:
         t->w = e->w; t->h = e->h; t->wstate = e->buttons;
-        if (t->s && t->s->xdg) toplevel_configure(t, e->w, e->h);
+        if (t->s && t->s->xdg) {
+            int cw = e->w / sf;
+            int ch = e->h / sf;
+            toplevel_configure(t, cw, ch);
+        }
         break;
     case WEV_CLOSE:
         if (t->res) { xdg_toplevel_send_close(t->res); t->close_at = now_ms() + 1500; }
