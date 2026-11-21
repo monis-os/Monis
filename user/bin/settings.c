@@ -354,6 +354,30 @@ static void page_system(struct cc *c)
         text_draw(c->s, r.x + 20, r.y + 108, &font_ui, sv,
                   si.save_state == 2 ? THEME_DANGER : si.dirty ? THEME_TEXT_DIM : THEME_OK);
     }
+    /* Show detected PCIe NVMe SSDs from /proc/nvme */
+    {
+        FILE *nf = fopen("/proc/nvme", "r");
+        if (nf) {
+            char nline[128], nmodel[64] = "", ncap[64] = "";
+            while (fgets(nline, sizeof nline, nf)) {
+                char *nl = strchr(nline, '\n');
+                if (nl) *nl = 0;
+                if (strstr(nline, "Model    : "))
+                    snprintf(nmodel, sizeof nmodel, "%s", strstr(nline, "Model    : ") + 11);
+                else if (strstr(nline, "Capacity : "))
+                    snprintf(ncap, sizeof ncap, "%s", strstr(nline, "Capacity : ") + 11);
+            }
+            fclose(nf);
+            if (nmodel[0]) {
+                struct rect nr = card(c, 64, T("NVMe SSD"), nmodel, 220);
+                if (ncap[0]) {
+                    char *sp = strchr(ncap, '(');
+                    if (sp) *sp = 0;
+                    value_text(c, nr, ncap, THEME_OK);
+                }
+            }
+        }
+    }
     struct sysinfo info;
     if (sysinfo(&info) >= 0) {
         struct rect r = card_box(c, 92);

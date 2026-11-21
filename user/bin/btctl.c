@@ -38,8 +38,14 @@ int main(int argc, char **argv)
 {
     const char *cmd = (argc > 1) ? argv[1] : "status";
     if (strcmp(cmd, "--help") == 0 || strcmp(cmd, "-h") == 0 || strcmp(cmd, "help") == 0) {
-        printf("Usage: btctl [status|list|scan|devices|connect <XX:XX:XX:XX:XX:XX>|disconnect]\n");
+        printf("Usage: btctl [status|on|off|scan|connect <XX:XX:XX:XX:XX:XX>|disconnect]\n");
         return 0;
+    }
+    if (strcmp(cmd, "on") == 0 || strcmp(cmd, "off") == 0) {
+        int on = strcmp(cmd, "on") == 0 ? 1 : 0;
+        int r = bt_sys(BT_RADIO, &on, 0);
+        printf("btctl: radio %s -> %s (%d)\n", on ? "ON" : "OFF", r == 0 ? "ok" : "failed", r);
+        return r == 0 ? 0 : 1;
     }
     if (strcmp(cmd, "scan") == 0) {
         int r = bt_sys(BT_SCAN, NULL, 0);

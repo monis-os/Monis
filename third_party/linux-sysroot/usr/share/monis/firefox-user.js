@@ -80,6 +80,12 @@ user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 user_pref("media.cubeb.sandbox", false);
 user_pref("media.cubeb.backend", "alsa");
 user_pref("media.audioipc.enabled", false);
+// Larger ALSA playback buffer (80 ms) prevents intermittent audio dropouts during YouTube software video decode
+user_pref("media.cubeb.latency_playback_ms", 80);
+user_pref("media.decoder.recycle.enabled", true);
+user_pref("apz.overscroll.enabled", false);
+user_pref("gfx.webrender.allow-partial-present-buffer-age", true);
+user_pref("layers.offmainthreadcomposition.async-animations", false);
 // WP-227: Firefox draws its own tab strip + window buttons; Monis then leaves its Rail title bar off (client-side decorations)
 user_pref("browser.tabs.inTitlebar", 1);
 // WP-283: no QUIC/HTTP3 (UDP 443, LumOS has no ICMP errors for UDP) and no HTTPS-RR (type 65) DNS lookups: a resolver that ignores type 65 costs 3 s per attempt per host

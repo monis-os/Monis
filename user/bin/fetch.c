@@ -137,7 +137,30 @@ int main(int argc, char **argv) {
     char uptxt[48];
     snprintf(uptxt, sizeof uptxt, T("%luh %lum %lus"), h, m, s);
 
-    char info[12][128];
+    char nvme_line[80] = "";
+    {
+        FILE *nf = fopen("/proc/nvme", "r");
+        if (nf) {
+            char nl[128], mod[48] = "", cap[32] = "";
+            while (fgets(nl, sizeof nl, nf)) {
+                trim(nl);
+                if (strncmp(nl, "Model    : ", 11) == 0)
+                    snprintf(mod, sizeof mod, "%s", nl + 11);
+                else if (strncmp(nl, "Capacity : ", 11) == 0) {
+                    snprintf(cap, sizeof cap, "%s", nl + 11);
+                    char *p = strchr(cap, '(');
+                    if (p) *p = 0;
+                    trim(cap);
+                }
+            }
+            fclose(nf);
+            if (mod[0])
+                snprintf(nvme_line, sizeof nvme_line, "%s (%s)", mod, cap[0] ? cap : "NVMe");
+        }
+    }
+
+    char info[13][128];
+    int ninfo = 12;
     snprintf(info[0], sizeof(info[0]), "\033[1m%s\033[0m", user_host);
     snprintf(info[1], sizeof(info[1]), "%s", dashes);
     snprintf(info[2], sizeof(info[2]), "\033[1;36m%s:\033[0m Monis %s x86_64", T("OS"), rel);
@@ -151,9 +174,12 @@ int main(int argc, char **argv) {
     snprintf(info[9], sizeof(info[9]), "\033[1;36m%s:\033[0m %s%s", T("CPU"), cpu, mhz_str);
     snprintf(info[10], sizeof(info[10]), "\033[1;36m%s:\033[0m %lu MiB / %lu MiB", T("Memory"), used_mib, total_mib);
     snprintf(info[11], sizeof(info[11]), "\033[1;36m%s:\033[0m %s", T("Keymap"), km);
+    if (nvme_line[0]) {
+        snprintf(info[12], sizeof(info[12]), "\033[1;36m%s:\033[0m %s", "NVMe", nvme_line);
+        ninfo = 13;
+    }
 
     int nlogo = (int)(sizeof(logo) / sizeof(logo[0]));
-    int ninfo = (int)(sizeof(info) / sizeof(info[0]));
     int lines = (ninfo > nlogo) ? ninfo : nlogo;
     for (int i = 0; i < lines; i++) {
         const char *l = (i < nlogo) ? logo[i] : "                ";
