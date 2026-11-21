@@ -362,6 +362,92 @@ static int cmd_whoami(int argc, char **argv) {
     return 0;
 }
 
+/* lsblk: list USB boot storage + detected PCIe NVMe SSDs */
+static int cmd_lsblk(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    printf("%-10s %-6s %-10s %s\n", "NAME", "TYPE", "SIZE", "MODEL");
+    struct storage_info si;
+    if (storage_info(&si) == 0 && si.capacity_bytes > 0) {
+        unsigned long long mib = (unsigned long long)(si.capacity_bytes / (1024ULL * 1024ULL));
+        char sz[24];
+        if (mib >= 1024)
+            snprintf(sz, sizeof sz, "%llu.%lluG", mib / 1024, (mib % 1024) * 10 / 1024);
+        else
+            snprintf(sz, sizeof sz, "%lluM", mib);
+        printf("%-10s %-6s %-10s %s\n", "usb0", "usb", sz, si.device[0] ? si.device : "USB Storage");
+    }
+    FILE *nf = fopen("/proc/nvme", "r");
+    if (nf) {
+        char line[160], name[24] = "", model[64] = "", cap[32] = "";
+        while (fgets(line, sizeof line, nf)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (strncmp(line, "nvme", 4) == 0) {
+                if (name[0])
+                    printf("%-10s %-6s %-10s %s\n", name, "nvme", cap[0] ? cap : "-", model[0] ? model : "NVMe SSD");
+                model[0] = cap[0] = 0;
+                int k = 0;
+                while (line[k] && line[k] != ' ' && k < (int)sizeof(name) - 1) {
+                    name[k] = line[k];
+                    k++;
+                }
+                name[k] = 0;
+            } else if (strstr(line, "Model    : ")) {
+                snprintf(model, sizeof model, "%s", strstr(line, "Model    : ") + 11);
+            } else if (strstr(line, "Capacity : ")) {
+                snprintf(cap, sizeof cap, "%s", strstr(line, "Capacity : ") + 11);
+                char *sp = strchr(cap, '(');
+                if (sp) *sp = 0;
+            }
+        }
+        if (name[0])
+            printf("%-10s %-6s %-10s %s\n", name, "nvme", cap[0] ? cap : "-", model[0] ? model : "NVMe SSD");
+        fclose(nf);
+    }
+    return 0;
+}
+
+/* sensors: print live CPU temperature, battery, Wi-Fi, and Bluetooth status */
+static int cmd_sensors(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    FILE *tf = fopen("/proc/thermal", "r");
+    if (tf) {
+        char line[64];
+        if (fgets(line, sizeof line, tf))
+            printf("%s", line);
+        fclose(tf);
+    } else {
+        printf("CPU Temp: N/A\n");
+    }
+    FILE *bf = fopen("/proc/battery", "r");
+    if (bf) {
+        char line[128];
+        if (fgets(line, sizeof line, bf))
+            printf("Battery : %s", line);
+        fclose(bf);
+    }
+    struct wifi_status wst;
+    memset(&wst, 0, sizeof wst);
+    if (wifi(WIFI_STATUS, &wst, 1) == 0 && wst.state != WIFI_S_NONE) {
+        printf("Wi-Fi   : %s (%s", wst.chip[0] ? wst.chip : "WLAN",
+               wst.state == WIFI_S_CONNECTED ? wst.ssid : "not connected");
+        if (wst.state == WIFI_S_CONNECTED)
+            printf(", RSSI %d dB", (int)wst.rssi);
+        printf(")\n");
+    } else {
+        printf("Wi-Fi   : none\n");
+    }
+    struct bt_status bst;
+    memset(&bst, 0, sizeof bst);
+    if (bt_sys(BT_STATUS, &bst, 1) == 0 && bst.active) {
+        printf("BT      : %s (%s, %u peers)\n", bst.chip, bst.enabled ? "ON" : "OFF", (unsigned)bst.npeers);
+    } else {
+        printf("BT      : none\n");
+    }
+    return 0;
+}
+
 /* Helper to extract basename from path */
 static const char *get_basename(const char *path) {
     if (!path || !*path) return "sysutils";
@@ -402,6 +488,8 @@ int main(int argc, char **argv) {
     if (strcmp(applet, "poweroff") == 0) return cmd_poweroff(argc, argv);
     if (strcmp(applet, "keymap") == 0) return cmd_keymap(argc, argv);
     if (strcmp(applet, "whoami") == 0) return cmd_whoami(argc, argv);
+    if (strcmp(applet, "lsblk") == 0) return cmd_lsblk(argc, argv);
+    if (strcmp(applet, "sensors") == 0) return cmd_sensors(argc, argv);
 
     fprintf(stderr, T("%s: applet not found\n"), applet);
     return 1;

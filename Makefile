@@ -59,7 +59,7 @@ ROOTFS_SRC := $(shell find rootfs -type f 2>/dev/null)
 # Multi-call binaries: each applet is installed as /bin/<applet>, a copy of the binary
 # (the program looks at argv[0] to decide what to do).
 FILEUTILS := ls cat echo mkdir rmdir rm touch cp mv wc head tail grep hexdump yes seq true false
-SYSUTILS  := ps kill free uptime date uname clear sleep dmesg reboot poweroff keymap whoami
+SYSUTILS  := ps kill free uptime date uname clear sleep dmesg reboot poweroff keymap whoami lsblk sensors
 
 ISO         := $(B)/monis.iso
 TEST_ISO    := $(B)/monis-test.iso
