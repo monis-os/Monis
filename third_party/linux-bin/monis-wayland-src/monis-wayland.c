@@ -603,7 +603,7 @@ static void dmabuf_buf_res_destroy(struct wl_resource *r)
 {
     struct dmabuf_buf *db = wl_resource_get_user_data(r);
     if (!db) return;
-    if (db->px && db->px != MAP_FAILED) munmap(db->px, db->map_sz);
+    if (db->px && db->px != MAP_FAILED) munmap((uint8_t *)db->px - db->offset, db->map_sz);
     if (db->fd >= 0) close(db->fd);
     free(db);
 }
@@ -787,8 +787,12 @@ static bool surface_take_buffer(struct surface *s, int *rx, int *ry, int *rw, in
             if (!s->base) { s->bw = s->bh = 0; return false; }
             s->bw = w; s->bh = h;
         }
-        for (int y = 0; y < h; y++)
-            memcpy(s->base + (size_t)y * (size_t)w, db->px + (size_t)y * (size_t)db->stride, (size_t)w * 4);
+        if (db->stride == w) {
+            memcpy(s->base, db->px, (size_t)w * (size_t)h * 4);
+        } else {
+            for (int y = 0; y < h; y++)
+                memcpy(s->base + (size_t)y * (size_t)w, db->px + (size_t)y * (size_t)db->stride, (size_t)w * 4);
+        }
         *rx = 0; *ry = 0; *rw = w; *rh = h;
         return true;
     }
