@@ -270,7 +270,10 @@ static int proc_readlink(const char *path, char *out, size_t n)
         if (f->ino) {
             r = vfs_getpath(f->ino, out, n);
         } else {
-            const char *s = f->pipe ? "pipe:[1]" : f->sock ? "socket:[1]" : f->fops == &text_fops ? "/proc/self/maps" : "anon_inode:[file]";
+            extern uint64_t monis_drm_rdev(const struct file *f);
+            uint64_t rdev = monis_drm_rdev(f);
+            const char *s = rdev ? (((rdev & 0xFFU) == 128U) ? "/dev/dri/renderD128" : "/dev/dri/card0")
+                          : f->pipe ? "pipe:[1]" : f->sock ? "socket:[1]" : f->fops == &text_fops ? "/proc/self/maps" : "anon_inode:[file]";
             strlcpy(out, s, n);
             r = (int)strlen(out);
         }

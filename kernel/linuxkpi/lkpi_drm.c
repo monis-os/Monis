@@ -156,6 +156,13 @@ static void drm_publish_sysfs(void)
     ksnprintf(p, sizeof p, "%s/subsystem", pci_dev);
     vfs_symlink("/sys/bus/pci", p);
 
+    ksnprintf(p, sizeof p, "%s/drm", pci_dev);
+    vfs_mkdir(p);
+    ksnprintf(p, sizeof p, "%s/drm/card0", pci_dev);
+    vfs_mkdir(p);
+    ksnprintf(p, sizeof p, "%s/drm/renderD128", pci_dev);
+    vfs_mkdir(p);
+
     /* Symlink .../device -> /sys/bus/pci/devices/0000:01:00.0 so libdrm realpath() parses 0000:01:00.0 */
     static const char *const nodes[4] = {
         "/sys/dev/char/226:0",
@@ -168,6 +175,10 @@ static void drm_publish_sysfs(void)
         ksnprintf(p, sizeof p, "%s/device", nodes[i]);
         vfs_symlink(pci_dev, p);
     }
+    vfs_write_file("/sys/dev/char/226:0/uevent",
+                   "MAJOR=226\nMINOR=0\nDEVNAME=dri/card0\nDEVTYPE=drm_minor\n", 56);
+    vfs_write_file("/sys/dev/char/226:128/uevent",
+                   "MAJOR=226\nMINOR=128\nDEVNAME=dri/renderD128\nDEVTYPE=drm_minor\n", 63);
 }
 
 void drm_register_driver(const struct monis_drm_driver *drv)
@@ -332,6 +343,9 @@ struct file *monis_drm_open(const char *path, int flags, int *err)
     f->priv = fp;
     f->refs = 1;
     f->flags = O_RDWR;
+#ifdef MONIS_NVIDIA_SIM
+    kprintf("[nv-sim] drm_open %s\n", path);
+#endif
     return f;
 }
 
@@ -378,6 +392,9 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         return -ENOTTY;
     struct drm_file_priv *fp = f->priv;
     uint32_t nr = DRM_IOCTL_NR(req);
+#ifdef MONIS_NVIDIA_SIM
+    kprintf("[nv-sim] monis_drm_ioctl nr=0x%02x req=0x%lx\n", nr, (unsigned long)req);
+#endif
 
     switch (nr) {
     case DRM_NR_VERSION: {
