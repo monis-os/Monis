@@ -164,20 +164,40 @@ int main(int argc, char **argv) {
         FILE *gf = fopen("/proc/nv", "r");
         if (gf) {
             char gl[128], gname[64] = "";
-            int gtemp = 0;
+            int gtemp = 0, gvram = 0;
             while (fgets(gl, sizeof gl, gf)) {
                 trim(gl);
-                if (strncmp(gl, "GPU      : ", 11) == 0)
+                if (strncmp(gl, "GPU      : ", 11) == 0) {
                     snprintf(gname, sizeof gname, "%s", gl + 11);
-                else if (strncmp(gl, "Thermal  : ", 11) == 0)
+                    char *par = strchr(gname, '(');
+                    if (par && par > gname) par[-1] = 0;
+                } else if (strncmp(gl, "VRAM     : ", 11) == 0) {
+                    gvram = atoi(gl + 11);
+                } else if (strncmp(gl, "Thermal  : ", 11) == 0) {
                     gtemp = atoi(gl + 11);
+                }
             }
             fclose(gf);
             if (gname[0]) {
-                if (gtemp > 0)
+                if (gvram > 0 && gtemp > 0)
+                    snprintf(gpu_line, sizeof gpu_line, "%s [%d MiB, %d C]", gname, gvram, gtemp);
+                else if (gtemp > 0)
                     snprintf(gpu_line, sizeof gpu_line, "%s [%d C]", gname, gtemp);
                 else
                     snprintf(gpu_line, sizeof gpu_line, "%s", gname);
+            }
+        } else {
+            FILE *df = fopen("/proc/dri", "r");
+            if (df) {
+                char dl[128];
+                while (fgets(dl, sizeof dl, df)) {
+                    trim(dl);
+                    if (strncmp(dl, "Driver   : ", 11) == 0) {
+                        snprintf(gpu_line, sizeof gpu_line, "%s", dl + 11);
+                        break;
+                    }
+                }
+                fclose(df);
             }
         }
     }
