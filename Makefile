@@ -629,7 +629,7 @@ PAYLOAD      := $(B)/payload.img
 PAYLOAD_KEEP := third_party/linux-bin/monis-wayland third_party/linux-sysroot/bin/bash
 LANGPACK     := $(wildcard third_party/firefox-langpack/langpack-tr@firefox.mozilla.org.xpi)   # WP-290: Turkish Firefox UI (scripts/fetch-firefox-langpack.sh)
 IWL_FW       := $(wildcard third_party/iwlwifi-fw/*.ucode)   # WP-260: Intel Wi-Fi firmware, read lazily from /linux/lib/firmware
-NV_FW        := $(wildcard third_party/nvidia-fw/*/gsp/*.bin) # NVIDIA Turing/Ampere/Ada GSP-RM 535.113.01 firmware
+NV_FW        := $(wildcard third_party/nvidia-fw/*/gsp/*.bin third_party/nvidia-fw/*/acr/*.bin) # NVIDIA Turing/Ampere/Ada GSP-RM 535.113.01 + ACR firmware
 PUBLIC_BETA  ?= 0
 NVSIM        ?= 0
 ifeq ($(NVSIM),1)

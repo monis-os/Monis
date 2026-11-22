@@ -97,6 +97,8 @@ static volatile uint32_t *nv_fence_va;
 static uint32_t nv_fence_seq;
 static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
+static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
+static bool nv_fwsec_ok;
 static char nv_status_msg[128] = "Probed (waiting for payload firmware)";
 
 /* Lockless GSP RPC DMA queues + 64 KiB Libos log buffers */
@@ -247,7 +249,7 @@ static void nv_publish_proc(void)
         "BAR2     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "Thermal  : %u C  PGRAPH=%s\n"
-        "WPR2     : lo=0x%08x hi=0x%08x  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
+        "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu\n"
         "Status   : %s\n",
@@ -261,7 +263,8 @@ static void nv_publish_proc(void)
         (unsigned long)(nv_vram_bytes >> 20), (unsigned long)(nv_vram_usable_top >> 20),
         (unsigned long)(nv_vram_cursor >> 20),
         temp_c, pgraph_busy ? "BUSY" : "IDLE",
-        nv_wpr2_lo, nv_wpr2_hi, nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
+        nv_wpr2_lo, nv_wpr2_hi, nv_pre_wpr2_lo, nv_pre_wpr2_hi, nv_fwsec_ok ? 1 : 0,
+        nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
@@ -792,6 +795,195 @@ static bool nv_elf_find_sec(const uint8_t *elf, size_t elf_sz, const char *name,
         }
     }
     return false;
+}
+
+/* Clean-room VBIOS FWSEC-FRTS loader (Turing v2): initializes WPR2 FRTS if UEFI GOP did not */
+static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
+{
+    if (nv_sim_mode || !nv_bar0 || nv_vram_bytes < 0x100000ULL)
+        return false;
+    const size_t vbios_sz = 512U * 1024U;
+    uint8_t *vbios = kmalloc(vbios_sz);
+    if (!vbios)
+        return false;
+    nv_pramin_read(nv_vram_bytes - 0x100000ULL, vbios, vbios_sz);
+    if (vbios[0] != 0x55 || vbios[1] != 0xAA) {
+        for (size_t i = 0; i < vbios_sz; i += 4) {
+            uint32_t w = nv_rd32(0x300000U + (uint32_t)i);
+            memcpy(vbios + i, &w, 4);
+        }
+    }
+    if (vbios[0] != 0x55 || vbios[1] != 0xAA) {
+        kfree(vbios);
+        return false;
+    }
+
+    /* Locate BIT header (0xFF 0xB8 'B' 'I' 'T' 0x00) and token 'p' (0x70, v2) -> PMU table */
+    uint32_t pmu_tbl = 0;
+    for (size_t i = 0; i + 16 < 65536U; i++) {
+        if (vbios[i] == 0xFF && vbios[i+1] == 0xB8 && vbios[i+2] == 'B' &&
+            vbios[i+3] == 'I' && vbios[i+4] == 'T' && vbios[i+5] == 0x00) {
+            uint8_t hdr_sz = vbios[i+8], ent_sz = vbios[i+9], ent_cnt = vbios[i+10];
+            for (uint8_t e = 0; e < ent_cnt && i + hdr_sz + (size_t)(e + 1) * ent_sz <= vbios_sz; e++) {
+                const uint8_t *tok = vbios + i + hdr_sz + (size_t)e * ent_sz;
+                if (tok[0] == 'p' && tok[1] == 2) {
+                    uint16_t tlen = 0, toff = 0;
+                    memcpy(&tlen, tok + 2, 2);
+                    memcpy(&toff, tok + 4, 2);
+                    if (tlen >= 4 && (size_t)toff + 4 <= vbios_sz)
+                        memcpy(&pmu_tbl, vbios + toff, 4);
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if (!pmu_tbl || pmu_tbl + 4 > vbios_sz) {
+        kfree(vbios);
+        return false;
+    }
+
+    /* Walk PMU table for entry type 0x85 (FWSEC) */
+    uint8_t phdr = vbios[pmu_tbl + 1], plen = vbios[pmu_tbl + 2], pcnt = vbios[pmu_tbl + 3];
+    uint32_t desc_off = 0;
+    for (uint8_t idx = 0; idx < pcnt && pmu_tbl + phdr + (size_t)(idx + 1) * plen <= vbios_sz; idx++) {
+        const uint8_t *pe = vbios + pmu_tbl + phdr + (size_t)idx * plen;
+        if (pe[0] == 0x85) {
+            memcpy(&desc_off, pe + 2, 4);
+            break;
+        }
+    }
+    if (!desc_off || desc_off + 60 > vbios_sz) {
+        kfree(vbios);
+        return false;
+    }
+
+    uint32_t d_hdr = 0;
+    memcpy(&d_hdr, vbios + desc_off, 4);
+    uint16_t d_sz  = (uint16_t)((d_hdr >> 16) & 0xFFFFU);
+    uint8_t  d_ver = (uint8_t)((d_hdr >> 8) & 0xFFU);
+    if (!(d_hdr & 1U) || d_ver != 2 || desc_off + d_sz >= vbios_sz) {
+        kfree(vbios);
+        return false;
+    }
+
+    struct {
+        uint32_t hdr, stored_sz, uncomp_sz, virt_entry, if_off;
+        uint32_t imem_phys, imem_load_sz, imem_virt, imem_sec_base, imem_sec_sz;
+        uint32_t dmem_off, dmem_phys, dmem_load_sz, alt_imem, alt_dmem;
+    } __attribute__((packed)) d2;
+    memcpy(&d2, vbios + desc_off, sizeof(d2));
+    uint32_t img_sz = d2.imem_load_sz + d2.dmem_load_sz;
+    if (img_sz == 0 || desc_off + d_sz + img_sz > vbios_sz || d2.dmem_off + d2.if_off + 16 > img_sz) {
+        kfree(vbios);
+        return false;
+    }
+
+    size_t bl_sz = 0;
+    uint8_t *acr_bl = nv_read_fw_file("/linux/lib/firmware/nvidia/tu102/acr/bl.bin", &bl_sz);
+    if (!acr_bl || bl_sz < sizeof(struct nvfw_bin_hdr) + 24U) {
+        if (acr_bl) kfree(acr_bl);
+        kfree(vbios);
+        return false;
+    }
+    const struct nvfw_bin_hdr *abh = (const struct nvfw_bin_hdr *)acr_bl;
+    struct { uint32_t start_tag, dmem_off, code_off, code_sz, data_off, data_sz; } abld;
+    if (abh->bin_magic != NVFW_BIN_MAGIC || abh->header_offset + sizeof(abld) > bl_sz ||
+        abh->data_offset + abh->data_size > bl_sz) {
+        kfree(acr_bl);
+        kfree(vbios);
+        return false;
+    }
+    memcpy(&abld, acr_bl + abh->header_offset, sizeof(abld));
+
+    uint32_t npages = (img_sz + 4095U) / 4096U;
+    uint64_t fw_pa = pmm_alloc_contig(npages);
+    if (!fw_pa) {
+        kfree(acr_bl);
+        kfree(vbios);
+        return false;
+    }
+    uint8_t *fw_va = (uint8_t *)P2V(fw_pa);
+    memset(fw_va, 0, (size_t)npages * 4096U);
+    memcpy(fw_va, vbios + desc_off + d_sz, img_sz);
+    kfree(vbios);
+
+    /* Patch DMEMMAPPER (id=4) with CMD_FRTS (0x15) + FRTS FB region */
+    uint8_t *dmem = fw_va + d2.dmem_off;
+    uint8_t *if_hdr = dmem + d2.if_off;
+    bool patched = false;
+    if (if_hdr[0] == 1) {
+        uint8_t ahdr = if_hdr[1], alen = if_hdr[2], acnt = if_hdr[3];
+        for (uint8_t i = 0; i < acnt; i++) {
+            uint32_t aid = 0, abase = 0;
+            memcpy(&aid, if_hdr + ahdr + (size_t)i * alen, 4);
+            memcpy(&abase, if_hdr + ahdr + (size_t)i * alen + 4, 4);
+            if (aid == 4U && d2.dmem_off + abase + 64U <= img_sz) {
+                uint32_t init_cmd = 0x15U; /* NVFW_FALCON_APPIF_DMEMMAPPER_CMD_FRTS */
+                uint32_t cmd_in_off = 0;
+                memcpy(&cmd_in_off, dmem + abase + 8, 4);
+                memcpy(dmem + abase + 44, &init_cmd, 4);
+                if (d2.dmem_off + cmd_in_off + 44U <= img_sz) {
+                    struct {
+                        uint32_t r_ver, r_hdr; uint64_t r_addr; uint32_t r_sz, r_flags;
+                        uint32_t f_ver, f_hdr, f_addr, f_sz, f_type;
+                    } __attribute__((packed)) fcmd;
+                    fcmd.r_ver = 1; fcmd.r_hdr = 24; fcmd.r_addr = 0; fcmd.r_sz = 0; fcmd.r_flags = 2;
+                    fcmd.f_ver = 1; fcmd.f_hdr = 20;
+                    fcmd.f_addr = (uint32_t)(frts_offset >> 12);
+                    fcmd.f_sz   = (uint32_t)(frts_size >> 12);
+                    fcmd.f_type = 2; /* NVFW_FRTS_CMD_REGION_TYPE_FB */
+                    memcpy(dmem + cmd_in_off, &fcmd, sizeof(fcmd));
+                    patched = true;
+                }
+                break;
+            }
+        }
+    }
+
+    bool ok = false;
+    if (patched && nv_flcn_reset(NV_PGSP_BASE)) {
+        struct {
+            uint32_t reserved[4], signature[4], ctx_dma;
+            uint64_t code_dma_base;
+            uint32_t non_sec_code_off, non_sec_code_size;
+            uint32_t sec_code_off, sec_code_size, code_entry_point;
+            uint64_t data_dma_base;
+            uint32_t data_size, argc, argv;
+        } __attribute__((packed)) bdesc;
+        memset(&bdesc, 0, sizeof(bdesc));
+        bdesc.ctx_dma = 2U; /* FALCON_DMAIDX_PHYS_SYS_NCOH */
+        bdesc.code_dma_base = fw_pa;
+        bdesc.non_sec_code_off = d2.imem_phys;
+        bdesc.non_sec_code_size = d2.imem_load_sz - d2.imem_sec_sz;
+        bdesc.sec_code_off = d2.imem_sec_base;
+        bdesc.sec_code_size = d2.imem_sec_sz;
+        bdesc.data_dma_base = fw_pa + d2.dmem_off;
+        bdesc.data_size = d2.dmem_load_sz;
+
+        uint32_t tcfg = nv_rd32(NV_PGSP_BASE + 0x600U + bdesc.ctx_dma * 4U);
+        nv_wr32(NV_PGSP_BASE + 0x600U + bdesc.ctx_dma * 4U, (tcfg & ~7U) | 5U);
+        nv_flcn_load_imem(NV_PGSP_BASE, abld.start_tag << 8,
+                          acr_bl + abh->data_offset + abld.code_off, abld.code_sz, false);
+        nv_flcn_load_dmem(NV_PGSP_BASE, 0, (const uint8_t *)&bdesc, sizeof(bdesc));
+        nv_wr32(NV_PGSP_BASE + NV_FLCN_BOOTVEC, abld.start_tag << 8);
+        nv_wr32(NV_PGSP_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+        for (int i = 0; i < 500; i++) {
+            if (nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL) & NV_FLCN_CPUCTL_HALTED) {
+                uint32_t err = nv_rd32(0x001400U + 0xEU * 4U) >> 16;
+                uint32_t wlo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
+                uint32_t whi = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_HI);
+                ok = (err == 0 && whi > wlo);
+                break;
+            }
+            nv_delay_ms(2);
+        }
+    }
+
+    kfree(acr_bl);
+    for (uint32_t p = 0; p < npages; p++)
+        pmm_free(fw_pa + (uint64_t)p * 4096ULL);
+    return ok;
 }
 
 static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_meta_pa)
@@ -1362,6 +1554,13 @@ void nvidia_turing_post_payload_init(void)
     reg_tbl.size = (uint32_t)sizeof(reg_tbl);
     reg_tbl.num_entries = 0;
     nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_SET_REGISTRY, &reg_tbl, sizeof(reg_tbl));
+
+    nv_pre_wpr2_lo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
+    nv_pre_wpr2_hi = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_HI);
+    if (!nv_sim_mode && nv_pre_wpr2_hi == 0)
+        nv_fwsec_ok = nv_gsp_fwsec_frts(nv_wpr_meta_va->frts_offset, nv_wpr_meta_va->frts_size);
+    else
+        nv_fwsec_ok = (nv_pre_wpr2_hi > nv_pre_wpr2_lo);
 
     nv_flcn_reset(NV_PGSP_BASE);
     nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
