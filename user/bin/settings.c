@@ -384,12 +384,14 @@ static void page_system(struct cc *c)
         if (gf) {
             char gline[160], gname[64] = "", gstat[64] = "", gval[48] = "";
             bool online = false;
-            int gtemp = 0;
+            int gtemp = 0, gvram = 0;
             while (fgets(gline, sizeof gline, gf)) {
                 char *nl = strchr(gline, '\n');
                 if (nl) *nl = 0;
                 if (strncmp(gline, "GPU      : ", 11) == 0)
                     snprintf(gname, sizeof gname, "%s", gline + 11);
+                else if (strncmp(gline, "VRAM     : ", 11) == 0)
+                    gvram = atoi(gline + 11);
                 else if (strncmp(gline, "Thermal  : ", 11) == 0)
                     gtemp = atoi(gline + 11);
                 else if (strncmp(gline, "Status   : ", 11) == 0) {
@@ -401,7 +403,9 @@ static void page_system(struct cc *c)
             fclose(gf);
             if (gname[0]) {
                 struct rect gr = card(c, 64, "NVIDIA GPU", gname, 220);
-                if (online && gtemp > 0)
+                if (online && gvram > 0 && gtemp > 0)
+                    snprintf(gval, sizeof gval, "GSP-RM | %d MiB | %d C", gvram, gtemp);
+                else if (online && gtemp > 0)
                     snprintf(gval, sizeof gval, "GSP-RM Online | %d C", gtemp);
                 else if (online)
                     snprintf(gval, sizeof gval, "GSP-RM Online");
