@@ -1132,6 +1132,16 @@ void nvidia_turing_post_payload_init(void)
     nv_publish_proc();
 }
 
+void nvidia_gem_close_notify(uint32_t handle)
+{
+    for (int i = 0; i < NV_MAX_BOS; i++) {
+        if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            nv_bos[i].used = false;
+            return;
+        }
+    }
+}
+
 /* ---- Full Nouveau DRM IOCTL Surface (Classic + Modern Mesa 25 VM_BIND/EXEC) ---- */
 static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
 {

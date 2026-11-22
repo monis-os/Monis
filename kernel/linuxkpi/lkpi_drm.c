@@ -317,6 +317,22 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         memcpy((void *)arg, &c, sizeof(c));
         return 0;
     }
+    case 0x09: { /* DRM_IOCTL_GEM_CLOSE */
+        struct { uint32_t handle, pad; } gc;
+        if (!arg || !lx_ok(arg, sizeof(gc), false))
+            return -EFAULT;
+        memcpy(&gc, (const void *)arg, sizeof(gc));
+        struct drm_gem_obj *g = gem_find(gc.handle);
+        if (!g)
+            return -ENOENT;
+        extern void nvidia_gem_close_notify(uint32_t handle);
+        nvidia_gem_close_notify(gc.handle);
+        if (g->shm)
+            shm_unref(g->shm);
+        memset(g, 0, sizeof(*g));
+        drm_publish();
+        return 0;
+    }
     case DRM_NR_SET_CLIENT_CAP:
     case DRM_NR_SET_MASTER:
     case DRM_NR_DROP_MASTER:
