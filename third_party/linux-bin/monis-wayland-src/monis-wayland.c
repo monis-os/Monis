@@ -700,29 +700,98 @@ static void dmabuf_create_params(struct wl_client *c, struct wl_resource *r, uin
     wl_resource_set_implementation(pr, &dmabuf_params_impl, dp, dmabuf_params_res_destroy);
 }
 
+static void dmabuf_feedback_destroy_req(struct wl_client *c, struct wl_resource *r)
+{ (void)c; wl_resource_destroy(r); }
+
+static const struct zwp_linux_dmabuf_feedback_v1_interface dmabuf_feedback_impl = {
+    .destroy = dmabuf_feedback_destroy_req,
+};
+
+static void dmabuf_send_feedback(struct wl_client *c, struct wl_resource *parent, uint32_t id)
+{
+    struct wl_resource *fr = wl_resource_create(c, &zwp_linux_dmabuf_feedback_v1_interface,
+                                                wl_resource_get_version(parent), id);
+    if (!fr) return;
+    wl_resource_set_implementation(fr, &dmabuf_feedback_impl, NULL, NULL);
+
+    /* Format table: 2 x 16-byte entries { uint32_t format, uint32_t pad, uint64_t modifier } */
+    struct { uint32_t fmt, pad; uint64_t mod; } tbl[2] = {
+        { 0x34325258U, 0, 0ULL }, /* DRM_FORMAT_XRGB8888, LINEAR */
+        { 0x34325241U, 0, 0ULL }, /* DRM_FORMAT_ARGB8888, LINEAR */
+    };
+    int fd = memfd_create("monis-dmabuf-fmt", MFD_CLOEXEC);
+    if (fd < 0) {
+        fd = open("/tmp/.monis-dmabuf-fmt", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (fd >= 0) unlink("/tmp/.monis-dmabuf-fmt");
+    }
+    if (fd >= 0) {
+        (void)write(fd, tbl, sizeof(tbl));
+        lseek(fd, 0, SEEK_SET);
+        zwp_linux_dmabuf_feedback_v1_send_format_table(fr, fd, (uint32_t)sizeof(tbl));
+        close(fd);
+    }
+
+    uint64_t dev = (226ULL << 8) | 128ULL; /* makedev(226, 128) = /dev/dri/renderD128 */
+    struct wl_array dev_arr = { .size = sizeof(dev), .alloc = sizeof(dev), .data = &dev };
+    zwp_linux_dmabuf_feedback_v1_send_main_device(fr, &dev_arr);
+
+    uint16_t idxs[2] = { 0, 1 };
+    struct wl_array idx_arr = { .size = sizeof(idxs), .alloc = sizeof(idxs), .data = idxs };
+    zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(fr, &dev_arr);
+    zwp_linux_dmabuf_feedback_v1_send_tranche_flags(fr, 0);
+    zwp_linux_dmabuf_feedback_v1_send_tranche_formats(fr, &idx_arr);
+    zwp_linux_dmabuf_feedback_v1_send_tranche_done(fr);
+    zwp_linux_dmabuf_feedback_v1_send_done(fr);
+}
+
+static void dmabuf_get_default_feedback(struct wl_client *c, struct wl_resource *r, uint32_t id)
+{ dmabuf_send_feedback(c, r, id); }
+
+static void dmabuf_get_surface_feedback(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surf)
+{ (void)surf; dmabuf_send_feedback(c, r, id); }
+
 static const struct zwp_linux_dmabuf_v1_interface dmabuf_impl = {
     .destroy = dmabuf_destroy_req,
     .create_params = dmabuf_create_params,
+    .get_default_feedback = dmabuf_get_default_feedback,
+    .get_surface_feedback = dmabuf_get_surface_feedback,
 };
 
 static void dmabuf_bind(struct wl_client *c, void *data, uint32_t ver, uint32_t id)
 {
     (void)data;
-    uint32_t v = ver > 3 ? 3 : ver;
+    uint32_t v = ver > 4 ? 4 : ver;
     struct wl_resource *r = wl_resource_create(c, &zwp_linux_dmabuf_v1_interface, v, id);
     wl_resource_set_implementation(r, &dmabuf_impl, NULL, NULL);
     /* Advertise XRGB8888 (0x34325258) and ARGB8888 (0x34325241) with LINEAR modifier (0) */
-    zwp_linux_dmabuf_v1_send_format(r, 0x34325258U);
-    zwp_linux_dmabuf_v1_send_format(r, 0x34325241U);
-    if (v >= 3) {
-        zwp_linux_dmabuf_v1_send_modifier(r, 0x34325258U, 0, 0);
-        zwp_linux_dmabuf_v1_send_modifier(r, 0x34325241U, 0, 0);
+    if (v < 4) {
+        zwp_linux_dmabuf_v1_send_format(r, 0x34325258U);
+        zwp_linux_dmabuf_v1_send_format(r, 0x34325241U);
+        if (v >= 3) {
+            zwp_linux_dmabuf_v1_send_modifier(r, 0x34325258U, 0, 0);
+            zwp_linux_dmabuf_v1_send_modifier(r, 0x34325241U, 0, 0);
+        }
     }
 }
 
 /* Copies the committed shm or dmabuf buffer into s->base and returns the damage rect. */
 static bool surface_take_buffer(struct surface *s, int *rx, int *ry, int *rw, int *rh)
 {
+    struct dmabuf_buf *db = dmabuf_from_wl_buffer(s->pend_buf);
+    if (db && db->px) {
+        int w = db->w, h = db->h;
+        s->xrgb = (db->format == 0x34325258U);
+        if (!s->base || s->bw != w || s->bh != h) {
+            free(s->base);
+            s->base = malloc((size_t)w * (size_t)h * 4);
+            if (!s->base) { s->bw = s->bh = 0; return false; }
+            s->bw = w; s->bh = h;
+        }
+        for (int y = 0; y < h; y++)
+            memcpy(s->base + (size_t)y * (size_t)w, db->px + (size_t)y * (size_t)db->stride, (size_t)w * 4);
+        *rx = 0; *ry = 0; *rw = w; *rh = h;
+        return true;
+    }
     struct wl_shm_buffer *sb = wl_shm_buffer_get(s->pend_buf);
     if (!sb) return false;
     int w = wl_shm_buffer_get_width(sb), h = wl_shm_buffer_get_height(sb), stride = wl_shm_buffer_get_stride(sb);
@@ -1854,7 +1923,7 @@ int main(void)
     wl_global_create(S.dpy, &org_kde_kwin_server_decoration_manager_interface, 1, NULL, kde_dm_bind);
     wl_global_create(S.dpy, &zwp_relative_pointer_manager_v1_interface, 1, NULL, rel_mgr_bind);
     wl_global_create(S.dpy, &zwp_pointer_constraints_v1_interface, 1, NULL, pc_bind);
-    wl_global_create(S.dpy, &zwp_linux_dmabuf_v1_interface, 3, NULL, dmabuf_bind);
+    wl_global_create(S.dpy, &zwp_linux_dmabuf_v1_interface, 4, NULL, dmabuf_bind);
     const char *sock = getenv("WAYLAND_DISPLAY");
     if (wl_display_add_socket(S.dpy, sock ? sock : "wayland-0")) {
         fprintf(stderr, "monis-wayland: cannot create the socket in %s: %s\n", rt, strerror(errno));
