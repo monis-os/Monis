@@ -152,6 +152,44 @@ static void ensure_default_options(int chunk_threads, int render_dist, int perf_
                 render_dist, sim_dist, ow, oh);
             fclose(f);
         }
+    } else {
+        /* Keep overrideWidth/overrideHeight synced with launcher resolution mode */
+        FILE *f = fopen("/home/minecraft/options.txt", "r");
+        if (f) {
+            static char optbuf[16384], outbuf[16384];
+            size_t n = fread(optbuf, 1, sizeof(optbuf) - 1, f);
+            optbuf[n] = '\0';
+            fclose(f);
+            size_t opos = 0;
+            char *p = optbuf;
+            bool saw_w = false, saw_h = false;
+            while (*p && opos + 128 < sizeof(outbuf)) {
+                char *nl = strchr(p, '\n');
+                size_t llen = nl ? (size_t)(nl - p) : strlen(p);
+                if (strncmp(p, "overrideWidth:", 14) == 0) {
+                    opos += (size_t)snprintf(outbuf + opos, sizeof(outbuf) - opos, "overrideWidth:%d\n", ow);
+                    saw_w = true;
+                } else if (strncmp(p, "overrideHeight:", 15) == 0) {
+                    opos += (size_t)snprintf(outbuf + opos, sizeof(outbuf) - opos, "overrideHeight:%d\n", oh);
+                    saw_h = true;
+                } else if (opos + llen + 2 < sizeof(outbuf)) {
+                    memcpy(outbuf + opos, p, llen);
+                    opos += llen;
+                    outbuf[opos++] = '\n';
+                }
+                if (!nl) break;
+                p = nl + 1;
+            }
+            if (!saw_w && opos + 32 < sizeof(outbuf))
+                opos += (size_t)snprintf(outbuf + opos, sizeof(outbuf) - opos, "overrideWidth:%d\n", ow);
+            if (!saw_h && opos + 32 < sizeof(outbuf))
+                opos += (size_t)snprintf(outbuf + opos, sizeof(outbuf) - opos, "overrideHeight:%d\n", oh);
+            FILE *wf = fopen("/home/minecraft/options.txt", "w");
+            if (wf) {
+                fwrite(outbuf, 1, opos, wf);
+                fclose(wf);
+            }
+        }
     }
     /* Always write llvmpipe-tuned Sodium options */
     FILE *sf = fopen("/home/minecraft/config/sodium-options.json", "w");
@@ -334,6 +372,12 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
                 "cd /home/minecraft\n"
                 "/linux/bin/busybox mkdir -p /home/minecraft/.fabric /home/minecraft/logs /home/minecraft/config /home/minecraft/.mesa_cache /tmp/mc-glfw\n"
                 "/linux/bin/busybox ln -sf /linux/opt/minecraft/natives/libglfw_wayland.so /tmp/mc-glfw/libglfw.so.3\n"
+                "if [ -d %s/fabric_cache/remappedJars ] && [ ! -e /home/minecraft/.fabric/remappedJars ]; then\n"
+                "  /linux/bin/busybox ln -s %s/fabric_cache/remappedJars /home/minecraft/.fabric/remappedJars\n"
+                "fi\n"
+                "if [ -d %s/fabric_cache/processedMods ] && [ ! -e /home/minecraft/.fabric/processedMods ]; then\n"
+                "  /linux/bin/busybox ln -s %s/fabric_cache/processedMods /home/minecraft/.fabric/processedMods\n"
+                "fi\n"
                 "export LD_LIBRARY_PATH=/tmp/mc-glfw:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu:/linux/opt/minecraft/natives\n"
                 "export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64\n"
                 "export XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-0 XCOMPOSEFILE=/tmp/.XCompose\n"
@@ -345,6 +389,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
                 "  -Dorg.lwjgl.glfw.libname=/linux/usr/lib/x86_64-linux-gnu/libglfw_monis.so -Dorg.lwjgl.openal.libname=/linux/usr/lib/x86_64-linux-gnu/libopenal.so.1 \\\n"
                 "  -Dorg.lwjgl.opengl.libname=/linux/usr/lib/x86_64-linux-gnu/libGL.so.1 -Dorg.lwjgl.util.NoChecks=true \\\n"
                 "  %s @/tmp/mc.args %s --version 1.18 --gameDir /home/minecraft --assetsDir %s/assets --assetIndex 1.18 --username '%s' --uuid '%s' --accessToken '%s' --userType msa\n",
+                mc_root, mc_root, mc_root, mc_root,
                 nv_hw_ready ? "GALLIUM_DRIVER=nouveau MESA_LOADER_DRIVER_OVERRIDE=nouveau"
                             : "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe",
                 lp_threads, xmx,
