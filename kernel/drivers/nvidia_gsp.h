@@ -100,11 +100,10 @@
 #define ADA_DMA_COPY_A                   0x0000C9B5U
 #define BLACKWELL_DMA_COPY_A             0x0000CDB5U
 
-/* GSP-RM 535.113.01 RM_ALLOC / RM_CONTROL RPC Function IDs */
-#define NV_VGPU_MSG_FUNCTION_ALLOC_ROOT             14U
-#define NV_VGPU_MSG_FUNCTION_ALLOC_OBJECT           17U
-#define NV_VGPU_MSG_FUNCTION_FREE                   18U
-#define NV_VGPU_MSG_FUNCTION_RM_CONTROL             25U
+/* Exact GSP-RM 535.113.01 RPC Function IDs (src/nvidia/kernel/inc/vgpu/rpc_global_enums.h) */
+#define NV_VGPU_MSG_FUNCTION_FREE                   10U
+#define NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL         76U
+#define NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC           103U
 
 struct gsp_rm_alloc_req {
     uint32_t h_root;
@@ -452,10 +451,10 @@ struct gsp_rpc_header {
     uint32_t cpu_rm_gfid;
 } __attribute__((packed));
 
-/* GSP-RM RPC Function / Event IDs (535.113.01) */
+/* Exact GSP-RM 535.113.01 Boot RPC Function / Event IDs (rpc_global_enums.h) */
 #define NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO    72U
 #define NV_VGPU_MSG_FUNCTION_SET_REGISTRY           73U
 #define NV_VGPU_MSG_FUNCTION_GSP_INIT_POST_OBJGPU   74U
-#define NV_VGPU_MSG_EVENT_GSP_INIT_DONE             0x1013U
+#define NV_VGPU_MSG_EVENT_GSP_INIT_DONE             0x1001U
 
 #endif /* MONIS_NVIDIA_GSP_H */

@@ -912,9 +912,7 @@ static int nv_gsp_rm_alloc(uint32_t h_root, uint32_t h_parent, uint32_t h_new, u
     req->params_size = params_sz;
     if (params && params_sz)
         memcpy(buf + sizeof(*req), params, params_sz);
-    uint32_t fn = (h_class == NV01_ROOT_CLIENT) ? NV_VGPU_MSG_FUNCTION_ALLOC_ROOT
-                                                : NV_VGPU_MSG_FUNCTION_ALLOC_OBJECT;
-    nv_gsp_send_rpc(fn, buf, (uint32_t)(sizeof(*req) + params_sz));
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC, buf, (uint32_t)(sizeof(*req) + params_sz));
     return 0;
 }
 
@@ -934,7 +932,7 @@ static int nv_gsp_rm_control(uint32_t h_client, uint32_t h_object, uint32_t cmd,
     req->params_size = params_sz;
     if (params && params_sz)
         memcpy(buf + sizeof(*req), params, params_sz);
-    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_RM_CONTROL, buf, (uint32_t)(sizeof(*req) + params_sz));
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL, buf, (uint32_t)(sizeof(*req) + params_sz));
     return 0;
 }
 
