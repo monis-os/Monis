@@ -989,7 +989,7 @@ static void nv_dump_gsp_logs(void)
         pos += tlen;
         const uint8_t *src = (const uint8_t *)P2V(pas[b]);
         size_t start_pos = pos;
-        for (size_t i = 0; i < 65536 && pos + 2 < sizeof(out); i++) {
+        for (size_t i = 136; i < 65536 && pos + 2 < sizeof(out); i++) {
             uint8_t c = src[i];
             if ((c >= 32 && c < 127) || c == '\n' || c == '\t')
                 out[pos++] = (char)c;
@@ -1029,22 +1029,25 @@ static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
     uint32_t ptr = 0;
     while (ptr < seq->cmd_index) {
         uint32_t op = seq->command_buffer[ptr++];
-        uint32_t *p = &seq->command_buffer[ptr];
         switch (op) {
         case GSP_SEQ_BUF_OPCODE_REG_WRITE:
             if (ptr + 2U > seq->cmd_index) return;
-            nv_wr32(p[0], p[1]);
+            nv_wr32(seq->command_buffer[ptr], seq->command_buffer[ptr + 1U]);
             ptr += 2U;
             break;
         case GSP_SEQ_BUF_OPCODE_REG_MODIFY:
             if (ptr + 3U > seq->cmd_index) return;
-            nv_wr32(p[0], (nv_rd32(p[0]) & ~p[1]) | (p[2] & p[1]));
+            nv_wr32(seq->command_buffer[ptr],
+                    (nv_rd32(seq->command_buffer[ptr]) & ~seq->command_buffer[ptr + 1U]) |
+                    (seq->command_buffer[ptr + 2U] & seq->command_buffer[ptr + 1U]));
             ptr += 3U;
             break;
         case GSP_SEQ_BUF_OPCODE_REG_POLL: {
             if (ptr + 5U > seq->cmd_index) return;
-            uint32_t addr = p[0], mask = p[1], val = p[2];
-            uint32_t usec = p[3] ? p[3] : 4000000U;
+            uint32_t addr = seq->command_buffer[ptr];
+            uint32_t mask = seq->command_buffer[ptr + 1U];
+            uint32_t val  = seq->command_buffer[ptr + 2U];
+            uint32_t usec = seq->command_buffer[ptr + 3U] ? seq->command_buffer[ptr + 3U] : 4000000U;
             uint32_t ms = (usec + 999U) / 1000U;
             if (ms > 2000U) ms = 2000U;
             (void)nv_rd32(addr);
@@ -1057,7 +1060,7 @@ static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
         }
         case GSP_SEQ_BUF_OPCODE_DELAY_US: {
             if (ptr + 1U > seq->cmd_index) return;
-            uint32_t ms = (p[0] + 999U) / 1000U;
+            uint32_t ms = (seq->command_buffer[ptr] + 999U) / 1000U;
             if (ms == 0) ms = 1U;
             if (ms > 1000U) ms = 1000U;
             nv_delay_ms(ms);
@@ -1066,8 +1069,8 @@ static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
         }
         case GSP_SEQ_BUF_OPCODE_REG_STORE:
             if (ptr + 2U > seq->cmd_index) return;
-            if (p[1] < 8U)
-                seq->reg_save_area[p[1]] = nv_rd32(p[0]);
+            if (seq->command_buffer[ptr + 1U] < 8U)
+                seq->reg_save_area[seq->command_buffer[ptr + 1U]] = nv_rd32(seq->command_buffer[ptr]);
             ptr += 2U;
             break;
         case GSP_SEQ_BUF_OPCODE_CORE_RESET:
@@ -1975,6 +1978,14 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             memcpy(&cid, (const void *)arg, sizeof(cid));
             for (int i = 0; i < NV_MAX_CHANNELS; i++) {
                 if (nv_channels[i].used && nv_channels[i].id == cid) {
+                    if (nv_rm_objects_ready) {
+                        uint32_t f_req[3] = { nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy };
+                        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
+                        f_req[2] = nv_channels[i].h_3d;
+                        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
+                        f_req[1] = nv_h_device; f_req[2] = nv_channels[i].h_channel;
+                        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
+                    }
                     if (nv_channels[i].userd_vram_off)
                         nv_vram_free(nv_channels[i].userd_vram_off, 4096);
                     if (nv_channels[i].gpfifo_vram_off)
