@@ -448,6 +448,11 @@ bool prof_proc_refresh(const char *path)
         nvidia_proc_refresh();
         return true;
     }
+    if (!strcmp(path, "/proc/dri")) {
+        extern void drm_proc_refresh(void);
+        drm_proc_refresh();
+        return true;
+    }
     if (!strcmp(path, "/proc/cast")) {
         extern void cast_publish_proc(void);
         cast_publish_proc();

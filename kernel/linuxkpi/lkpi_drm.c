@@ -75,6 +75,13 @@ static struct drm_mode_modeinfo_uapi default_mode(void)
     return m;
 }
 
+static void drm_publish(void);
+void drm_proc_refresh(void)
+{
+    if (drm_ready)
+        drm_publish();
+}
+
 static void drm_publish(void)
 {
     static char buf[1024];
