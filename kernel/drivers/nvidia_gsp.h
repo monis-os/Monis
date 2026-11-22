@@ -208,14 +208,31 @@ struct nvfw_hs_load_header_v2 {
     } apps[4];
 } __attribute__((packed));
 
-struct nvfw_bl_desc {
-    uint32_t start_tag;
-    uint32_t dmem_load_off;
-    uint32_t code_off;
-    uint32_t code_size;
-    uint32_t data_off;
-    uint32_t data_size;
+/* Exact 535.113.01 RM_RISCV_UCODE_DESC (rmRiscvUcode.h, v4=76B on TU102, v5=84B on GA102+) */
+struct rm_riscv_ucode_desc {
+    uint32_t version;
+    uint32_t bootloader_offset;
+    uint32_t bootloader_size;
+    uint32_t bootloader_param_offset;
+    uint32_t bootloader_param_size;
+    uint32_t riscv_elf_offset;
+    uint32_t riscv_elf_size;
+    uint32_t app_version;
+    uint32_t manifest_offset;
+    uint32_t manifest_size;
+    uint32_t monitor_data_offset;
+    uint32_t monitor_data_size;
+    uint32_t monitor_code_offset;
+    uint32_t monitor_code_size;
+    uint32_t b_is_monitor_enabled;
+    uint32_t swbrom_code_offset;
+    uint32_t swbrom_code_size;
+    uint32_t swbrom_data_offset;
+    uint32_t swbrom_data_size;
+    uint32_t fb_reserved_size;
+    uint32_t b_signed_as_code;
 } __attribute__((packed));
+_Static_assert(sizeof(struct rm_riscv_ucode_desc) == 84, "rm_riscv_ucode_desc must be 84 bytes");
 
 /* ---- GSP-RM 535.113.01 WPR2 Metadata (exact 256-byte NVIDIA MIT ABI) ---- */
 #define GSP_FW_WPR_META_MAGIC            0xDC3AAE21371A60B3ULL
@@ -459,5 +476,24 @@ struct gsp_rpc_header {
 #define NV_VGPU_MSG_FUNCTION_SET_REGISTRY           73U
 #define NV_VGPU_MSG_FUNCTION_GSP_INIT_POST_OBJGPU   74U
 #define NV_VGPU_MSG_EVENT_GSP_INIT_DONE             0x1001U
+#define NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER     0x1002U
+
+/* Exact GSP-RM 535.113.01 CPU Sequencer Opcodes (rmgspseq.h) */
+#define GSP_SEQ_BUF_OPCODE_REG_WRITE                0U
+#define GSP_SEQ_BUF_OPCODE_REG_MODIFY               1U
+#define GSP_SEQ_BUF_OPCODE_REG_POLL                 2U
+#define GSP_SEQ_BUF_OPCODE_DELAY_US                 3U
+#define GSP_SEQ_BUF_OPCODE_REG_STORE                4U
+#define GSP_SEQ_BUF_OPCODE_CORE_RESET               5U
+#define GSP_SEQ_BUF_OPCODE_CORE_START               6U
+#define GSP_SEQ_BUF_OPCODE_CORE_WAIT_FOR_HALT       7U
+#define GSP_SEQ_BUF_OPCODE_CORE_RESUME              8U
+
+struct gsp_run_cpu_seq_req {
+    uint32_t buffer_size_dword;
+    uint32_t cmd_index;
+    uint32_t reg_save_area[8];
+    uint32_t command_buffer[];
+} __attribute__((packed));
 
 #endif /* MONIS_NVIDIA_GSP_H */

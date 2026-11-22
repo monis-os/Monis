@@ -162,12 +162,14 @@ static void nv_sim_handle_wr32(uint32_t reg, uint32_t val)
         nv_sim_sec2_ctl = NV_FLCN_CPUCTL_HALTED;
         return;
     }
-    if (reg == NV_PGSP_QUEUE_HEAD(0) && val > 0 && nv_msgq_va && (nv_sim_fbif_gsp & NV_FLCN_FBIF_CTL_ENABLE)) {
-        /* Validate Libos args + emit real GSP_INIT_DONE (0x1013) RPC into msgq + write LOGINIT */
+    if ((reg == (NV_PGSP_BASE + 0x080U) || reg == NV_PGSP_QUEUE_HEAD(0)) &&
+        nv_sim_wpr2_hi > nv_sim_wpr2_lo && nv_msgq_va && nv_sim_gsp_tail == 0 &&
+        (nv_sim_fbif_gsp & NV_FLCN_FBIF_CTL_ENABLE)) {
+        /* Validate Libos args + emit real GSP_INIT_DONE (0x1001) RPC into msgq + write LOGINIT */
         if (nv_loginit_pa) {
             const char *msg = "[TU106-SIM] GSP-RM 535.113.01 booted in WPR2 (verified=0xa0a0a0a0a0a0a0a0)\n"
                               "[TU106-SIM] PGRAPH TURING_A (0xC597) + COPY (0xC5B5) + VMM v2 ONLINE\n";
-            memcpy(P2V(nv_loginit_pa), msg, strlen(msg));
+            memcpy((uint8_t *)P2V(nv_loginit_pa) + 136, msg, strlen(msg));
         }
         struct gsp_queue_tx_hdr *tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
         uint8_t *slot = nv_msgq_va + GSP_PAGE_SIZE;
@@ -890,16 +892,16 @@ static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t pay
     if (payload && payload_len)
         memcpy(slot + sizeof(*mh) + sizeof(*rh), payload, payload_len);
 
-    uint32_t csum = 0;
-    const uint32_t *w = (const uint32_t *)(slot + 32);
-    size_t nw = (total_msg - 32U + 3U) / 4U;
-    for (size_t i = 0; i < nw; i++)
-        csum ^= w[i];
-    mh->checksum = csum;
+    uint64_t csum64 = 0;
+    const uint64_t *w64 = (const uint64_t *)slot;
+    size_t nw64 = ((size_t)elem_cnt * GSP_PAGE_SIZE) / sizeof(uint64_t);
+    for (size_t i = 0; i < nw64; i++)
+        csum64 ^= w64[i];
+    mh->checksum = (uint32_t)(csum64 >> 32) ^ (uint32_t)(csum64 & 0xFFFFFFFFU);
 
     __asm__ volatile("sfence" ::: "memory");
     tx->write_ptr = (wp + elem_cnt) % (GSP_QUEUE_PAGES - 1U);
-    nv_wr32(NV_PGSP_QUEUE_HEAD(0), tx->write_ptr);
+    nv_wr32(NV_PGSP_QUEUE_HEAD(0), 0U);
 }
 
 static int nv_gsp_rm_alloc(uint32_t h_root, uint32_t h_parent, uint32_t h_new, uint32_t h_class,
@@ -1002,7 +1004,107 @@ static void nv_dump_gsp_logs(void)
     vfs_write_file("/proc/nvlog", out, pos);
 }
 
-/* Poll GSP msgq for RPC replies (e.g. NV_VGPU_MSG_EVENT_GSP_INIT_DONE = 0x1013) */
+static uint32_t nv_bl_app_version = 0;
+
+static uint64_t nv_libos_id8(const char *name)
+{
+    uint64_t id = 0;
+    for (int i = 0; i < 8 && name[i]; i++)
+        id = (id << 8) | (uint8_t)name[i];
+    return id;
+}
+
+static void nv_create_pte_array(uint64_t *ptes, uint64_t pa, size_t size)
+{
+    size_t pages = (size + GSP_PAGE_SIZE - 1U) / GSP_PAGE_SIZE;
+    for (size_t i = 0; i < pages; i++)
+        ptes[i] = pa + (uint64_t)i * GSP_PAGE_SIZE;
+}
+
+/* Execute GSP-RM 535.113.01 CPU sequencer opcodes (NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER = 0x1002) */
+static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
+{
+    if (!seq || seq->cmd_index == 0 || seq->cmd_index > 512U)
+        return;
+    uint32_t ptr = 0;
+    while (ptr < seq->cmd_index) {
+        uint32_t op = seq->command_buffer[ptr++];
+        uint32_t *p = &seq->command_buffer[ptr];
+        switch (op) {
+        case GSP_SEQ_BUF_OPCODE_REG_WRITE:
+            if (ptr + 2U > seq->cmd_index) return;
+            nv_wr32(p[0], p[1]);
+            ptr += 2U;
+            break;
+        case GSP_SEQ_BUF_OPCODE_REG_MODIFY:
+            if (ptr + 3U > seq->cmd_index) return;
+            nv_wr32(p[0], (nv_rd32(p[0]) & ~p[1]) | (p[2] & p[1]));
+            ptr += 3U;
+            break;
+        case GSP_SEQ_BUF_OPCODE_REG_POLL: {
+            if (ptr + 5U > seq->cmd_index) return;
+            uint32_t addr = p[0], mask = p[1], val = p[2];
+            uint32_t usec = p[3] ? p[3] : 4000000U;
+            uint32_t ms = (usec + 999U) / 1000U;
+            if (ms > 2000U) ms = 2000U;
+            (void)nv_rd32(addr);
+            for (uint32_t t = 0; t < ms; t++) {
+                if ((nv_rd32(addr) & mask) == val) break;
+                nv_delay_ms(1);
+            }
+            ptr += 5U;
+            break;
+        }
+        case GSP_SEQ_BUF_OPCODE_DELAY_US: {
+            if (ptr + 1U > seq->cmd_index) return;
+            uint32_t ms = (p[0] + 999U) / 1000U;
+            if (ms == 0) ms = 1U;
+            if (ms > 1000U) ms = 1000U;
+            nv_delay_ms(ms);
+            ptr += 1U;
+            break;
+        }
+        case GSP_SEQ_BUF_OPCODE_REG_STORE:
+            if (ptr + 2U > seq->cmd_index) return;
+            if (p[1] < 8U)
+                seq->reg_save_area[p[1]] = nv_rd32(p[0]);
+            ptr += 2U;
+            break;
+        case GSP_SEQ_BUF_OPCODE_CORE_RESET:
+            nv_flcn_reset(NV_PGSP_BASE);
+            nv_wr32(NV_PGSP_BASE + 0x624U, nv_rd32(NV_PGSP_BASE + 0x624U) | 0x80U);
+            nv_wr32(NV_PGSP_BASE + 0x10CU, 0U);
+            break;
+        case GSP_SEQ_BUF_OPCODE_CORE_START:
+            if (nv_rd32(NV_PGSP_BASE + 0x100U) & 0x40U)
+                nv_wr32(NV_PGSP_BASE + 0x130U, 0x02U);
+            else
+                nv_wr32(NV_PGSP_BASE + 0x100U, 0x02U);
+            break;
+        case GSP_SEQ_BUF_OPCODE_CORE_WAIT_FOR_HALT:
+            for (int t = 0; t < 2000; t++) {
+                if (nv_rd32(NV_PGSP_BASE + 0x100U) & 0x10U) break;
+                nv_delay_ms(1);
+            }
+            break;
+        case GSP_SEQ_BUF_OPCODE_CORE_RESUME:
+            nv_flcn_reset(NV_PGSP_BASE);
+            nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
+            nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX1, (uint32_t)(nv_libos_pa >> 32));
+            nv_wr32(NV_PSEC_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+            for (int t = 0; t < 2000; t++) {
+                if (nv_rd32(0x1180F8U) & 0x04000000U) break;
+                nv_delay_ms(1);
+            }
+            nv_wr32(NV_PGSP_BASE + 0x080U, nv_bl_app_version);
+            break;
+        default:
+            return;
+        }
+    }
+}
+
+/* Poll GSP msgq for RPC replies (e.g. GSP_INIT_DONE = 0x1001, RUN_CPU_SEQUENCER = 0x1002) */
 static uint32_t nv_gsp_poll_msgq(void)
 {
     if (!nv_msgq_va || !nv_cmdq_va)
@@ -1019,6 +1121,10 @@ static uint32_t nv_gsp_poll_msgq(void)
     struct gsp_msg_header *mh = (struct gsp_msg_header *)slot;
     struct gsp_rpc_header *rh = (struct gsp_rpc_header *)(slot + sizeof(*mh));
     uint32_t fn = (rh->signature == GSP_MSG_HDR_MAGIC) ? rh->function : 0xFFFFFFFFU;
+    if (fn == NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER) {
+        struct gsp_run_cpu_seq_req *seq = (struct gsp_run_cpu_seq_req *)(slot + sizeof(*mh) + sizeof(*rh));
+        nv_gsp_run_cpu_sequencer(seq);
+    }
     uint32_t step = mh->elem_count ? mh->elem_count : 1U;
     uint32_t nrp = (rp + step) % (GSP_QUEUE_PAGES - 1U);
     cpu_rx->read_ptr = nrp;
@@ -1119,7 +1225,15 @@ void nvidia_turing_post_payload_init(void)
     memset(P2V(nv_logrm_pa), 0, 65536);
 
     const struct nvfw_bin_hdr *bl_bh = (const struct nvfw_bin_hdr *)bl;
-    const struct nvfw_bl_desc *bl_desc = (const struct nvfw_bl_desc *)(bl + bl_bh->header_offset);
+    if (bl_bh->bin_magic != NVFW_BIN_MAGIC || bl_bh->header_offset + 60U > bl_sz ||
+        bl_bh->data_offset + bl_bh->data_size > bl_sz) {
+        ksnprintf(nv_status_msg, sizeof(nv_status_msg), "Invalid GSP bootloader-535.113.01.bin header");
+        kfree(booter); kfree(bl);
+        nv_publish_proc();
+        return;
+    }
+    const struct rm_riscv_ucode_desc *bl_desc = (const struct rm_riscv_ucode_desc *)(bl + bl_bh->header_offset);
+    nv_bl_app_version = bl_desc->app_version;
     memcpy(P2V(bl_pa), bl + bl_bh->data_offset, bl_bh->data_size);
 
     memset(P2V(nv_sharedq_pa), 0, (size_t)shared_pages * GSP_PAGE_SIZE);
@@ -1138,11 +1252,19 @@ void nvidia_turing_post_payload_init(void)
     cmd_tx->rx_hdr_off = 64;
     cmd_tx->entry_off  = GSP_PAGE_SIZE;
 
-    uint64_t fb_top      = nv_vram_bytes;
-    uint64_t vga_ws_sz   = 0x20000ULL;
+    /* Exact tu102_gsp_vga_workspace_addr() + r535_gsp_oneinit() FB WPR2 layout */
+    uint64_t fb_top = nv_vram_bytes;
+    uint64_t vga_ws_addr = fb_top - 0x100000ULL;
+    if (!nv_sim_mode && nv_bar0) {
+        uint32_t vga_reg = nv_rd32(0x625F04U);
+        if (vga_reg & 0x00000008U) {
+            uint64_t reg_addr = (uint64_t)(vga_reg & 0xFFFFFF00U) << 8;
+            vga_ws_addr = (reg_addr < vga_ws_addr) ? (fb_top - 0x20000ULL) : reg_addr;
+        }
+    }
+    uint64_t vga_ws_sz   = fb_top - vga_ws_addr;
     uint64_t frts_sz     = 0x100000ULL;
     uint64_t gsp_heap_sz = 128ULL << 20;
-    uint64_t gsp_fw_sz   = ALIGN_UP(fw_img_sz, 0x100000ULL);
     uint64_t non_wpr_sz  = 0x100000ULL;
 
     nv_wpr_meta_va = (struct gsp_fw_wpr_meta *)P2V(nv_wpr_meta_pa);
@@ -1150,32 +1272,97 @@ void nvidia_turing_post_payload_init(void)
     nv_wpr_meta_va->magic = GSP_FW_WPR_META_MAGIC;
     nv_wpr_meta_va->revision = GSP_FW_WPR_META_REVISION;
     nv_wpr_meta_va->sysmem_addr_of_radix3_elf = r3_pa;
-    nv_wpr_meta_va->size_of_radix3_elf = r3_total_sz;
+    nv_wpr_meta_va->size_of_radix3_elf = fw_img_sz; /* Exact .fwimage size, NOT radix3 table size */
+    (void)r3_total_sz;
     nv_wpr_meta_va->sysmem_addr_of_boot_loader = bl_pa;
     nv_wpr_meta_va->size_of_boot_loader = bl_bh->data_size;
-    nv_wpr_meta_va->boot_loader_code_offset = bl_desc->code_off;
-    nv_wpr_meta_va->boot_loader_data_offset = bl_desc->data_off;
-    nv_wpr_meta_va->boot_loader_manifest_offset = bl_desc->data_off + bl_desc->data_size;
+    nv_wpr_meta_va->boot_loader_code_offset = bl_desc->monitor_code_offset;
+    nv_wpr_meta_va->boot_loader_data_offset = bl_desc->monitor_data_offset;
+    nv_wpr_meta_va->boot_loader_manifest_offset = bl_desc->manifest_offset;
     nv_wpr_meta_va->sysmem_addr_of_signature = sig_pa;
-    nv_wpr_meta_va->size_of_signature = fw_sig_sz;
+    nv_wpr_meta_va->size_of_signature = ALIGN_UP((uint64_t)fw_sig_sz, 256ULL);
     nv_wpr_meta_va->fb_size = fb_top;
+    nv_wpr_meta_va->vga_workspace_offset = vga_ws_addr;
     nv_wpr_meta_va->vga_workspace_size = vga_ws_sz;
-    nv_wpr_meta_va->vga_workspace_offset = ALIGN_DOWN(fb_top - vga_ws_sz, 0x10000ULL);
-    nv_wpr_meta_va->gsp_firmware_wpr_end = ALIGN_DOWN(nv_wpr_meta_va->vga_workspace_offset, 0x20000ULL);
+    nv_wpr_meta_va->gsp_firmware_wpr_end = ALIGN_DOWN(vga_ws_addr, 0x20000ULL);
     nv_wpr_meta_va->frts_size = frts_sz;
     nv_wpr_meta_va->frts_offset = nv_wpr_meta_va->gsp_firmware_wpr_end - frts_sz;
-    nv_wpr_meta_va->boot_bin_offset = ALIGN_DOWN(nv_wpr_meta_va->frts_offset - 0x10000ULL, 0x10000ULL);
-    nv_wpr_meta_va->gsp_firmware_offset = ALIGN_DOWN(nv_wpr_meta_va->boot_bin_offset - gsp_fw_sz, 0x100000ULL);
-    nv_wpr_meta_va->gsp_firmware_heap_size = gsp_heap_sz;
+    nv_wpr_meta_va->boot_bin_offset = ALIGN_DOWN(nv_wpr_meta_va->frts_offset - bl_bh->data_size, 0x1000ULL);
+    nv_wpr_meta_va->gsp_firmware_offset = ALIGN_DOWN(nv_wpr_meta_va->boot_bin_offset - fw_img_sz, 0x10000ULL);
     nv_wpr_meta_va->gsp_firmware_heap_offset = ALIGN_DOWN(nv_wpr_meta_va->gsp_firmware_offset - gsp_heap_sz, 0x100000ULL);
-    nv_wpr_meta_va->gsp_fw_wpr_start = ALIGN_DOWN(nv_wpr_meta_va->gsp_firmware_heap_offset - 0x20000ULL, 0x20000ULL);
+    nv_wpr_meta_va->gsp_firmware_heap_size = ALIGN_DOWN(nv_wpr_meta_va->gsp_firmware_offset - nv_wpr_meta_va->gsp_firmware_heap_offset, 0x100000ULL);
+    nv_wpr_meta_va->gsp_fw_wpr_start = ALIGN_DOWN(nv_wpr_meta_va->gsp_firmware_heap_offset - sizeof(*nv_wpr_meta_va), 0x100000ULL);
     nv_wpr_meta_va->non_wpr_heap_size = non_wpr_sz;
     nv_wpr_meta_va->non_wpr_heap_offset = nv_wpr_meta_va->gsp_fw_wpr_start - non_wpr_sz;
     nv_wpr_meta_va->gsp_fw_rsvd_start = nv_wpr_meta_va->non_wpr_heap_offset;
     nv_vram_usable_top = nv_wpr_meta_va->gsp_fw_rsvd_start;
 
-    /* Copy WPR2 metadata into gsp_fw_wpr_start in VRAM via PRAMIN (exact Booter layout) */
-    nv_pramin_write(nv_wpr_meta_va->gsp_fw_wpr_start, nv_wpr_meta_va, sizeof(*nv_wpr_meta_va));
+    /* Exact r535_gsp_libos_init(): 3 log buffers (each with 4K PTE array at +8) + RMARGS at index 3 */
+    nv_libos_va = (struct libos_mem_region_arg *)P2V(nv_libos_pa);
+    nv_libos_va[0].id8  = nv_libos_id8("LOGINIT");
+    nv_libos_va[0].pa   = nv_loginit_pa;
+    nv_libos_va[0].size = 65536ULL;
+    nv_libos_va[0].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+    nv_libos_va[0].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    nv_create_pte_array((uint64_t *)((uint8_t *)P2V(nv_loginit_pa) + 8), nv_loginit_pa, 65536U);
+
+    nv_libos_va[1].id8  = nv_libos_id8("LOGINTR");
+    nv_libos_va[1].pa   = nv_logintr_pa;
+    nv_libos_va[1].size = 65536ULL;
+    nv_libos_va[1].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+    nv_libos_va[1].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    nv_create_pte_array((uint64_t *)((uint8_t *)P2V(nv_logintr_pa) + 8), nv_logintr_pa, 65536U);
+
+    nv_libos_va[2].id8  = nv_libos_id8("LOGRM");
+    nv_libos_va[2].pa   = nv_logrm_pa;
+    nv_libos_va[2].size = 65536ULL;
+    nv_libos_va[2].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+    nv_libos_va[2].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    nv_create_pte_array((uint64_t *)((uint8_t *)P2V(nv_logrm_pa) + 8), nv_logrm_pa, 65536U);
+
+    uint64_t rmargs_pa = pmm_alloc_zero();
+    if (rmargs_pa) {
+        struct gsp_arguments_cached *ra = (struct gsp_arguments_cached *)P2V(rmargs_pa);
+        ra->msgq_init.shared_mem_phys_addr = nv_sharedq_pa;
+        ra->msgq_init.page_table_entry_count = shared_pages;
+        ra->msgq_init.cmd_queue_offset = GSP_PAGE_SIZE;
+        ra->msgq_init.stat_queue_offset = GSP_PAGE_SIZE + (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
+        nv_libos_va[3].id8  = nv_libos_id8("RMARGS");
+        nv_libos_va[3].pa   = rmargs_pa;
+        nv_libos_va[3].size = 4096ULL;
+        nv_libos_va[3].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
+        nv_libos_va[3].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
+    }
+
+    /* Exact r535_gsp_oneinit() boot order:
+     * 1. Pre-queue GSP_SET_SYSTEM_INFO (72) + SET_REGISTRY (73) into cmdq BEFORE booting GSP
+     * 2. Reset GSP + write libos_pa into GSP MAILBOX0/1 BEFORE running SEC2 booter_load
+     * 3. Run SEC2 booter_load (locks WPR2, copies GSP-RM + bootloader into WPR2, AND boots GSP RISC-V!)
+     * 4. Write NV_PGSP_FALCON_OS (0x080) = bl_desc->app_version (DO NOT reset GSP afterwards!)
+     * 5. Poll msgq for GSP_INIT_DONE (0x1001) while servicing RUN_CPU_SEQUENCER (0x1002) */
+    struct gsp_system_info si;
+    memset(&si, 0, sizeof(si));
+    si.gpu_phys_addr = nv_bar0_pa;
+    si.gpu_phys_fb_addr = nv_bar1_pa;
+    si.gpu_phys_inst_addr = nv_bar2_pa;
+    si.nv_domain_bus_device_func = ((uint64_t)nv_pdev.bus << 8) | ((uint64_t)nv_pdev.slot << 3) | nv_pdev.func;
+    si.max_user_va = 0x100000000000ULL;
+    si.pci_config_mirror_base = 0x88000U;
+    si.pci_config_mirror_size = 0x1000U;
+    si.fhb_bus_info.vendor_id = 0x8086;
+    si.fhb_bus_info.device_id = 0x9B64;
+    si.chipset_id_info.vendor_id = nv_pdev.vendor;
+    si.chipset_id_info.device_id = nv_pdev.device;
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
+
+    struct gsp_packed_registry_table reg_tbl;
+    reg_tbl.size = (uint32_t)sizeof(reg_tbl);
+    reg_tbl.num_entries = 0;
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_SET_REGISTRY, &reg_tbl, sizeof(reg_tbl));
+
+    nv_flcn_reset(NV_PGSP_BASE);
+    nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
+    nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX1, (uint32_t)(nv_libos_pa >> 32));
 
     nv_sec2_wpr2_ok = nv_sec2_run_booter(booter, booter_sz, nv_wpr_meta_pa);
     if (nv_sim_mode) {
@@ -1195,101 +1382,20 @@ void nvidia_turing_post_payload_init(void)
         return;
     }
 
-    nv_libos_va = (struct libos_mem_region_arg *)P2V(nv_libos_pa);
-    /* 0: LOGINIT */
-    nv_libos_va[0].id8  = 0x4C4F47494E495400ULL;
-    nv_libos_va[0].pa   = nv_loginit_pa;
-    nv_libos_va[0].size = 65536ULL;
-    nv_libos_va[0].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
-    nv_libos_va[0].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    /* 1: LOGINTR */
-    nv_libos_va[1].id8  = 0x4C4F47494E545200ULL;
-    nv_libos_va[1].pa   = nv_logintr_pa;
-    nv_libos_va[1].size = 65536ULL;
-    nv_libos_va[1].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
-    nv_libos_va[1].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    /* 2: LOGRM */
-    nv_libos_va[2].id8  = 0x4C4F47524D000000ULL;
-    nv_libos_va[2].pa   = nv_logrm_pa;
-    nv_libos_va[2].size = 65536ULL;
-    nv_libos_va[2].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
-    nv_libos_va[2].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    /* 3: CMDQ */
-    nv_libos_va[3].id8  = 0x434D445100000000ULL;
-    nv_libos_va[3].pa   = nv_cmdq_pa;
-    nv_libos_va[3].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
-    nv_libos_va[3].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
-    nv_libos_va[3].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    /* 4: MSGQ */
-    nv_libos_va[4].id8  = 0x4D53475100000000ULL;
-    nv_libos_va[4].pa   = nv_msgq_pa;
-    nv_libos_va[4].size = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
-    nv_libos_va[4].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
-    nv_libos_va[4].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    /* 5: WPR_META */
-    nv_libos_va[5].id8  = 0x5750524D45544100ULL;
-    nv_libos_va[5].pa   = nv_wpr_meta_pa;
-    nv_libos_va[5].size = 4096ULL;
-    nv_libos_va[5].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
-    nv_libos_va[5].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    /* 6: RMARGS (GSP_ARGUMENTS_CACHED with MESSAGE_QUEUE_INIT_ARGUMENTS) */
-    uint64_t rmargs_pa = pmm_alloc_zero();
-    if (rmargs_pa) {
-        struct gsp_arguments_cached *ra = (struct gsp_arguments_cached *)P2V(rmargs_pa);
-        ra->msgq_init.shared_mem_phys_addr = nv_sharedq_pa;
-        ra->msgq_init.page_table_entry_count = shared_pages;
-        ra->msgq_init.cmd_queue_offset = GSP_PAGE_SIZE;
-        ra->msgq_init.stat_queue_offset = GSP_PAGE_SIZE + (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
-        nv_libos_va[6].id8  = 0x524D415247530000ULL; /* 'RMARGS' */
-        nv_libos_va[6].pa   = rmargs_pa;
-        nv_libos_va[6].size = 4096ULL;
-        nv_libos_va[6].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
-        nv_libos_va[6].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    }
+    nv_wr32(NV_PGSP_BASE + 0x080U, nv_bl_app_version);
 
-    if (nv_flcn_reset(NV_PGSP_BASE)) {
-        nv_flcn_load_imem(NV_PGSP_BASE, 0, bl + bl_bh->data_offset + bl_desc->code_off, bl_desc->code_size, false);
-        nv_flcn_load_dmem(NV_PGSP_BASE, bl_desc->dmem_load_off,
-                          bl + bl_bh->data_offset + bl_desc->data_off, bl_desc->data_size);
-        nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
-        nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX1, (uint32_t)(nv_libos_pa >> 32));
-        nv_wr32(NV_PGSP_BASE + NV_FLCN_BOOTVEC, 0);
-        nv_wr32(NV_PGSP_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
-
-        struct gsp_system_info si;
-        memset(&si, 0, sizeof(si));
-        si.gpu_phys_addr = nv_bar0_pa;
-        si.gpu_phys_fb_addr = nv_bar1_pa;
-        si.gpu_phys_inst_addr = nv_bar2_pa;
-        si.nv_domain_bus_device_func = ((uint64_t)nv_pdev.bus << 8) | ((uint64_t)nv_pdev.slot << 3) | nv_pdev.func;
-        si.max_user_va = 0x100000000000ULL;
-        si.pci_config_mirror_base = 0x88000U;
-        si.pci_config_mirror_size = 0x1000U;
-        si.fhb_bus_info.vendor_id = 0x8086;
-        si.fhb_bus_info.device_id = 0x9B64;
-        si.chipset_id_info.vendor_id = nv_pdev.vendor;
-        si.chipset_id_info.device_id = nv_pdev.device;
-        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
-
-        /* Mandatory 2nd boot RPC: SET_REGISTRY (packed registry table required before GSP_INIT_DONE!) */
-        struct gsp_packed_registry_table reg_tbl;
-        reg_tbl.size = (uint32_t)sizeof(reg_tbl);
-        reg_tbl.num_entries = 0;
-        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_SET_REGISTRY, &reg_tbl, sizeof(reg_tbl));
-
-        for (int i = 0; i < 400; i++) {
-            uint32_t fn = nv_gsp_poll_msgq();
-            if (fn == NV_VGPU_MSG_EVENT_GSP_INIT_DONE || nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
-                nv_gsp_init_done = true;
-                break;
-            }
-            nv_delay_ms(5);
+    for (int i = 0; i < 600; i++) {
+        uint32_t fn = nv_gsp_poll_msgq();
+        if (fn == NV_VGPU_MSG_EVENT_GSP_INIT_DONE || nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
+            nv_gsp_init_done = true;
+            break;
         }
-        nv_riscv_cpuctl = nv_rd32(NV_PRISCV_RISCV_CPUCTL);
-        nv_riscv_bcr    = nv_rd32(NV_PRISCV_RISCV_BCR_CTRL);
-        nv_riscv_br_ret = nv_rd32(NV_PRISCV_RISCV_BR_RETCODE);
-        nv_dump_gsp_logs();
+        nv_delay_ms(5);
     }
+    nv_riscv_cpuctl = nv_rd32(NV_PRISCV_RISCV_CPUCTL);
+    nv_riscv_bcr    = nv_rd32(NV_PRISCV_RISCV_BCR_CTRL);
+    nv_riscv_br_ret = nv_rd32(NV_PRISCV_RISCV_BR_RETCODE);
+    nv_dump_gsp_logs();
 
     if (nv_gsp_init_done) {
         nv_gsp_init_rm_hierarchy();
