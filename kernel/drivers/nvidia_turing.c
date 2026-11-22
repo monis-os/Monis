@@ -2115,11 +2115,18 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         memcpy((void *)arg, &req, sizeof(req));
         return 0;
     }
-    case 0x42: { /* DRM_NOUVEAU_GEM_CPU_PREP: sync GPU VRAM writes back to CPU shm */
+    case 0x42: { /* DRM_NOUVEAU_GEM_CPU_PREP: wait for GPU idle + sync GPU VRAM writes back to CPU shm */
         struct { uint32_t handle, flags; } prep;
         if (arg && lx_ok(arg, sizeof(prep), false)) {
             memcpy(&prep, (const void *)arg, sizeof(prep));
+            struct nv_bo *pbo = nv_bo_find(prep.handle);
+            if (!nv_sim_mode && nv_rm_objects_ready && !(prep.flags & 4U)) {
+                for (int w = 0; w < 50 && nv_rd32(0x00400700U) != 0; w++)
+                    nv_delay_ms(1);
+            }
             nv_bo_sync_from_vram(prep.handle);
+            if (pbo && (prep.flags & 2U)) /* NOUVEAU_GEM_CPU_PREP_WRITE */
+                pbo->cpu_dirty = true;
         }
         return 0;
     }
