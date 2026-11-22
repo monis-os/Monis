@@ -1416,6 +1416,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 uint8_t ver = 0;
                 if (lx_ok(dptr, 1, false))
                     memcpy(&ver, (const void *)dptr, 1);
+                if (nv_sim_mode)
+                    kprintf("[nv-sim] nvif DEVICE_INFO ver=%u ok=%d chip=0x%x vram=%llu\n",
+                            ver, lx_ok(dptr, 104, true) ? 1 : 0, nv_chipset_id, (unsigned long long)nv_vram_usable_top);
                 if (ver == 0) {
                     struct {
                         uint8_t  version, platform;

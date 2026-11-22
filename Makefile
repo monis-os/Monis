@@ -634,6 +634,7 @@ PUBLIC_BETA  ?= 0
 NVSIM        ?= 0
 ifeq ($(NVSIM),1)
 KCFLAGS      += -DNV_SIM_DEFAULT=1
+IWL_CFLAGS   += -DNV_SIM_DEFAULT=1
 endif
 PAYLOAD_SRC  := $(wildcard third_party/firefox-esr/firefox third_party/firefox-esr/distribution/policies.json third_party/cjk-font/NotoSansCJK-Regular.ttc third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61 third_party/mesa-gl/libEGL.so.1 third_party/openjdk-21/java-21-openjdk-amd64/release third_party/linux-sysroot/usr/share/monis/McDownload118.java third_party/linux-sysroot/usr/share/monis/McAuth.java third_party/linux-sysroot/etc/ssl/certs/ca-certificates.crt $(if $(filter 0,$(PUBLIC_BETA)),third_party/minecraft-1.18/classpath.txt third_party/minecraft-1.18/fabric_classpath.txt third_party/minecraft-1.18/fabric_cache/remappedJars/minecraft-1.18-0.20.1/client-intermediary.jar)) $(IWL_FW) $(NV_FW) $(LANGPACK)
 $(PAYLOAD): scripts/mkpayload.py $(PAYLOAD_KEEP) $(PAYLOAD_SRC)

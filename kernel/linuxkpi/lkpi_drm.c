@@ -311,6 +311,7 @@ static struct shm *drm_get_shm_op(struct file *f)
 }
 
 static const struct fops drm_fops = {
+    .mode = S_IFCHR,
     .read = NULL,
     .write = NULL,
     .release = drm_release,
@@ -343,7 +344,7 @@ struct file *monis_drm_open(const char *path, int flags, int *err)
     f->priv = fp;
     f->refs = 1;
     f->flags = O_RDWR;
-#ifdef MONIS_NVIDIA_SIM
+#ifdef NV_SIM_DEFAULT
     kprintf("[nv-sim] drm_open %s\n", path);
 #endif
     return f;
@@ -392,8 +393,8 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         return -ENOTTY;
     struct drm_file_priv *fp = f->priv;
     uint32_t nr = DRM_IOCTL_NR(req);
-#ifdef MONIS_NVIDIA_SIM
-    kprintf("[nv-sim] monis_drm_ioctl nr=0x%02x req=0x%lx\n", nr, (unsigned long)req);
+#ifdef NV_SIM_DEFAULT
+    kprintf("[nv-sim] monis_drm_ioctl nr=0x%02x sz=%u\n", nr, (unsigned)((req >> 16) & 0x3FFFU));
 #endif
 
     switch (nr) {
