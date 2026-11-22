@@ -29,12 +29,12 @@ static void dump_file(const char *path, FILE *out)
     fclose(f);
 }
 
-static int run_drm_selftest(void)
+static int run_drm_selftest(FILE *out)
 {
     int fd = open("/dev/dri/renderD128", O_RDWR);
     if (fd < 0) fd = open("/dev/dri/card0", O_RDWR);
     if (fd < 0) {
-        printf("[FAIL] cannot open /dev/dri/renderD128 or card0\n");
+        fprintf(out, "[FAIL] cannot open /dev/dri/renderD128 or card0\n");
         return 1;
     }
     int fails = 0;
@@ -42,25 +42,25 @@ static int run_drm_selftest(void)
     /* 1. DRM_IOCTL_GET_CAP (SYNCOBJ = 0x13, PRIME = 0x05) */
     struct { uint64_t cap, val; } cap = { 0x13, 0 };
     if (NV_IOCTL(fd, DRM_IOWR(0x0C, sizeof cap), &cap) == 0 && cap.val == 1)
-        printf("[PASS] DRM_CAP_SYNCOBJ = %llu\n", (unsigned long long)cap.val);
-    else { printf("[FAIL] DRM_CAP_SYNCOBJ\n"); fails++; }
+        fprintf(out, "[PASS] DRM_CAP_SYNCOBJ = %llu\n", (unsigned long long)cap.val);
+    else { fprintf(out, "[FAIL] DRM_CAP_SYNCOBJ\n"); fails++; }
 
     /* 2. NOUVEAU_GETPARAM (CHIPSET_ID = 11) */
     struct { uint64_t param, val; } gp = { 11, 0 };
     if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x00, sizeof gp), &gp) == 0 && gp.val > 0)
-        printf("[PASS] NOUVEAU_GETPARAM(CHIPSET_ID) = 0x%llx\n", (unsigned long long)gp.val);
-    else { printf("[FAIL] NOUVEAU_GETPARAM\n"); fails++; }
+        fprintf(out, "[PASS] NOUVEAU_GETPARAM(CHIPSET_ID) = 0x%llx\n", (unsigned long long)gp.val);
+    else { fprintf(out, "[FAIL] NOUVEAU_GETPARAM\n"); fails++; }
 
     /* 3. DRM_NOUVEAU_VM_INIT (0x10) */
     if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x10, 8), &gp) == 0)
-        printf("[PASS] DRM_NOUVEAU_VM_INIT\n");
-    else { printf("[FAIL] DRM_NOUVEAU_VM_INIT\n"); fails++; }
+        fprintf(out, "[PASS] DRM_NOUVEAU_VM_INIT\n");
+    else { fprintf(out, "[FAIL] DRM_NOUVEAU_VM_INIT\n"); fails++; }
 
     /* 4. NOUVEAU_CHANNEL_ALLOC (0x02) */
     struct { uint32_t fb, tt, channel, domains; } ch = { 0, 0, 0, 0 };
     if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x02, sizeof ch), &ch) == 0 && ch.channel > 0)
-        printf("[PASS] NOUVEAU_CHANNEL_ALLOC id=%u\n", ch.channel);
-    else { printf("[FAIL] NOUVEAU_CHANNEL_ALLOC\n"); fails++; }
+        fprintf(out, "[PASS] NOUVEAU_CHANNEL_ALLOC id=%u\n", ch.channel);
+    else { fprintf(out, "[FAIL] NOUVEAU_CHANNEL_ALLOC\n"); fails++; }
 
     /* 5. NOUVEAU_GEM_NEW (0x40) + NOUVEAU_GEM_INFO (0x44) + PRIME_HANDLE_TO_FD (0x2D) + DRM_GEM_CLOSE (0x09) */
     struct {
@@ -75,15 +75,15 @@ static int run_drm_selftest(void)
         struct { uint32_t handle, flags; int32_t prime_fd; } pf = { bo.handle, 0, -1 };
         int rc_prime = NV_IOCTL(fd, DRM_IOWR(0x2D, sizeof pf), &pf);
         if (rc_prime == 0 && pf.prime_fd >= 0) {
-            printf("[PASS] DRM_PRIME_HANDLE_TO_FD dmabuf_fd=%d\n", pf.prime_fd);
+            fprintf(out, "[PASS] DRM_PRIME_HANDLE_TO_FD dmabuf_fd=%d\n", pf.prime_fd);
             close(pf.prime_fd);
-        } else { printf("[FAIL] DRM_PRIME_HANDLE_TO_FD rc=%d\n", rc_prime); fails++; }
+        } else { fprintf(out, "[FAIL] DRM_PRIME_HANDLE_TO_FD rc=%d\n", rc_prime); fails++; }
         struct { uint32_t handle, pad; } gc = { bo.handle, 0 };
         int rc_close = NV_IOCTL(fd, DRM_IOWR(0x09, sizeof gc), &gc);
         if (rc_info == 0 && gi.map_handle == bo.map_handle && rc_close == 0)
-            printf("[PASS] NOUVEAU_GEM_NEW + INFO + CLOSE handle=%u gpu_va=0x%llx\n", bo.handle, (unsigned long long)bo.offset);
-        else { printf("[FAIL] GEM_INFO=%d GEM_CLOSE=%d\n", rc_info, rc_close); fails++; }
-    } else { printf("[FAIL] NOUVEAU_GEM_NEW\n"); fails++; }
+            fprintf(out, "[PASS] NOUVEAU_GEM_NEW + INFO + CLOSE handle=%u gpu_va=0x%llx\n", bo.handle, (unsigned long long)bo.offset);
+        else { fprintf(out, "[FAIL] GEM_INFO=%d GEM_CLOSE=%d\n", rc_info, rc_close); fails++; }
+    } else { fprintf(out, "[FAIL] NOUVEAU_GEM_NEW\n"); fails++; }
 
     /* 7. DRM_NOUVEAU_NVIF (0x07) NV_DEVICE_V0_INFO */
     struct {
@@ -99,26 +99,34 @@ static int run_drm_selftest(void)
     memset(&nvif, 0, sizeof nvif);
     nvif.type = 0x04; nvif.owner = 0xff; nvif.mthd = 0x00;
     if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x07, sizeof nvif), &nvif) == 0 && nvif.chipset > 0)
-        printf("[PASS] NOUVEAU_NVIF(DEVICE_INFO) chip=0x%x family=0x%x %s\n", nvif.chipset, nvif.family, nvif.name);
-    else { printf("[FAIL] NOUVEAU_NVIF(DEVICE_INFO)\n"); fails++; }
+        fprintf(out, "[PASS] NOUVEAU_NVIF(DEVICE_INFO) chip=0x%x family=0x%x %s\n", nvif.chipset, nvif.family, nvif.name);
+    else { fprintf(out, "[FAIL] NOUVEAU_NVIF(DEVICE_INFO)\n"); fails++; }
 
-    /* 6. DRM_IOCTL_SYNCOBJ_CREATE (0xBF) + SIGNAL (0xC5) + WAIT (0xC3) + DESTROY (0xC0) */
+    /* 8. DRM_IOCTL_SYNCOBJ_CREATE (0xBF) + DESTROY (0xC0) */
     struct { uint32_t handle, flags; } sc = { 0, 1 };
     if (NV_IOCTL(fd, DRM_IOWR(0xBF, sizeof sc), &sc) == 0 && sc.handle > 0) {
         struct { uint32_t handle, pad; } sd = { sc.handle, 0 };
         NV_IOCTL(fd, DRM_IOWR(0xC0, sizeof sd), &sd);
-        printf("[PASS] DRM_SYNCOBJ_CREATE/DESTROY handle=%u\n", sc.handle);
-    } else { printf("[FAIL] DRM_SYNCOBJ_CREATE\n"); fails++; }
+        fprintf(out, "[PASS] DRM_SYNCOBJ_CREATE/DESTROY handle=%u\n", sc.handle);
+    } else { fprintf(out, "[FAIL] DRM_SYNCOBJ_CREATE\n"); fails++; }
+
+    /* 9. NOUVEAU_CHANNEL_FREE (0x03) */
+    if (ch.channel > 0) {
+        uint32_t cid = ch.channel;
+        if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x03, sizeof cid), &cid) == 0)
+            fprintf(out, "[PASS] NOUVEAU_CHANNEL_FREE id=%u\n", cid);
+        else { fprintf(out, "[FAIL] NOUVEAU_CHANNEL_FREE\n"); fails++; }
+    }
 
     close(fd);
-    printf("NVINFO_SELFTEST fails=%d\n", fails);
+    fprintf(out, "NVINFO_SELFTEST fails=%d\n", fails);
     return fails ? 1 : 0;
 }
 
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "--test") == 0)
-        return run_drm_selftest();
+        return run_drm_selftest(stdout);
 
     int save = (argc > 1 && strcmp(argv[1], "--save") == 0);
     FILE *out = stdout;
@@ -138,10 +146,14 @@ int main(int argc, char **argv)
     dump_file("/proc/nvlog", out);
     fprintf(out, "\n=== PCI GPU Devices (/proc/gpu) ===\n");
     dump_file("/proc/gpu", out);
+    fprintf(out, "\n=== Intel iGPU (/proc/i915) ===\n");
+    dump_file("/proc/i915", out);
 
     if (save) {
+        fprintf(out, "\n=== Live DRM/Nouveau Self-Test ===\n");
+        run_drm_selftest(out);
         fclose(out);
-        printf("Saved NVIDIA diagnostic report to /home/nvdiag.txt\n");
+        printf("Saved full NVIDIA diagnostic + self-test report to /home/nvdiag.txt\n");
     }
     return 0;
 }
