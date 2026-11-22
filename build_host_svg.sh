@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 cd /mnt/d/Monis
-SP=/mnt/c/Users/kuted/AppData/Local/Temp/claude/D--Monis/8ca9e4e0-0b31-44f1-8a6a-27cedb262e7f/scratchpad
+SP=/tmp/monis-svg-scratchpad
 mkdir -p "$SP/hostbuild"
 OUT="$SP/hostbuild"
 
