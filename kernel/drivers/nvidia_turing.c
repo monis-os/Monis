@@ -1808,6 +1808,7 @@ void nvidia_gem_import_notify(uint32_t handle, uint64_t size)
             uint64_t pa = drm_gem_page_pa(handle, pg);
             if (pa) nv_vmm_map_4k(gva + pg * 4096ULL, pa, true);
         }
+        nv_vmm_flush_tlb();
         nv_vm_bindings++;
     }
     nv_bos[slot].used = true;
@@ -2031,6 +2032,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                             uint64_t pa = drm_gem_page_pa(op.handle, p0 + pg);
                             if (pa) nv_vmm_map_4k(op.addr + pg * 4096ULL, pa, true);
                         }
+                        nv_vmm_flush_tlb();
                         nv_vm_bindings++;
                     } else {
                         nv_vmm_map_range(op.addr, vbo->vram_off + op.bo_offset, sz, false);
@@ -2127,6 +2129,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     uint64_t pa = drm_gem_page_pa(gem_h, pg);
                     if (pa) nv_vmm_map_4k(gva + pg * 4096ULL, pa, true);
                 }
+                nv_vmm_flush_tlb();
                 nv_vm_bindings++;
             } else {
                 nv_vmm_map_range(gva, off, sz, false);
