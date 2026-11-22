@@ -35,15 +35,27 @@ static void detect_nvidia_hw(void)
     FILE *f = fopen("/proc/nv", "r");
     if (!f)
         return;
-    char line[256];
+    char line[256], name[48] = "";
+    int temp_c = 0;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
-        if (strncmp(line, "GPU      : ", 11) == 0)
-            snprintf(nv_gpu_label, sizeof nv_gpu_label, "%s", line + 11);
-        if (strstr(line, "GSP-RM 535.113.01 ONLINE"))
+        if (strncmp(line, "GPU      : ", 11) == 0) {
+            snprintf(name, sizeof name, "%s", line + 11);
+            char *par = strchr(name, '(');
+            if (par && par > name) par[-1] = 0;
+        } else if (strncmp(line, "Thermal  : ", 11) == 0) {
+            temp_c = atoi(line + 11);
+        } else if (strstr(line, "GSP-RM 535.113.01 ONLINE")) {
             nv_hw_ready = true;
+        }
     }
     fclose(f);
+    if (nv_hw_ready) {
+        if (name[0] && temp_c > 0)
+            snprintf(nv_gpu_label, sizeof nv_gpu_label, "%s | Hardware 3D | %d C", name, temp_c);
+        else if (name[0])
+            snprintf(nv_gpu_label, sizeof nv_gpu_label, "%s | Hardware 3D (GSP-RM)", name);
+    }
 }
 
 /* Verified Microsoft account state */
