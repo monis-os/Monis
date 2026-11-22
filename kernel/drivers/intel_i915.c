@@ -88,6 +88,9 @@ int intel_i915_init(void)
         .features = DRM_DRIVER_MODESET | DRM_DRIVER_GEM | DRM_DRIVER_RENDER,
         .pci_vendor = d->vendor,
         .pci_device = d->device,
+        .pci_bus = d->bus,
+        .pci_slot = d->slot,
+        .pci_func = d->func,
         .width = w,
         .height = h,
         .refresh_hz = 144,
@@ -97,4 +100,39 @@ int intel_i915_init(void)
     drm_register_driver(&drv);
     boot_ok("DRM: i915 %04x:%04x (pipea=0x%08x) %ux%u", d->vendor, d->device, pipea, w, h);
     return 0;
+}
+
+void intel_i915_publish_telemetry(void)
+{
+    const struct pci_info *pi = NULL;
+    for (int i = 0; i < pci_count(); i++) {
+        const struct pci_info *p = pci_info_at(i);
+        if (p && p->dev.vendor == 0x8086 && p->dev.class_code == 0x03) {
+            pi = p;
+            break;
+        }
+    }
+    if (!pi)
+        return;
+    const struct pci_dev *d = &pi->dev;
+    uint64_t bar0_pa = pci_bar(d, 0);
+    uint32_t pipea = 0, pipeb = 0, pipec = 0;
+    if (bar0_pa) {
+        volatile uint32_t *mmio = (volatile uint32_t *)mmio_map(bar0_pa, 0x100000ULL);
+        if (mmio) {
+            pipea = mmio[0x70008 >> 2];
+            pipeb = mmio[0x71008 >> 2];
+            pipec = mmio[0x72008 >> 2];
+        }
+    }
+    uint32_t w = (uint32_t)(fb_width() ? fb_width() : 1920);
+    uint32_t h = (uint32_t)(fb_height() ? fb_height() : 1080);
+    static char ibuf[512];
+    int ilen = ksnprintf(ibuf, sizeof(ibuf),
+        "Monis Intel i915 Display / Optimus Panel Telemetry (Secondary to NVIDIA dGPU)\n"
+        "PCI      : %02x:%02x.%u  ID=%04x:%04x  BAR0=0x%lx\n"
+        "Pipes    : A=0x%08x  B=0x%08x  C=0x%08x\n"
+        "Panel    : %ux%u@144Hz\n",
+        d->bus, d->slot, d->func, d->vendor, d->device, (unsigned long)bar0_pa, pipea, pipeb, pipec, w, h);
+    vfs_write_file("/proc/i915", ibuf, (size_t)ilen);
 }

@@ -213,8 +213,11 @@ void drm_init(void)
 {
     if (virtio_gpu_init() == 0)
         return;
-    if (nvidia_turing_init() == 0)
+    if (nvidia_turing_init() == 0) {
+        extern void intel_i915_publish_telemetry(void);
+        intel_i915_publish_telemetry();
         return;
+    }
     if (intel_i915_init() == 0)
         return;
 
