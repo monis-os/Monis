@@ -1929,21 +1929,19 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 break;
             memcpy(&op, (const void *)(req.op_ptr + (uint64_t)k * sizeof(op)), sizeof(op));
             if (op.op == 0) { /* DRM_NOUVEAU_VM_BIND_OP_MAP */
-                for (int i = 0; i < NV_MAX_BOS; i++) {
-                    if (nv_bos[i].used && nv_bos[i].handle == op.handle) {
-                        uint64_t sz = op.range ? op.range : nv_bos[i].size;
-                        if (nv_bos[i].is_gart) {
-                            uint64_t np = (sz + 4095ULL) / 4096ULL;
-                            uint64_t p0 = op.bo_offset >> 12;
-                            for (uint64_t pg = 0; pg < np; pg++) {
-                                uint64_t pa = drm_gem_page_pa(op.handle, p0 + pg);
-                                if (pa) nv_vmm_map_4k(op.addr + pg * 4096ULL, pa, true);
-                            }
-                            nv_vm_bindings++;
-                        } else {
-                            nv_vmm_map_range(op.addr, nv_bos[i].vram_off + op.bo_offset, sz, false);
+                struct nv_bo *vbo = nv_bo_find(op.handle);
+                if (vbo) {
+                    uint64_t sz = op.range ? op.range : vbo->size;
+                    if (vbo->is_gart) {
+                        uint64_t np = (sz + 4095ULL) / 4096ULL;
+                        uint64_t p0 = op.bo_offset >> 12;
+                        for (uint64_t pg = 0; pg < np; pg++) {
+                            uint64_t pa = drm_gem_page_pa(op.handle, p0 + pg);
+                            if (pa) nv_vmm_map_4k(op.addr + pg * 4096ULL, pa, true);
                         }
-                        break;
+                        nv_vm_bindings++;
+                    } else {
+                        nv_vmm_map_range(op.addr, vbo->vram_off + op.bo_offset, sz, false);
                     }
                 }
             } else if (op.op == 1 && op.range) { /* DRM_NOUVEAU_VM_BIND_OP_UNMAP */
@@ -2147,23 +2145,21 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 drm_gem_write32(rbo.handle, rl.reloc_bo_offset, val);
             }
         }
-        /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs */
+        /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs (O(1) lookup) */
         uint32_t nbufs = pb.nr_buffers > 512 ? 512 : pb.nr_buffers;
         for (uint32_t b = 0; b < nbufs; b++) {
             uint64_t bp = pb.buffers + (uint64_t)b * sizeof(bo_ent);
             if (!pb.buffers || !lx_ok(bp, sizeof(bo_ent), true))
                 break;
             memcpy(&bo_ent, (const void *)bp, sizeof(bo_ent));
-            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
-                if (nv_bos[bi].used && nv_bos[bi].handle == bo_ent.handle) {
-                    nv_bo_sync_to_vram(bo_ent.handle);
-                    if (!bo_ent.presumed_valid || bo_ent.presumed_offset != nv_bos[bi].gpu_va) {
-                        bo_ent.presumed_valid = 1;
-                        bo_ent.presumed_domain = nv_bos[bi].domain;
-                        bo_ent.presumed_offset = nv_bos[bi].gpu_va;
-                        memcpy((void *)bp, &bo_ent, sizeof(bo_ent));
-                    }
-                    break;
+            struct nv_bo *pbo = nv_bo_find(bo_ent.handle);
+            if (pbo) {
+                nv_bo_sync_to_vram(bo_ent.handle);
+                if (!bo_ent.presumed_valid || bo_ent.presumed_offset != pbo->gpu_va) {
+                    bo_ent.presumed_valid = 1;
+                    bo_ent.presumed_domain = pbo->domain;
+                    bo_ent.presumed_offset = pbo->gpu_va;
+                    memcpy((void *)bp, &bo_ent, sizeof(bo_ent));
                 }
             }
         }
@@ -2180,12 +2176,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     if (pb.buffers && push_ent.bo_index < pb.nr_buffers &&
                         lx_ok(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent), sizeof(bo_ent), false)) {
                         memcpy(&bo_ent, (const void *)(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent)), sizeof(bo_ent));
-                        for (int bi = 0; bi < NV_MAX_BOS; bi++) {
-                            if (nv_bos[bi].used && nv_bos[bi].handle == bo_ent.handle) {
-                                gva = nv_bos[bi].gpu_va + push_ent.offset;
-                                break;
-                            }
-                        }
+                        struct nv_bo *pbo = nv_bo_find(bo_ent.handle);
+                        if (pbo)
+                            gva = pbo->gpu_va + push_ent.offset;
                     }
                 }
                 uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
