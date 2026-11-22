@@ -382,13 +382,16 @@ static void page_system(struct cc *c)
     {
         FILE *gf = fopen("/proc/nv", "r");
         if (gf) {
-            char gline[160], gname[64] = "", gstat[64] = "";
+            char gline[160], gname[64] = "", gstat[64] = "", gval[48] = "";
             bool online = false;
+            int gtemp = 0;
             while (fgets(gline, sizeof gline, gf)) {
                 char *nl = strchr(gline, '\n');
                 if (nl) *nl = 0;
                 if (strncmp(gline, "GPU      : ", 11) == 0)
                     snprintf(gname, sizeof gname, "%s", gline + 11);
+                else if (strncmp(gline, "Thermal  : ", 11) == 0)
+                    gtemp = atoi(gline + 11);
                 else if (strncmp(gline, "Status   : ", 11) == 0) {
                     snprintf(gstat, sizeof gstat, "%s", gline + 11);
                     if (strstr(gstat, "ONLINE"))
@@ -398,7 +401,15 @@ static void page_system(struct cc *c)
             fclose(gf);
             if (gname[0]) {
                 struct rect gr = card(c, 64, "NVIDIA GPU", gname, 220);
-                value_text(c, gr, online ? "GSP-RM Online" : "Detected", online ? THEME_OK : THEME_ACCENT);
+                if (online && gtemp > 0)
+                    snprintf(gval, sizeof gval, "GSP-RM Online | %d C", gtemp);
+                else if (online)
+                    snprintf(gval, sizeof gval, "GSP-RM Online");
+                else if (gtemp > 0)
+                    snprintf(gval, sizeof gval, "Detected | %d C", gtemp);
+                else
+                    snprintf(gval, sizeof gval, "Detected");
+                value_text(c, gr, gval, online ? THEME_OK : THEME_ACCENT);
             }
         }
     }

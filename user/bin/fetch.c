@@ -159,19 +159,26 @@ int main(int argc, char **argv) {
         }
     }
 
-    char gpu_line[80] = "";
+    char gpu_line[96] = "";
     {
         FILE *gf = fopen("/proc/nv", "r");
         if (gf) {
-            char gl[128];
+            char gl[128], gname[64] = "";
+            int gtemp = 0;
             while (fgets(gl, sizeof gl, gf)) {
                 trim(gl);
-                if (strncmp(gl, "GPU      : ", 11) == 0) {
-                    snprintf(gpu_line, sizeof gpu_line, "%s", gl + 11);
-                    break;
-                }
+                if (strncmp(gl, "GPU      : ", 11) == 0)
+                    snprintf(gname, sizeof gname, "%s", gl + 11);
+                else if (strncmp(gl, "Thermal  : ", 11) == 0)
+                    gtemp = atoi(gl + 11);
             }
             fclose(gf);
+            if (gname[0]) {
+                if (gtemp > 0)
+                    snprintf(gpu_line, sizeof gpu_line, "%s [%d C]", gname, gtemp);
+                else
+                    snprintf(gpu_line, sizeof gpu_line, "%s", gname);
+            }
         }
     }
 
