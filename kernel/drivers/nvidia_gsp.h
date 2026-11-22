@@ -188,10 +188,11 @@ struct nvfw_hs_header_v2 {
     uint32_t patch_sig;
     uint32_t metadata_offset;
     uint32_t metadata_size;
-    uint32_t sig_offset_extra;
+    uint32_t num_sig;
     uint32_t header_offset;
     uint32_t header_size;
 } __attribute__((packed));
+_Static_assert(sizeof(struct nvfw_hs_header_v2) == 36, "nvfw_hs_header_v2 must be 36 bytes");
 
 struct nvfw_hs_load_header_v2 {
     uint32_t non_sec_code_off;
@@ -202,6 +203,8 @@ struct nvfw_hs_load_header_v2 {
     struct {
         uint32_t sec_code_off;
         uint32_t sec_code_size;
+        uint32_t sec_data_off;
+        uint32_t sec_data_size;
     } apps[4];
 } __attribute__((packed));
 

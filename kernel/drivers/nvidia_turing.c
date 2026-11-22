@@ -814,12 +814,19 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         return false;
     memcpy(dmem_copy, img + lh->data_dma_base, lh->data_size);
 
-    if (hs->sig_prod_size > 0 && hs->sig_prod_offset + hs->sig_prod_size <= fw_sz &&
-        hs->patch_loc + 4 <= fw_sz) {
-        uint32_t ploc = 0;
+    if (hs->sig_prod_size > 0 && hs->patch_loc + 4 <= fw_sz &&
+        hs->patch_sig + 4 <= fw_sz && hs->num_sig + 4 <= fw_sz) {
+        uint32_t ploc = 0, psig = 0, cnt = 1;
         memcpy(&ploc, fw + hs->patch_loc, 4);
-        if (ploc + hs->sig_prod_size <= lh->data_size)
-            memcpy(dmem_copy + ploc, fw + hs->sig_prod_offset, hs->sig_prod_size);
+        memcpy(&psig, fw + hs->patch_sig, 4);
+        memcpy(&cnt,  fw + hs->num_sig,   4);
+        if (!cnt) cnt = 1;
+        uint32_t sig_sz = hs->sig_prod_size / cnt;
+        if (ploc >= lh->data_dma_base &&
+            (ploc - lh->data_dma_base) + sig_sz <= lh->data_size &&
+            hs->sig_prod_offset + psig + sig_sz <= fw_sz) {
+            memcpy(dmem_copy + (ploc - lh->data_dma_base), fw + hs->sig_prod_offset + psig, sig_sz);
+        }
     }
 
     if (!nv_flcn_reset(NV_PSEC_BASE)) {
