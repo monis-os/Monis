@@ -387,15 +387,27 @@ _Static_assert(sizeof(struct gsp_system_info) == 664, "GspSystemInfo must be exa
 #define GSP_PAGE_SIZE                    4096U
 #define GSP_QUEUE_PAGES                  64U         /* 256 KiB per queue */
 
+/* Exact 535.113.01 msgqTxHeader / msgqRxHeader (msgq_priv.h, cache-line padded to 64B) */
+#define GSP_MSGQ_FLAGS_SWAP_RX           1U
+
 struct gsp_queue_tx_hdr {
-    uint32_t write_ptr;
-    uint32_t reserved[15];
+    uint32_t version;    /* 0 */
+    uint32_t size;       /* bytes, page aligned (64 * 4096) */
+    uint32_t msg_size;   /* 4096 */
+    uint32_t msg_count;  /* 63 */
+    uint32_t write_ptr;  /* offset 16 */
+    uint32_t flags;      /* GSP_MSGQ_FLAGS_SWAP_RX */
+    uint32_t rx_hdr_off; /* 64 */
+    uint32_t entry_off;  /* 4096 */
+    uint32_t reserved[8];
 } __attribute__((packed));
+_Static_assert(sizeof(struct gsp_queue_tx_hdr) == 64, "gsp_queue_tx_hdr must be 64 bytes");
 
 struct gsp_queue_rx_hdr {
     uint32_t read_ptr;
     uint32_t reserved[15];
 } __attribute__((packed));
+_Static_assert(sizeof(struct gsp_queue_rx_hdr) == 64, "gsp_queue_rx_hdr must be 64 bytes");
 
 struct gsp_msg_header {
     uint32_t auth_tag_buffer[4];

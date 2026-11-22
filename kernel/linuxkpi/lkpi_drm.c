@@ -193,6 +193,24 @@ int drm_alloc_gem(uint64_t size, uint32_t *out_handle)
     return 0;
 }
 
+int drm_gem_copy_out(uint32_t handle, void *dst, size_t max_len)
+{
+    struct drm_gem_obj *g = gem_find(handle);
+    if (!g || !g->shm || !dst || !max_len)
+        return -ENOENT;
+    size_t n = g->size < max_len ? (size_t)g->size : max_len;
+    return (shm_read(g->shm, 0, dst, n) >= 0) ? 0 : -EIO;
+}
+
+int drm_gem_copy_in(uint32_t handle, const void *src, size_t max_len)
+{
+    struct drm_gem_obj *g = gem_find(handle);
+    if (!g || !g->shm || !src || !max_len)
+        return -ENOENT;
+    size_t n = g->size < max_len ? (size_t)g->size : max_len;
+    return (shm_write(g->shm, 0, src, n) >= 0) ? 0 : -EIO;
+}
+
 static void drm_release(struct file *f)
 {
     if (f && f->priv) {

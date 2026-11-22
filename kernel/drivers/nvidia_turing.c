@@ -983,10 +983,11 @@ static void nv_dump_gsp_logs(void)
 /* Poll GSP msgq for RPC replies (e.g. NV_VGPU_MSG_EVENT_GSP_INIT_DONE = 0x1013) */
 static uint32_t nv_gsp_poll_msgq(void)
 {
-    if (!nv_msgq_va)
+    if (!nv_msgq_va || !nv_cmdq_va)
         return 0;
     struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
-    struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_msgq_va + 64);
+    struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 64);
+    struct gsp_queue_rx_hdr *msg_rx = (struct gsp_queue_rx_hdr *)(nv_msgq_va + 64);
     __asm__ volatile("lfence" ::: "memory");
     uint32_t wp = gsp_tx->write_ptr % (GSP_QUEUE_PAGES - 1U);
     uint32_t rp = cpu_rx->read_ptr % (GSP_QUEUE_PAGES - 1U);
@@ -997,8 +998,16 @@ static uint32_t nv_gsp_poll_msgq(void)
     struct gsp_rpc_header *rh = (struct gsp_rpc_header *)(slot + sizeof(*mh));
     uint32_t fn = (rh->signature == GSP_MSG_HDR_MAGIC) ? rh->function : 0xFFFFFFFFU;
     uint32_t step = mh->elem_count ? mh->elem_count : 1U;
-    cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+    uint32_t nrp = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+    cpu_rx->read_ptr = nrp;
+    msg_rx->read_ptr = nrp;
     return fn;
+}
+
+static void nv_irq_handler(struct regs *r)
+{
+    (void)r;
+    nv_poll_irq_ack();
 }
 
 void nvidia_turing_post_payload_init(void);
@@ -1025,6 +1034,14 @@ void nvidia_turing_post_payload_init(void)
             booter_dir = "ga102"; bl_dir = "ga102"; gsp_dir = "ga102"; sig_sec = ".fwsignature_ga10x";
         } else if (nv_gpu_info->fw_group == 3) {
             booter_dir = "ad102"; bl_dir = "ga102"; gsp_dir = "ga102"; sig_sec = ".fwsignature_ad10x";
+        } else if (nv_gpu_info->fw_group == 4) {
+            /* Blackwell (GB202-GB207) uses GSP-RM 570+ FMC boot flow */
+            ksnprintf(nv_status_msg, sizeof(nv_status_msg),
+                      "Blackwell (%s) detected; requires GSP-RM 570+ FMC firmware (/linux/lib/firmware/nvidia/gb202/gsp/)",
+                      nv_chip_name);
+            boot_warn("NVIDIA: %s", nv_status_msg);
+            nv_publish_proc();
+            return;
         }
     }
 
@@ -1089,6 +1106,15 @@ void nvidia_turing_post_payload_init(void)
         q_pte[i] = nv_sharedq_pa + (uint64_t)i * GSP_PAGE_SIZE;
     nv_cmdq_va = (uint8_t *)P2V(nv_cmdq_pa);
     nv_msgq_va = (uint8_t *)P2V(nv_msgq_pa);
+    struct gsp_queue_tx_hdr *cmd_tx = (struct gsp_queue_tx_hdr *)nv_cmdq_va;
+    cmd_tx->version    = 0;
+    cmd_tx->size       = GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
+    cmd_tx->msg_size   = GSP_PAGE_SIZE;
+    cmd_tx->msg_count  = GSP_QUEUE_PAGES - 1U;
+    cmd_tx->write_ptr  = 0;
+    cmd_tx->flags      = GSP_MSGQ_FLAGS_SWAP_RX;
+    cmd_tx->rx_hdr_off = 64;
+    cmd_tx->entry_off  = GSP_PAGE_SIZE;
 
     uint64_t fb_top      = nv_vram_bytes;
     uint64_t vga_ws_sz   = 0x20000ULL;
@@ -1257,6 +1283,32 @@ void nvidia_turing_post_payload_init(void)
     nv_publish_proc();
 }
 
+static void nv_bo_sync_to_vram(uint32_t handle)
+{
+    if (nv_sim_mode || !nv_bar1_va)
+        return;
+    for (int i = 0; i < NV_MAX_BOS; i++) {
+        if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            if (nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz)
+                drm_gem_copy_out(handle, (void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
+            return;
+        }
+    }
+}
+
+static void nv_bo_sync_from_vram(uint32_t handle)
+{
+    if (nv_sim_mode || !nv_bar1_va)
+        return;
+    for (int i = 0; i < NV_MAX_BOS; i++) {
+        if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            if (nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz)
+                drm_gem_copy_in(handle, (const void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
+            return;
+        }
+    }
+}
+
 void nvidia_gem_close_notify(uint32_t handle)
 {
     for (int i = 0; i < NV_MAX_BOS; i++) {
@@ -1359,6 +1411,13 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                             memcpy(&ep, (const void *)(ex.push_ptr + (uint64_t)k * sizeof(ep)), sizeof(ep));
                             gva = ep.va;
                             len_dw = ep.va_len >> 2;
+                            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
+                                if (nv_bos[bi].used && gva >= nv_bos[bi].gpu_va &&
+                                    gva < nv_bos[bi].gpu_va + nv_bos[bi].size) {
+                                    nv_bo_sync_to_vram(nv_bos[bi].handle);
+                                    break;
+                                }
+                            }
                         }
                         uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                         gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
@@ -1417,9 +1476,22 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         memcpy((void *)arg, &req, sizeof(req));
         return 0;
     }
-    case 0x42: /* DRM_NOUVEAU_GEM_CPU_PREP */
-    case 0x43: /* DRM_NOUVEAU_GEM_CPU_FINI */
+    case 0x42: { /* DRM_NOUVEAU_GEM_CPU_PREP: sync GPU VRAM writes back to CPU shm */
+        struct { uint32_t handle, flags; } prep;
+        if (arg && lx_ok(arg, sizeof(prep), false)) {
+            memcpy(&prep, (const void *)arg, sizeof(prep));
+            nv_bo_sync_from_vram(prep.handle);
+        }
         return 0;
+    }
+    case 0x43: { /* DRM_NOUVEAU_GEM_CPU_FINI: flush CPU shm writes into BAR1 VRAM */
+        struct { uint32_t handle; } fini;
+        if (arg && lx_ok(arg, sizeof(fini), false)) {
+            memcpy(&fini, (const void *)arg, sizeof(fini));
+            nv_bo_sync_to_vram(fini.handle);
+        }
+        return 0;
+    }
     case 0x44: { /* DRM_NOUVEAU_GEM_INFO (exact 40-byte Linux drm_nouveau_gem_info ABI) */
         struct {
             uint32_t handle, domain;
@@ -1476,6 +1548,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         memcpy(&bo_ent, (const void *)(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent)), sizeof(bo_ent));
                         for (int bi = 0; bi < NV_MAX_BOS; bi++) {
                             if (nv_bos[bi].used && nv_bos[bi].handle == bo_ent.handle) {
+                                nv_bo_sync_to_vram(bo_ent.handle);
                                 gva = nv_bos[bi].gpu_va + push_ent.offset;
                                 break;
                             }
@@ -1677,6 +1750,13 @@ int nvidia_turing_init(void)
     }
     nv_vram_usable_top = nv_vram_bytes;
     nv_present = true;
+    if (!nv_sim_mode) {
+        uint8_t irq_line = (uint8_t)(pci_read32(&nv_pdev, 0x3C) & 0xFFU);
+        if (irq_line > 0 && irq_line < 16) {
+            irq_register((int)irq_line, nv_irq_handler);
+            pic_unmask((int)irq_line);
+        }
+    }
 
     uint32_t w = (uint32_t)(fb_width() ? fb_width() : 1920);
     uint32_t h = (uint32_t)(fb_height() ? fb_height() : 1080);
