@@ -103,10 +103,14 @@ static void drm_publish(void)
 
 static void drm_publish_sysfs(void)
 {
-    static const char *const pci_dev = "/sys/bus/pci/devices/0000:01:00.0";
-    char p[128], buf[256];
+    char bdf[24], pci_dev[64], p[128], buf[256];
     uint16_t vid = active_drv.pci_vendor ? active_drv.pci_vendor : 0x10DE;
     uint16_t did = active_drv.pci_device ? active_drv.pci_device : 0x1F15;
+    uint8_t bus = active_drv.pci_bus, slot = active_drv.pci_slot, func = active_drv.pci_func;
+    if (!bus && !slot && !func && vid == 0x10DE)
+        bus = 1;
+    ksnprintf(bdf, sizeof bdf, "0000:%02x:%02x.%u", bus, slot, func);
+    ksnprintf(pci_dev, sizeof pci_dev, "/sys/bus/pci/devices/%s", bdf);
 
     vfs_mkdir("/sys");
     vfs_mkdir("/sys/bus");
@@ -138,8 +142,8 @@ static void drm_publish_sysfs(void)
     vfs_write_file(p, "0xa1\n", 5);
 
     ksnprintf(buf, sizeof buf,
-              "DRIVER=%s\nPCI_CLASS=30000\nPCI_ID=%04X:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=0000:01:00.0\n",
-              active_drv.name ? active_drv.name : "nouveau", vid, did, vid, did);
+              "DRIVER=%s\nPCI_CLASS=30000\nPCI_ID=%04X:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=%s\n",
+              active_drv.name ? active_drv.name : "nouveau", vid, did, vid, did, bdf);
     ksnprintf(p, sizeof p, "%s/uevent", pci_dev);
     vfs_write_file(p, buf, strlen(buf));
 

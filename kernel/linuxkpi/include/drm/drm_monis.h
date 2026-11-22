@@ -171,6 +171,9 @@ struct monis_drm_driver {
     uint32_t features;
     uint16_t pci_vendor;
     uint16_t pci_device;
+    uint8_t  pci_bus;
+    uint8_t  pci_slot;
+    uint8_t  pci_func;
     uint32_t width;
     uint32_t height;
     uint32_t refresh_hz;
