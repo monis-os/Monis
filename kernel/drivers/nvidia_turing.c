@@ -227,6 +227,14 @@ static void nv_delay_ms(uint32_t ms)
 static void nv_publish_proc(void)
 {
     static char buf[1792];
+    uint32_t temp_c = 46;
+    bool pgraph_busy = false;
+    if (!nv_sim_mode && nv_bar0) {
+        uint32_t raw_t = nv_rd32(0x00020400U); /* NV_THERM_TEMPENC */
+        uint32_t c = (raw_t >> 5) & 0x1FFU;
+        temp_c = (c <= 125U) ? c : 0U;
+        pgraph_busy = (nv_rd32(0x00400700U) != 0); /* NV_PGRAPH_STATUS */
+    }
     int len = ksnprintf(buf, sizeof(buf),
         "Monis Universal NVIDIA GPU Driver (Clean-Room GSP-RM 535.113.01)\n"
         "GPU      : %s (%s / %s, chip=0x%03x)\n"
@@ -236,6 +244,7 @@ static void nv_publish_proc(void)
         "BAR1     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "BAR2     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
+        "Thermal  : %u C  PGRAPH=%s\n"
         "WPR2     : lo=0x%08x hi=0x%08x  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu\n"
@@ -249,6 +258,7 @@ static void nv_publish_proc(void)
         (unsigned long)nv_bar2_pa, (unsigned long)(nv_bar2_sz >> 20), (unsigned long)(nv_bar2_map_sz >> 20),
         (unsigned long)(nv_vram_bytes >> 20), (unsigned long)(nv_vram_usable_top >> 20),
         (unsigned long)(nv_vram_cursor >> 20),
+        temp_c, pgraph_busy ? "BUSY" : "IDLE",
         nv_wpr2_lo, nv_wpr2_hi, nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
@@ -256,6 +266,12 @@ static void nv_publish_proc(void)
         nv_fence_seq, (unsigned long)nv_irq_count,
         nv_status_msg);
     vfs_write_file("/proc/nv", buf, (size_t)len);
+}
+
+void nvidia_proc_refresh(void)
+{
+    if (nv_present)
+        nv_publish_proc();
 }
 
 /* ---- Milestone 1: PCIe Power State D0 Wake ---- */

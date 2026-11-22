@@ -68,17 +68,27 @@ static void sample(void)
     FILE *nvf = fopen("/proc/nv", "r");
     if (nvf) {
         char nline[160];
+        int nv_temp = 0;
+        int nv_online = 0;
         while (fgets(nline, sizeof nline, nvf)) {
             nline[strcspn(nline, "\r\n")] = 0;
             if (strncmp(nline, "GPU      : ", 11) == 0) {
                 char *par = strchr(nline + 11, '(');
                 if (par && par > nline + 11) par[-1] = 0;
                 snprintf(gpu_drv, sizeof gpu_drv, "%s", nline + 11);
+            } else if (strncmp(nline, "Thermal  : ", 11) == 0) {
+                nv_temp = atoi(nline + 11);
             } else if (strncmp(nline, "Status   : ", 11) == 0) {
                 if (strstr(nline + 11, "ONLINE"))
-                    snprintf(gpu_stats, sizeof gpu_stats, "GSP-RM Online");
+                    nv_online = 1;
             }
         }
+        if (nv_online && nv_temp > 0)
+            snprintf(gpu_stats, sizeof gpu_stats, "GSP-RM Online | %d C", nv_temp);
+        else if (nv_online)
+            snprintf(gpu_stats, sizeof gpu_stats, "GSP-RM Online");
+        else if (nv_temp > 0)
+            snprintf(gpu_stats, sizeof gpu_stats, "%d C", nv_temp);
         fclose(nvf);
     }
 

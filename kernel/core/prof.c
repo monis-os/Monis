@@ -443,6 +443,11 @@ bool prof_proc_refresh(const char *path)
         display_manager_publish_proc();
         return true;
     }
+    if (!strcmp(path, "/proc/nv")) {
+        extern void nvidia_proc_refresh(void);
+        nvidia_proc_refresh();
+        return true;
+    }
     if (!strcmp(path, "/proc/cast")) {
         extern void cast_publish_proc(void);
         cast_publish_proc();
