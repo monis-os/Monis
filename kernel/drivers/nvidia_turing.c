@@ -946,11 +946,13 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
             break;
         uint16_t pcir_rel = 0;
         memcpy(&pcir_rel, ih + 0x18, 2);
-        if (pcir_rel < 0x1A || rom_off + pcir_rel + 0x18U > vbios_max)
+        if (!pcir_rel || rom_off + pcir_rel + 0x18U > vbios_max)
             break;
         uint8_t pcir[0x18];
         nv_vbios_read_raw(nv_fwsec_src, rom_off + pcir_rel, pcir, sizeof(pcir));
-        if (pcir[0] != 'P' || pcir[1] != 'C' || pcir[2] != 'I' || pcir[3] != 'R')
+        uint32_t psig = 0;
+        memcpy(&psig, pcir, 4);
+        if (psig != 0x52494350U && psig != 0x53494752U && psig != 0x5344504EU) /* PCIR / RGIS / NPDS */
             break;
         uint16_t pcir_len = 0, img_blocks = 0;
         memcpy(&pcir_len, pcir + 0x0A, 2);
@@ -958,17 +960,21 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         uint32_t img_sz = (uint32_t)img_blocks * 512U;
         uint8_t img_type = pcir[0x14];
         bool img_last = (pcir[0x15] & 0x80U) != 0;
-        /* Check optional NVIDIA PCI Data Extension (NPDE) aligned to 16B after PCIR */
-        uint32_t npde_rel = (pcir_rel + pcir_len + 15U) & ~15U;
-        if (rom_off + npde_rel + 0x10U <= vbios_max) {
-            uint8_t npde[0x10];
-            nv_vbios_read_raw(nv_fwsec_src, rom_off + npde_rel, npde, sizeof(npde));
-            if (npde[0] == 'N' && npde[1] == 'P' && npde[2] == 'D' && npde[3] == 'E') {
-                uint16_t nb = 0;
-                memcpy(&nb, npde + 0x08, 2);
-                if (nb) img_sz = (uint32_t)nb * 512U;
-                img_last = (npde[0x0A] & 0x80U) != 0;
+        /* Check optional NVIDIA PCI Data Extension (NPDE) aligned to 16B after PCIR (unless type 0x70) */
+        if (img_type != 0x70) {
+            uint32_t npde_rel = (pcir_rel + pcir_len + 15U) & ~15U;
+            if (rom_off + npde_rel + 0x10U <= vbios_max) {
+                uint8_t npde[0x10];
+                nv_vbios_read_raw(nv_fwsec_src, rom_off + npde_rel, npde, sizeof(npde));
+                if (npde[0] == 'N' && npde[1] == 'P' && npde[2] == 'D' && npde[3] == 'E') {
+                    uint16_t nb = 0;
+                    memcpy(&nb, npde + 0x08, 2);
+                    if (nb) img_sz = (uint32_t)nb * 512U;
+                    img_last = (npde[0x0A] & 0x80U) != 0;
+                }
             }
+        } else {
+            img_last = true;
         }
         if (img_sz == 0)
             break;
