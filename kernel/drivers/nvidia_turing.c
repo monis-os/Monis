@@ -941,7 +941,8 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
     for (int img_idx = 0; img_idx < 8 && rom_off + 0x20U < vbios_max; img_idx++) {
         uint8_t ih[0x20];
         nv_vbios_read_raw(nv_fwsec_src, rom_off, ih, sizeof(ih));
-        if (ih[0] != 0x55 || ih[1] != 0xAA)
+        uint16_t isig = (uint16_t)ih[0] | ((uint16_t)ih[1] << 8);
+        if (isig != 0xAA55U && isig != 0xBB77U && isig != 0x4E56U)
             break;
         uint16_t pcir_rel = 0;
         memcpy(&pcir_rel, ih + 0x18, 2);

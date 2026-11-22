@@ -343,8 +343,7 @@ static void handle_scancode(uint8_t sc)
         }
         if (alt && code == 0x0F) { gui_alttab((shift_l || shift_r) ? -1 : 1); return; }   /* Alt+Tab */
         if (alt && code == 0x3E) { gui_close_focused(); return; }   /* Alt+F4   */
-        if (ctrl && code == 0x01) { gui_toggle_menu(); return; }    /* Ctrl+Esc */
-        if (ctrl && code == 0x39) { gui_toggle_menu(); return; }    /* Ctrl+Space */
+        if (ctrl && code == 0x01) { gui_toggle_menu(); return; }    /* Ctrl+Esc (never steal Ctrl+Space: sprint-jump in games!) */
         if (gui_menu_open()) {
             if (code == 0x1C) { gui_menu_key(MENU_KEY_ENTER); return; }
             if (code == 0x01) { gui_menu_key(MENU_KEY_ESC); return; }

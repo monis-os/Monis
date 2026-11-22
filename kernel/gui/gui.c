@@ -5228,10 +5228,15 @@ int gui_app_create(const struct win_desc *d)
         w->app = APP_MINECRAFT;
     w->w = cw;
     w->h = ch + title_h(w);
-    int n = cascade++ % 6;
     int rw = rail_w();
-    w->x = clampi(rw + (W - rw - w->w) / 2 - 60 + n * 30, rw, MAX(rw, W - w->w));
-    w->y = clampi((H - w->h) / 2 - 40 + n * 30, 0, MAX(0, H - w->h));
+    if (w->app == APP_MINECRAFT) {
+        w->x = clampi(rw + (W - rw - w->w) / 2, rw, MAX(rw, W - w->w));
+        w->y = clampi((H - w->h) / 2, 0, MAX(0, H - w->h));
+    } else {
+        int n = cascade++ % 6;
+        w->x = clampi(rw + (W - rw - w->w) / 2 - 60 + n * 30, rw, MAX(rw, W - w->w));
+        w->y = clampi((H - w->h) / 2 - 40 + n * 30, 0, MAX(0, H - w->h));
+    }
     zorder[nz++] = wi;
     focus(wi);
     start_anim(w, ANIM_OPEN);
