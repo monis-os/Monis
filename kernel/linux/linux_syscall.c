@@ -329,10 +329,18 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
                 file_close(f);
                 return -ENODEV;
             }
-            shm = f->fops->get_shm(f);
+            if (dri_is(f)) {
+                extern struct shm *monis_drm_get_shm_for_offset(struct file *f, uint64_t off);
+                shm = monis_drm_get_shm_for_offset(f, off);
+                if (!shm) {
+                    file_close(f);
+                    return -EINVAL;
+                }
+                off = 0; /* DRM GEM mmap offset is (handle << 12), not a byte offset inside shm */
+            } else {
+                shm = f->fops->get_shm(f);
+            }
             shm_ref(shm);
-            if (dri_is(f))
-                off = 0; /* DRM MAP_DUMB offset is a GEM cookie, not an offset inside shm */
         } else if (f->ino && f->ino->shm) {
             if (!shared) {
                 file_close(f);

@@ -368,6 +368,19 @@ struct shm *monis_drm_get_shm(struct file *f)
     return drm_get_shm_op(f);
 }
 
+struct shm *monis_drm_get_shm_for_offset(struct file *f, uint64_t off)
+{
+    if (!f || !f->priv)
+        return NULL;
+    uint32_t h = (uint32_t)(off >> 12);
+    if (h) {
+        struct drm_gem_obj *g = gem_find(h);
+        if (g && g->shm)
+            return g->shm;
+    }
+    return drm_get_shm_op(f);
+}
+
 static int copy_str_field(char *user_dst, uint64_t *user_len, const char *src)
 {
     if (!src) src = "";
