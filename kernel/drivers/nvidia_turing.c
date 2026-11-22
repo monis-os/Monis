@@ -301,6 +301,10 @@ static void nv_pci_wake_d0(const struct pci_dev *d)
         }
     }
     pci_enable_dma(d);
+    /* Ensure Memory Space + Bus Master are enabled and INTx is unmasked */
+    uint16_t cmd = pci_read16(d, 0x04);
+    cmd = (uint16_t)((cmd | 0x0006U) & ~(1U << 10));
+    pci_write16(d, 0x04, cmd);
 }
 
 /* ---- Milestone 2: PRAMIN 1 MiB Sliding VRAM Window + VMM v2 49-bit Page Tables ---- */
@@ -2303,10 +2307,21 @@ int nvidia_turing_init(void)
         nv_bar2_va = (volatile uint8_t *)mmio_map(nv_bar2_pa, nv_bar2_map_sz);
     }
 
-    if (mmu_range & 0xFU) {
+    if (!nv_sim_mode) {
+        /* Program NV_PFB_NISO_FLUSH_SYSMEM_ADDR (0x100C10/14) so GPU L2 sysmem flushes never hit phys 0x0 */
+        uint64_t flush_pa = pmm_alloc_zero();
+        if (flush_pa) {
+            nv_wr32(0x100C14U, (uint32_t)(flush_pa >> 40));
+            nv_wr32(0x100C10U, (uint32_t)(flush_pa >> 8));
+        }
+    }
+
+    if (mmu_range != 0 && mmu_range != 0xFFFFFFFFU) {
         uint32_t mag = (mmu_range >> 4) & 0x3FU;
         uint32_t exp = mmu_range & 0xFU;
         uint64_t calc = ((uint64_t)mag << exp) << 20;
+        if (mmu_range & 0x40000000U)
+            calc = (calc / 16ULL) * 15ULL; /* ECC 15/16 usable VRAM */
         if (calc >= (256ULL << 20) && calc <= (32ULL << 30))
             nv_vram_bytes = calc;
     } else if (nv_bar1_sz >= (256ULL << 20)) {
