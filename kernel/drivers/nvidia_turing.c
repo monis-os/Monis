@@ -772,6 +772,9 @@ static bool nv_flcn_reset(uint32_t base)
     for (int i = 0; i < 100; i++) {
         uint32_t dmactl = nv_rd32(base + NV_FLCN_DMACTL);
         if (!(dmactl & (NV_FLCN_DMACTL_DMEM_SCRUBBING | NV_FLCN_DMACTL_IMEM_SCRUBBING))) {
+            nv_wr32(base + 0x084U, nv_boot0);
+            nv_wr32(base + 0x624U, nv_rd32(base + 0x624U) | 0x80U);
+            nv_wr32(base + NV_FLCN_DMACTL, 0U);
             nv_flcn_init_fbif(base);
             return true;
         }
@@ -780,9 +783,9 @@ static bool nv_flcn_reset(uint32_t base)
     return false;
 }
 
-static void nv_flcn_load_imem(uint32_t base, uint32_t dst_off, const uint8_t *src, uint32_t len, bool secure)
+static void nv_flcn_load_imem_tagged(uint32_t base, uint32_t dst_off, uint32_t tag,
+                                     const uint8_t *src, uint32_t len, bool secure)
 {
-    uint32_t tag = dst_off >> 8;
     uint32_t cmd = (dst_off & 0xFFFFU) | NV_FLCN_IMEMC_AINCW | (secure ? NV_FLCN_IMEMC_SECURE : 0U);
     nv_wr32(base + NV_FLCN_IMEMC(0), cmd);
     uint32_t words = (len + 3U) / 4U;
@@ -794,6 +797,11 @@ static void nv_flcn_load_imem(uint32_t base, uint32_t dst_off, const uint8_t *sr
         memcpy(&w, src + i * 4U, rem >= 4 ? 4 : rem);
         nv_wr32(base + NV_FLCN_IMEMD(0), w);
     }
+}
+
+static void nv_flcn_load_imem(uint32_t base, uint32_t dst_off, const uint8_t *src, uint32_t len, bool secure)
+{
+    nv_flcn_load_imem_tagged(base, dst_off, dst_off >> 8, src, len, secure);
 }
 
 static void nv_flcn_load_dmem(uint32_t base, uint32_t dst_off, const uint8_t *src, uint32_t len)
@@ -1171,9 +1179,14 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
 
         uint32_t tcfg = nv_rd32(NV_PGSP_BASE + 0x600U + bdesc.ctx_dma * 4U);
         nv_wr32(NV_PGSP_BASE + 0x600U + bdesc.ctx_dma * 4U, (tcfg & ~7U) | 5U);
-        nv_flcn_load_imem(NV_PGSP_BASE, abld.start_tag << 8,
-                          acr_bl + abh->data_offset + abld.code_off, abld.code_sz, false);
+        /* Exact gm200_flcn_fw_load(): load acr/bl.bin at top of physical IMEM (code.limit - boot_size)
+         * while tagging its IMEM blocks with virtual tag abld.start_tag (0xFE -> virtual 0xFE00)! */
+        uint32_t code_limit = (nv_rd32(NV_PGSP_BASE + 0x108U) & 0x1FFU) << 8;
+        uint32_t imem_dst = (code_limit > abld.code_sz) ? (code_limit - abld.code_sz) : 0U;
+        nv_flcn_load_imem_tagged(NV_PGSP_BASE, imem_dst, abld.start_tag,
+                                 acr_bl + abh->data_offset + abld.code_off, abld.code_sz, false);
         nv_flcn_load_dmem(NV_PGSP_BASE, 0, (const uint8_t *)&bdesc, sizeof(bdesc));
+        nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, 0xCAFEBEEFU);
         nv_wr32(NV_PGSP_BASE + NV_FLCN_BOOTVEC, abld.start_tag << 8);
         nv_fwsec_step = 7;
         nv_flcn_start(NV_PGSP_BASE);
