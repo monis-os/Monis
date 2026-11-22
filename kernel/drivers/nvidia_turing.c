@@ -1352,6 +1352,106 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         memcpy((void *)arg, &p, sizeof(p));
         return 0;
     }
+    case 0x07: { /* DRM_NOUVEAU_NVIF (Mesa 25 nouveau_dri.so device/class/method interface) */
+        struct {
+            uint8_t  version, type, pad[4], owner, route;
+            uint64_t token, object;
+        } hdr;
+        if (!arg || !lx_ok(arg, sizeof(hdr), true)) return -14;
+        memcpy(&hdr, (const void *)arg, sizeof(hdr));
+        uint64_t pay = arg + sizeof(hdr);
+        if (nv_sim_mode)
+            kprintf("[nv-sim] nvif type=0x%02x obj=0x%llx\n", hdr.type, (unsigned long long)hdr.object);
+        switch (hdr.type) {
+        case 0x00: /* NVIF_IOCTL_V0_NOP */
+            return 0;
+        case 0x01: { /* NVIF_IOCTL_V0_SCLASS */
+            struct { uint8_t version, count, pad[6]; } sc;
+            if (!lx_ok(pay, sizeof(sc), true)) return -14;
+            memcpy(&sc, (const void *)pay, sizeof(sc));
+            static const int32_t classes[] = {
+                0x0080, 0x2080, 0x902D, 0xA140,
+                (int32_t)TURING_CHANNEL_GPFIFO_A,
+                (int32_t)TURING_A_3D,
+                0xC5C0, /* TURING_COMPUTE_A */
+                (int32_t)TURING_DMA_COPY_A,
+            };
+            uint8_t total = (uint8_t)(sizeof(classes) / sizeof(classes[0]));
+            uint8_t n = sc.count < total ? sc.count : total;
+            struct { int32_t oclass; int8_t minver, maxver; uint8_t pad[2]; } ent;
+            for (uint8_t i = 0; i < n; i++) {
+                ent.oclass = classes[i]; ent.minver = 0; ent.maxver = 0; ent.pad[0] = ent.pad[1] = 0;
+                if (lx_ok(pay + sizeof(sc) + (uint64_t)i * sizeof(ent), sizeof(ent), true))
+                    memcpy((void *)(pay + sizeof(sc) + (uint64_t)i * sizeof(ent)), &ent, sizeof(ent));
+            }
+            sc.count = total;
+            memcpy((void *)pay, &sc, sizeof(sc));
+            return 0;
+        }
+        case 0x02: { /* NVIF_IOCTL_V0_NEW */
+            struct {
+                uint64_t handle;
+                uint32_t object, oclass;
+                uint8_t  version, route, pad[6];
+                uint64_t token;
+            } nw;
+            if (lx_ok(pay, sizeof(nw), false)) {
+                memcpy(&nw, (const void *)pay, sizeof(nw));
+                if (nv_sim_mode)
+                    kprintf("[nv-sim] nvif NEW oclass=0x%x handle=0x%llx\n", nw.oclass, (unsigned long long)nw.handle);
+            }
+            return 0;
+        }
+        case 0x03: /* NVIF_IOCTL_V0_DEL */
+            return 0;
+        case 0x04: { /* NVIF_IOCTL_V0_MTHD */
+            struct { uint8_t version, method, pad[6]; } mt;
+            if (!lx_ok(pay, sizeof(mt), false)) return -14;
+            memcpy(&mt, (const void *)pay, sizeof(mt));
+            uint64_t dptr = pay + sizeof(mt);
+            if (nv_sim_mode)
+                kprintf("[nv-sim] nvif MTHD mthd=0x%02x\n", mt.method);
+            if (mt.method == 0x00) { /* NV_DEVICE_V0_INFO */
+                uint8_t ver = 0;
+                if (lx_ok(dptr, 1, false))
+                    memcpy(&ver, (const void *)dptr, 1);
+                if (ver == 0) {
+                    struct {
+                        uint8_t  version, platform;
+                        uint16_t chipset;
+                        uint8_t  revision, family, pad[2];
+                        uint64_t ram_size, ram_user;
+                        char     chip[16];
+                        char     name[64];
+                    } inf;
+                    if (lx_ok(dptr, sizeof(inf), true)) {
+                        memset(&inf, 0, sizeof(inf));
+                        inf.version = 0;
+                        inf.platform = 1; /* PCIE */
+                        inf.chipset = (uint16_t)nv_chipset_id;
+                        inf.revision = 0xA1;
+                        inf.family = 0xE0; /* NV_DEVICE_INFO_V0_TU100 */
+                        inf.ram_size = nv_vram_bytes;
+                        inf.ram_user = nv_vram_usable_top;
+                        strlcpy(inf.chip, nv_chip_name, sizeof(inf.chip));
+                        strlcpy(inf.name, nv_gpu_name, sizeof(inf.name));
+                        memcpy((void *)dptr, &inf, sizeof(inf));
+                    }
+                }
+            } else if (mt.method == 0x01) { /* NV_DEVICE_V0_TIME */
+                struct { uint8_t version, pad[7]; uint64_t time; } tm;
+                if (lx_ok(dptr, sizeof(tm), true)) {
+                    memset(&tm, 0, sizeof(tm));
+                    tm.time = nv_read_ptimer();
+                    memcpy((void *)dptr, &tm, sizeof(tm));
+                }
+            }
+            return 0;
+        }
+        default:
+            return 0;
+        }
+    }
     case 0x10: { /* DRM_NOUVEAU_VM_INIT (Mesa 25 modern VM_BIND) */
         nv_vmm_init();
         return 0;
