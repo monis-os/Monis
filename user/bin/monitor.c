@@ -70,12 +70,17 @@ static void sample(void)
         char nline[160];
         int nv_temp = 0;
         int nv_online = 0;
+        int nv_vram_tot = 0, nv_vram_used = 0;
         while (fgets(nline, sizeof nline, nvf)) {
             nline[strcspn(nline, "\r\n")] = 0;
             if (strncmp(nline, "GPU      : ", 11) == 0) {
                 char *par = strchr(nline + 11, '(');
                 if (par && par > nline + 11) par[-1] = 0;
                 snprintf(gpu_drv, sizeof gpu_drv, "%s", nline + 11);
+            } else if (strncmp(nline, "VRAM     : ", 11) == 0) {
+                nv_vram_tot = atoi(nline + 11);
+                char *cm = strchr(nline + 11, ',');
+                if (cm) nv_vram_used = atoi(cm + 1);
             } else if (strncmp(nline, "Thermal  : ", 11) == 0) {
                 nv_temp = atoi(nline + 11);
             } else if (strncmp(nline, "Status   : ", 11) == 0) {
@@ -83,7 +88,9 @@ static void sample(void)
                     nv_online = 1;
             }
         }
-        if (nv_online && nv_temp > 0)
+        if (nv_online && nv_vram_tot > 0 && nv_temp > 0)
+            snprintf(gpu_stats, sizeof gpu_stats, "GSP-RM | %d/%d MiB | %d C", nv_vram_used, nv_vram_tot, nv_temp);
+        else if (nv_online && nv_temp > 0)
             snprintf(gpu_stats, sizeof gpu_stats, "GSP-RM Online | %d C", nv_temp);
         else if (nv_online)
             snprintf(gpu_stats, sizeof gpu_stats, "GSP-RM Online");
