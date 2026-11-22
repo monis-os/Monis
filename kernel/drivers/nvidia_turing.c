@@ -529,11 +529,26 @@ static void nv_vmm_unmap_4k(uint64_t gpu_va)
     tbl[idx[4]] = 0;
 }
 
+static void nv_vmm_flush_tlb(void)
+{
+    if (nv_sim_mode || !nv_bar0 || !nv_vmm_pd3_pa)
+        return;
+    __asm__ volatile("sfence" ::: "memory");
+    nv_wr32(0x100CB8U, (uint32_t)((nv_vmm_pd3_pa >> 4) | 1ULL)); /* NV_PFB_PRI_MMU_INVALIDATE_PDB (SYSMEM) */
+    nv_wr32(0x100CBCU, 0x80000003U); /* TRIGGER | ALL_PDB | ALL_VA */
+    for (int i = 0; i < 1000; i++) {
+        if (!(nv_rd32(0x100CBCU) & 0x80000000U))
+            break;
+        __asm__ volatile("pause");
+    }
+}
+
 static void nv_vmm_unmap_range(uint64_t gpu_va, uint64_t size)
 {
     uint64_t npages = (size + 4095ULL) / 4096ULL;
     for (uint64_t i = 0; i < npages; i++)
         nv_vmm_unmap_4k(gpu_va + i * 4096ULL);
+    nv_vmm_flush_tlb();
 }
 
 static void nv_vmm_map_range(uint64_t gpu_va, uint64_t phys_base, uint64_t size, bool is_sysmem)
@@ -541,6 +556,7 @@ static void nv_vmm_map_range(uint64_t gpu_va, uint64_t phys_base, uint64_t size,
     uint64_t npages = (size + 4095ULL) / 4096ULL;
     for (uint64_t i = 0; i < npages; i++)
         nv_vmm_map_4k(gpu_va + i * 4096ULL, phys_base + i * 4096ULL, is_sysmem);
+    nv_vmm_flush_tlb();
     nv_vm_bindings++;
 }
 
