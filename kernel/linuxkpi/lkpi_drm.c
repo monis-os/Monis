@@ -748,6 +748,8 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         struct drm_gem_obj *g = gem_find(ph.handle);
         if (!g || !g->shm)
             return -ENOENT;
+        extern void nvidia_gem_mark_exported(uint32_t handle);
+        nvidia_gem_mark_exported(ph.handle);
         extern int monis_prime_export_shm(struct shm *shm, int cloexec);
         int fd = monis_prime_export_shm(g->shm, !!(ph.flags & 02000000));
         if (fd < 0)

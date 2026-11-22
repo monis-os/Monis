@@ -25,6 +25,7 @@
 
 struct nv_bo {
     bool     used;
+    bool     exported;
     uint32_t handle;
     uint64_t size;
     uint64_t vram_off;
@@ -1309,6 +1310,17 @@ static void nv_bo_sync_from_vram(uint32_t handle)
     }
 }
 
+void nvidia_gem_mark_exported(uint32_t handle)
+{
+    for (int i = 0; i < NV_MAX_BOS; i++) {
+        if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            nv_bos[i].exported = true;
+            nv_bo_sync_from_vram(handle);
+            return;
+        }
+    }
+}
+
 void nvidia_gem_close_notify(uint32_t handle)
 {
     for (int i = 0; i < NV_MAX_BOS; i++) {
@@ -1592,6 +1604,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         if (nv_vmm_pd3_pa)
             nv_vmm_map_range(gva, off, sz, false);
         nv_bos[slot].used = true;
+        nv_bos[slot].exported = false;
         nv_bos[slot].handle = gem_h;
         nv_bos[slot].size = sz;
         nv_bos[slot].vram_off = off;
@@ -1721,6 +1734,11 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_wr32(NV_USERMODE_NOTIFY_CHANNEL, ch->id);
             nv_fence_seq++;
             nv_exec_submits++;
+            /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
+            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
+                if (nv_bos[bi].used && nv_bos[bi].exported)
+                    nv_bo_sync_from_vram(nv_bos[bi].handle);
+            }
         }
         pb.vram_available = nv_vram_usable_top - nv_vram_cursor;
         pb.gart_available = 256ULL << 20;
