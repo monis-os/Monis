@@ -191,6 +191,7 @@ int  intel_i915_init(void);
 struct file;
 struct file *monis_drm_open(const char *path, int flags, int *err);
 bool         monis_drm_is(const struct file *f);
+uint64_t     monis_drm_rdev(const struct file *f);
 int64_t      monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg);
 struct shm  *monis_drm_get_shm(struct file *f);
 

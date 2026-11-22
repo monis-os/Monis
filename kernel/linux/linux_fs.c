@@ -328,6 +328,8 @@ static void fill_statx(const struct linux_stat *ls, uint8_t *sx)
     *(int64_t *)(sx + 64) = (int64_t)ls->st_atime;
     *(int64_t *)(sx + 96) = (int64_t)ls->st_ctime;
     *(int64_t *)(sx + 112) = (int64_t)ls->st_mtime;
+    *(uint32_t *)(sx + 128) = (uint32_t)((ls->st_rdev >> 8) & 0xFFFU);
+    *(uint32_t *)(sx + 132) = (uint32_t)(ls->st_rdev & 0xFFU);
 }
 
 bool lx_fs_syscall(struct regs *r, int64_t *ret)
@@ -362,12 +364,15 @@ bool lx_fs_syscall(struct regs *r, int64_t *ret)
             if (!f) { *ret = -EBADF; return true; }
             struct stat st;
             memset(&st, 0, sizeof st);
+            extern uint64_t monis_drm_rdev(const struct file *f);
+            uint64_t rdev = monis_drm_rdev(f);
             if (f->pipe) st.st_mode = S_IFIFO | 0600;
             else if (f->sock) st.st_mode = S_IFSOCK | 0600;
-            else if (f->fops) { st.st_mode = f->fops->mode | 0600; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
+            else if (f->fops) { st.st_mode = f->fops->mode | 0666; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
             else if (f->ino) vfs_stat(f->ino, &st);
             file_close(f);
             stat_to_linux(&st, &ls);
+            if (rdev) ls.st_rdev = rdev;
         } else {
             char path[PATH_MAX];
             int e = lx_copy_path_at((int64_t)a1, path, a2);
@@ -377,6 +382,10 @@ bool lx_fs_syscall(struct regs *r, int64_t *ret)
             struct stat st;
             vfs_stat(ino, &st);
             stat_to_linux(&st, &ls);
+            if (strcmp(path, "/dev/dri/card0") == 0)
+                ls.st_rdev = (226ULL << 8) | 0ULL;
+            else if (strcmp(path, "/dev/dri/renderD128") == 0)
+                ls.st_rdev = (226ULL << 8) | 128ULL;
         }
         uint8_t sx[256];
         fill_statx(&ls, sx);

@@ -228,6 +228,8 @@ static int lx_rename(const char *oldp, const char *newp)
     return vfs_rename(oldp, newp);
 }
 
+extern uint64_t monis_drm_rdev(const struct file *f);
+
 void stat_to_linux(const struct stat *m, struct linux_stat *l)
 {
     memset(l, 0, sizeof *l);
@@ -262,6 +264,10 @@ static int do_stat_path_at(int64_t dirfd, uint64_t pathp, uint64_t statp, bool f
     vfs_stat(ino, &st);
     struct linux_stat ls;
     stat_to_linux(&st, &ls);
+    if (strcmp(path, "/dev/dri/card0") == 0)
+        ls.st_rdev = (226ULL << 8) | 0ULL;
+    else if (strcmp(path, "/dev/dri/renderD128") == 0)
+        ls.st_rdev = (226ULL << 8) | 128ULL;
     memcpy((void *)statp, &ls, sizeof ls);
     return 0;
 }
@@ -681,10 +687,16 @@ void linux_syscall(struct regs *r)
             if (!f) { ret = -EBADF; break; }
             if (!lok(a3, sizeof(struct linux_stat), true)) { file_close(f); ret = -EFAULT; break; }
             struct stat st;
-            if (f->ino) vfs_stat(f->ino, &st); else memset(&st, 0, sizeof st);
+            memset(&st, 0, sizeof st);
+            uint64_t rdev = monis_drm_rdev(f);
+            if (f->pipe) st.st_mode = S_IFIFO | 0600;
+            else if (f->sock) st.st_mode = S_IFSOCK | 0600;
+            else if (f->fops) { st.st_mode = f->fops->mode | 0666; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
+            else if (f->ino) vfs_stat(f->ino, &st);
             file_close(f);
             struct linux_stat ls;
             stat_to_linux(&st, &ls);
+            if (rdev) ls.st_rdev = rdev;
             memcpy((void *)a3, &ls, sizeof ls);
             ret = 0;
         } else {
@@ -697,13 +709,15 @@ void linux_syscall(struct regs *r)
         if (!lok(a2, sizeof(struct linux_stat), true)) { file_close(f); ret = -EFAULT; break; }
         struct stat st;
         memset(&st, 0, sizeof st);
+        uint64_t rdev = monis_drm_rdev(f);
         if (f->pipe) st.st_mode = S_IFIFO | 0600;
         else if (f->sock) st.st_mode = S_IFSOCK | 0600;
-        else if (f->fops) { st.st_mode = f->fops->mode | 0600; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
+        else if (f->fops) { st.st_mode = f->fops->mode | 0666; if (f->fops->size) st.st_size = (int64_t)f->fops->size(f); }
         else if (f->ino) vfs_stat(f->ino, &st);
         file_close(f);
         struct linux_stat ls;
         stat_to_linux(&st, &ls);
+        if (rdev) ls.st_rdev = rdev;
         memcpy((void *)a2, &ls, sizeof ls);
         ret = 0;
         break;
