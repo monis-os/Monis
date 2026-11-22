@@ -1958,10 +1958,13 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     }
                     if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
                         volatile uint32_t *userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
+                        __asm__ volatile("sfence" ::: "memory");
                         userd[0x8C >> 2] = ch->gpfifo_put;
                     }
-                    if (nv_rm_objects_ready)
-                        nv_wr32(NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+                    if (nv_rm_objects_ready) {
+                        __asm__ volatile("sfence" ::: "memory");
+                        nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+                    }
                 }
                 nv_fence_seq++;
                 nv_exec_submits++;
@@ -2146,15 +2149,31 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
+            volatile uint32_t *userd = NULL;
             if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
-                volatile uint32_t *userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
+                userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
+                __asm__ volatile("sfence" ::: "memory");
                 userd[0x8C >> 2] = ch->gpfifo_put;
             }
-            if (nv_rm_objects_ready)
-                nv_wr32(NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+            if (nv_rm_objects_ready) {
+                __asm__ volatile("sfence" ::: "memory");
+                nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+            }
             nv_fence_seq++;
             nv_exec_submits++;
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
+            bool has_exported = false;
+            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
+                if (nv_bos[bi].used && nv_bos[bi].exported) { has_exported = true; break; }
+            }
+            if (has_exported && !nv_sim_mode && nv_rm_objects_ready && userd) {
+                /* Wait (bounded 50ms) for GPGet == GPPut and PGRAPH IDLE before reading VRAM -> shm */
+                for (int w = 0; w < 50; w++) {
+                    if (userd[0x88 >> 2] == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
+                        break;
+                    nv_delay_ms(1);
+                }
+            }
             for (int bi = 0; bi < NV_MAX_BOS; bi++) {
                 if (nv_bos[bi].used && nv_bos[bi].exported)
                     nv_bo_sync_from_vram(nv_bos[bi].handle);
