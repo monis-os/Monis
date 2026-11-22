@@ -112,7 +112,28 @@ static uint64_t nv_libos_pa;
 static struct libos_mem_region_arg *nv_libos_va;
 
 static struct nv_bo nv_bos[NV_MAX_BOS];
+static uint16_t nv_bo_idx[4096]; /* O(1) direct cache: (slot + 1) keyed by handle & 4095 */
+static int nv_exported_cnt = 0;
 static struct nv_channel nv_channels[NV_MAX_CHANNELS];
+
+static struct nv_bo *nv_bo_find(uint32_t handle)
+{
+    if (!handle)
+        return NULL;
+    uint16_t cached = nv_bo_idx[handle & 4095U];
+    if (cached && cached <= NV_MAX_BOS) {
+        struct nv_bo *b = &nv_bos[cached - 1U];
+        if (b->used && b->handle == handle)
+            return b;
+    }
+    for (int i = 0; i < NV_MAX_BOS; i++) {
+        if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            nv_bo_idx[handle & 4095U] = (uint16_t)(i + 1);
+            return &nv_bos[i];
+        }
+    }
+    return NULL;
+}
 static uint32_t nv_next_chan = 1;
 extern bool lx_ok(uint64_t p, uint64_t n, bool write);
 extern bool cmdline_has(const char *key);
@@ -1664,21 +1685,17 @@ static void nv_bo_sync_to_vram(uint32_t handle)
 {
     if (nv_sim_mode || !nv_bar0)
         return;
-    for (int i = 0; i < NV_MAX_BOS; i++) {
-        if (nv_bos[i].used && nv_bos[i].handle == handle) {
-            if (nv_bos[i].is_gart)
-                return; /* Zero-copy coherent sysmem DMA mapped directly in GPU VMM */
-            if (nv_bar1_va && nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz) {
-                drm_gem_copy_out(handle, (void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
-            } else {
-                static uint8_t tmp[4096];
-                for (uint64_t off = 0; off < nv_bos[i].size; off += sizeof(tmp)) {
-                    size_t chunk = (nv_bos[i].size - off) < sizeof(tmp) ? (size_t)(nv_bos[i].size - off) : sizeof(tmp);
-                    if (drm_gem_copy_out_off(handle, off, tmp, chunk) == 0)
-                        nv_pramin_write(nv_bos[i].vram_off + off, tmp, chunk);
-                }
-            }
-            return;
+    struct nv_bo *bo = nv_bo_find(handle);
+    if (!bo || bo->is_gart)
+        return; /* Zero-copy coherent sysmem DMA mapped directly in GPU VMM */
+    if (nv_bar1_va && bo->vram_off + bo->size <= nv_bar1_map_sz) {
+        drm_gem_copy_out(handle, (void *)(uintptr_t)(nv_bar1_va + bo->vram_off), (size_t)bo->size);
+    } else {
+        static uint8_t tmp[4096];
+        for (uint64_t off = 0; off < bo->size; off += sizeof(tmp)) {
+            size_t chunk = (bo->size - off) < sizeof(tmp) ? (size_t)(bo->size - off) : sizeof(tmp);
+            if (drm_gem_copy_out_off(handle, off, tmp, chunk) == 0)
+                nv_pramin_write(bo->vram_off + off, tmp, chunk);
         }
     }
 }
@@ -1687,48 +1704,48 @@ static void nv_bo_sync_from_vram(uint32_t handle)
 {
     if (nv_sim_mode || !nv_bar0)
         return;
-    for (int i = 0; i < NV_MAX_BOS; i++) {
-        if (nv_bos[i].used && nv_bos[i].handle == handle) {
-            if (nv_bos[i].is_gart)
-                return; /* Zero-copy coherent sysmem DMA mapped directly in GPU VMM */
-            if (nv_bar1_va && nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz) {
-                drm_gem_copy_in(handle, (const void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
-            } else {
-                static uint8_t tmp[4096];
-                for (uint64_t off = 0; off < nv_bos[i].size; off += sizeof(tmp)) {
-                    size_t chunk = (nv_bos[i].size - off) < sizeof(tmp) ? (size_t)(nv_bos[i].size - off) : sizeof(tmp);
-                    nv_pramin_read(nv_bos[i].vram_off + off, tmp, chunk);
-                    drm_gem_copy_in_off(handle, off, tmp, chunk);
-                }
-            }
-            return;
+    struct nv_bo *bo = nv_bo_find(handle);
+    if (!bo || bo->is_gart)
+        return; /* Zero-copy coherent sysmem DMA mapped directly in GPU VMM */
+    if (nv_bar1_va && bo->vram_off + bo->size <= nv_bar1_map_sz) {
+        drm_gem_copy_in(handle, (const void *)(uintptr_t)(nv_bar1_va + bo->vram_off), (size_t)bo->size);
+    } else {
+        static uint8_t tmp[4096];
+        for (uint64_t off = 0; off < bo->size; off += sizeof(tmp)) {
+            size_t chunk = (bo->size - off) < sizeof(tmp) ? (size_t)(bo->size - off) : sizeof(tmp);
+            nv_pramin_read(bo->vram_off + off, tmp, chunk);
+            drm_gem_copy_in_off(handle, off, tmp, chunk);
         }
     }
 }
 
 void nvidia_gem_mark_exported(uint32_t handle)
 {
-    for (int i = 0; i < NV_MAX_BOS; i++) {
-        if (nv_bos[i].used && nv_bos[i].handle == handle) {
-            nv_bos[i].exported = true;
-            nv_bo_sync_from_vram(handle);
-            return;
-        }
+    struct nv_bo *bo = nv_bo_find(handle);
+    if (!bo)
+        return;
+    if (!bo->exported) {
+        bo->exported = true;
+        nv_exported_cnt++;
     }
+    nv_bo_sync_from_vram(handle);
 }
 
 void nvidia_gem_close_notify(uint32_t handle)
 {
-    for (int i = 0; i < NV_MAX_BOS; i++) {
-        if (nv_bos[i].used && nv_bos[i].handle == handle) {
-            if (nv_bos[i].gpu_va && nv_bos[i].size)
-                nv_vmm_unmap_range(nv_bos[i].gpu_va, nv_bos[i].size);
-            if (nv_bos[i].vram_off && nv_bos[i].size)
-                nv_vram_free(nv_bos[i].vram_off, nv_bos[i].size);
-            nv_bos[i].used = false;
-            return;
-        }
-    }
+    struct nv_bo *bo = nv_bo_find(handle);
+    if (!bo)
+        return;
+    if (bo->exported && nv_exported_cnt > 0)
+        nv_exported_cnt--;
+    if (bo->gpu_va && bo->size)
+        nv_vmm_unmap_range(bo->gpu_va, bo->size);
+    if (bo->vram_off && bo->size)
+        nv_vram_free(bo->vram_off, bo->size);
+    bo->used = false;
+    bo->exported = false;
+    if (nv_bo_idx[handle & 4095U] == (uint16_t)((bo - nv_bos) + 1))
+        nv_bo_idx[handle & 4095U] = 0;
 }
 
 /* ---- Full Nouveau DRM IOCTL Surface (Classic + Modern Mesa 25 VM_BIND/EXEC) ---- */
@@ -2029,6 +2046,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_bos[slot].exported = false;
         nv_bos[slot].is_gart = is_gart;
         nv_bos[slot].handle = gem_h;
+        nv_bo_idx[gem_h & 4095U] = (uint16_t)(slot + 1);
         nv_bos[slot].size = sz;
         nv_bos[slot].vram_off = off;
         nv_bos[slot].gpu_va = gva;
@@ -2066,17 +2084,16 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         } info;
         if (!arg || !lx_ok(arg, sizeof(info), true)) return -14;
         memcpy(&info, (const void *)arg, sizeof(info));
-        for (int i = 0; i < NV_MAX_BOS; i++) {
-            if (nv_bos[i].used && nv_bos[i].handle == info.handle) {
-                info.domain = nv_bos[i].domain;
-                info.size = nv_bos[i].size;
-                info.offset = nv_bos[i].gpu_va;
-                info.map_handle = nv_bos[i].map_handle;
-                info.tile_mode = 0;
-                info.tile_flags = 0;
-                memcpy((void *)arg, &info, sizeof(info));
-                return 0;
-            }
+        struct nv_bo *ibo = nv_bo_find(info.handle);
+        if (ibo) {
+            info.domain = ibo->domain;
+            info.size = ibo->size;
+            info.offset = ibo->gpu_va;
+            info.map_handle = ibo->map_handle;
+            info.tile_mode = 0;
+            info.tile_flags = 0;
+            memcpy((void *)arg, &info, sizeof(info));
+            return 0;
         }
         return -2;
     }
@@ -2120,11 +2137,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 memcpy(&rbo, (const void *)rbp, sizeof(rbo));
                 memcpy(&tbo, (const void *)tbp, sizeof(tbo));
                 uint64_t tgva = 0; uint32_t tdom = 2;
-                for (int bi = 0; bi < NV_MAX_BOS; bi++) {
-                    if (nv_bos[bi].used && nv_bos[bi].handle == tbo.handle) {
-                        tgva = nv_bos[bi].gpu_va; tdom = nv_bos[bi].domain; break;
-                    }
-                }
+                struct nv_bo *tbo_ptr = nv_bo_find(tbo.handle);
+                if (tbo_ptr) { tgva = tbo_ptr->gpu_va; tdom = tbo_ptr->domain; }
                 uint64_t addr = tgva + rl.data;
                 uint32_t val = 0;
                 if (rl.flags & 1U) val = (uint32_t)addr;             /* LOW */
@@ -2191,21 +2205,22 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             nv_fence_seq++;
             nv_exec_submits++;
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
-            bool has_exported = false;
-            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
-                if (nv_bos[bi].used && nv_bos[bi].exported) { has_exported = true; break; }
-            }
-            if (has_exported && !nv_sim_mode && nv_rm_objects_ready && userd) {
-                /* Wait (bounded 50ms) for GPGet == GPPut and PGRAPH IDLE before reading VRAM -> shm */
-                for (int w = 0; w < 50; w++) {
-                    if (userd[0x88 >> 2] == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
-                        break;
-                    nv_delay_ms(1);
+            if (nv_exported_cnt > 0) {
+                if (!nv_sim_mode && nv_rm_objects_ready && userd) {
+                    /* Wait (bounded 50ms) for GPGet == GPPut and PGRAPH IDLE before reading VRAM -> shm */
+                    for (int w = 0; w < 50; w++) {
+                        if (userd[0x88 >> 2] == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
+                            break;
+                        nv_delay_ms(1);
+                    }
                 }
-            }
-            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
-                if (nv_bos[bi].used && nv_bos[bi].exported)
-                    nv_bo_sync_from_vram(nv_bos[bi].handle);
+                int left = nv_exported_cnt;
+                for (int bi = 0; bi < NV_MAX_BOS && left > 0; bi++) {
+                    if (nv_bos[bi].used && nv_bos[bi].exported) {
+                        nv_bo_sync_from_vram(nv_bos[bi].handle);
+                        left--;
+                    }
+                }
             }
         }
         pb.vram_available = nv_vram_usable_top - nv_vram_cursor;

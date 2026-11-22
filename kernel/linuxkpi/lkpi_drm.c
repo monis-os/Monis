@@ -44,6 +44,7 @@ struct drm_file_priv {
 static struct monis_drm_driver active_drv;
 static bool drm_ready = false;
 static struct drm_gem_obj gem_objs[MAX_GEM_OBJS];
+static uint16_t gem_idx[4096]; /* O(1) direct cache: (slot + 1) keyed by handle & 4095 */
 static struct drm_fb_obj  drm_fbs[MAX_DRM_FBS];
 static struct drm_syncobj drm_syncobjs[MAX_SYNCOBJS];
 static uint32_t next_handle = 1;
@@ -243,9 +244,20 @@ void drm_init(void)
 
 static struct drm_gem_obj *gem_find(uint32_t handle)
 {
-    for (int i = 0; i < MAX_GEM_OBJS; i++)
-        if (gem_objs[i].used && gem_objs[i].handle == handle)
+    if (!handle)
+        return NULL;
+    uint16_t cached = gem_idx[handle & 4095U];
+    if (cached && cached <= MAX_GEM_OBJS) {
+        struct drm_gem_obj *g = &gem_objs[cached - 1U];
+        if (g->used && g->handle == handle)
+            return g;
+    }
+    for (int i = 0; i < MAX_GEM_OBJS; i++) {
+        if (gem_objs[i].used && gem_objs[i].handle == handle) {
+            gem_idx[handle & 4095U] = (uint16_t)(i + 1);
             return &gem_objs[i];
+        }
+    }
     return NULL;
 }
 
