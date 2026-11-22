@@ -62,7 +62,7 @@ static int run_drm_selftest(void)
         printf("[PASS] NOUVEAU_CHANNEL_ALLOC id=%u\n", ch.channel);
     else { printf("[FAIL] NOUVEAU_CHANNEL_ALLOC\n"); fails++; }
 
-    /* 5. NOUVEAU_GEM_NEW (0x40) + NOUVEAU_GEM_INFO (0x44) + CPU_PREP/FINI + DRM_GEM_CLOSE (0x09) */
+    /* 5. NOUVEAU_GEM_NEW (0x40) + NOUVEAU_GEM_INFO (0x44) + PRIME_HANDLE_TO_FD (0x2D) + DRM_GEM_CLOSE (0x09) */
     struct {
         uint32_t handle, domain;
         uint64_t size, offset, map_handle;
@@ -72,12 +72,35 @@ static int run_drm_selftest(void)
     if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x40, sizeof bo), &bo) == 0 && bo.handle > 0) {
         struct { uint32_t handle, domain; uint64_t size, offset, map_handle; uint32_t tm, tf; } gi = { bo.handle, 0, 0, 0, 0, 0, 0 };
         int rc_info = NV_IOCTL(fd, DRM_IOWR(0x40 + 0x44, sizeof gi), &gi);
+        struct { uint32_t handle, flags; int32_t prime_fd; } pf = { bo.handle, 0, -1 };
+        int rc_prime = NV_IOCTL(fd, DRM_IOWR(0x2D, sizeof pf), &pf);
+        if (rc_prime == 0 && pf.prime_fd >= 0) {
+            printf("[PASS] DRM_PRIME_HANDLE_TO_FD dmabuf_fd=%d\n", pf.prime_fd);
+            close(pf.prime_fd);
+        } else { printf("[FAIL] DRM_PRIME_HANDLE_TO_FD rc=%d\n", rc_prime); fails++; }
         struct { uint32_t handle, pad; } gc = { bo.handle, 0 };
         int rc_close = NV_IOCTL(fd, DRM_IOWR(0x09, sizeof gc), &gc);
         if (rc_info == 0 && gi.map_handle == bo.map_handle && rc_close == 0)
             printf("[PASS] NOUVEAU_GEM_NEW + INFO + CLOSE handle=%u gpu_va=0x%llx\n", bo.handle, (unsigned long long)bo.offset);
         else { printf("[FAIL] GEM_INFO=%d GEM_CLOSE=%d\n", rc_info, rc_close); fails++; }
     } else { printf("[FAIL] NOUVEAU_GEM_NEW\n"); fails++; }
+
+    /* 7. DRM_NOUVEAU_NVIF (0x07) NV_DEVICE_V0_INFO */
+    struct {
+        uint8_t ver, type, pad[4], owner, route;
+        uint64_t token, object;
+        uint8_t mver, mthd, mpad[6];
+        uint8_t iver, plat;
+        uint16_t chipset;
+        uint8_t rev, family, ipad[2];
+        uint64_t ram_sz, ram_user;
+        char chip[16], name[64];
+    } nvif;
+    memset(&nvif, 0, sizeof nvif);
+    nvif.type = 0x04; nvif.owner = 0xff; nvif.mthd = 0x00;
+    if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x07, sizeof nvif), &nvif) == 0 && nvif.chipset > 0)
+        printf("[PASS] NOUVEAU_NVIF(DEVICE_INFO) chip=0x%x family=0x%x %s\n", nvif.chipset, nvif.family, nvif.name);
+    else { printf("[FAIL] NOUVEAU_NVIF(DEVICE_INFO)\n"); fails++; }
 
     /* 6. DRM_IOCTL_SYNCOBJ_CREATE (0xBF) + SIGNAL (0xC5) + WAIT (0xC3) + DESTROY (0xC0) */
     struct { uint32_t handle, flags; } sc = { 0, 1 };

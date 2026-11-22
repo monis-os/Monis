@@ -293,6 +293,14 @@ int drm_gem_copy_in(uint32_t handle, const void *src, size_t max_len)
     return (shm_write(g->shm, 0, src, n) >= 0) ? 0 : -EIO;
 }
 
+int drm_gem_write32(uint32_t handle, uint64_t off, uint32_t val)
+{
+    struct drm_gem_obj *g = gem_find(handle);
+    if (!g || !g->shm || off + 4 > g->size)
+        return -ENOENT;
+    return (shm_write(g->shm, off, &val, 4) == 4) ? 0 : -EIO;
+}
+
 static void drm_release(struct file *f)
 {
     if (f && f->priv) {

@@ -1681,6 +1681,35 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             uint32_t presumed_valid, presumed_domain;
             uint64_t presumed_offset;
         } bo_ent;
+        /* Apply pushbuf relocs (NOUVEAU_GEM_RELOC_LOW / HIGH / OR) before BAR1 sync */
+        if (pb.nr_relocs && pb.relocs && pb.buffers) {
+            struct { uint32_t reloc_bo_index, reloc_bo_offset, bo_index, flags, data, vor, tor; } rl;
+            uint32_t nrel = pb.nr_relocs > 256 ? 256 : pb.nr_relocs;
+            for (uint32_t r = 0; r < nrel; r++) {
+                uint64_t rp = pb.relocs + (uint64_t)r * sizeof(rl);
+                if (!lx_ok(rp, sizeof(rl), false)) break;
+                memcpy(&rl, (const void *)rp, sizeof(rl));
+                if (rl.reloc_bo_index >= pb.nr_buffers || rl.bo_index >= pb.nr_buffers) continue;
+                uint64_t rbp = pb.buffers + (uint64_t)rl.reloc_bo_index * sizeof(bo_ent);
+                uint64_t tbp = pb.buffers + (uint64_t)rl.bo_index * sizeof(bo_ent);
+                if (!lx_ok(rbp, sizeof(bo_ent), false) || !lx_ok(tbp, sizeof(bo_ent), false)) continue;
+                typeof(bo_ent) rbo, tbo;
+                memcpy(&rbo, (const void *)rbp, sizeof(rbo));
+                memcpy(&tbo, (const void *)tbp, sizeof(tbo));
+                uint64_t tgva = 0; uint32_t tdom = 2;
+                for (int bi = 0; bi < NV_MAX_BOS; bi++) {
+                    if (nv_bos[bi].used && nv_bos[bi].handle == tbo.handle) {
+                        tgva = nv_bos[bi].gpu_va; tdom = nv_bos[bi].domain; break;
+                    }
+                }
+                uint64_t addr = tgva + rl.data;
+                uint32_t val = 0;
+                if (rl.flags & 1U) val = (uint32_t)addr;             /* LOW */
+                else if (rl.flags & 2U) val = (uint32_t)(addr >> 32);/* HIGH */
+                if (rl.flags & 4U) val |= (tdom & 2U) ? rl.vor : rl.tor; /* OR */
+                drm_gem_write32(rbo.handle, rl.reloc_bo_offset, val);
+            }
+        }
         /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs */
         uint32_t nbufs = pb.nr_buffers > 256 ? 256 : pb.nr_buffers;
         for (uint32_t b = 0; b < nbufs; b++) {
