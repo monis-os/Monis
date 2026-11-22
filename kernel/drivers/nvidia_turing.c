@@ -252,6 +252,7 @@ static void nv_delay_ms(uint32_t ms)
         __asm__ volatile("pause");
 }
 
+static uint64_t nv_vram_in_use;
 static void nv_publish_proc(void)
 {
     static char buf[1792];
@@ -285,7 +286,7 @@ static void nv_publish_proc(void)
         (unsigned long)nv_bar1_pa, (unsigned long)(nv_bar1_sz >> 20), (unsigned long)(nv_bar1_map_sz >> 20),
         (unsigned long)nv_bar2_pa, (unsigned long)(nv_bar2_sz >> 20), (unsigned long)(nv_bar2_map_sz >> 20),
         (unsigned long)(nv_vram_bytes >> 20), (unsigned long)(nv_vram_usable_top >> 20),
-        (unsigned long)(nv_vram_cursor >> 20),
+        (unsigned long)(nv_vram_in_use >> 20),
         temp_c, pgraph_busy ? "BUSY" : "IDLE",
         nv_wpr2_lo, nv_wpr2_hi, nv_pre_wpr2_lo, nv_pre_wpr2_hi, nv_fwsec_ok ? 1 : 0,
         nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
@@ -383,14 +384,13 @@ static void nv_pramin_write(uint64_t vram_addr, const void *src, size_t len)
     }
 }
 
-#define NV_MAX_FREE_EXTENTS 128
+#define NV_MAX_FREE_EXTENTS 1024
 struct nv_vram_extent {
     uint64_t off;
     uint64_t size;
 };
 static struct nv_vram_extent nv_free_list[NV_MAX_FREE_EXTENTS];
 static int nv_free_count;
-static uint64_t nv_vram_in_use;
 
 static uint64_t nv_vram_alloc(uint64_t size, uint64_t align)
 {
@@ -433,6 +433,23 @@ static void nv_vram_free(uint64_t off, uint64_t size)
     size = ALIGN_UP(size, 4096);
     if (nv_vram_in_use >= size)
         nv_vram_in_use -= size;
+    /* Reclaim directly from top cursor if freeing the tail extent */
+    if (off + size == nv_vram_cursor) {
+        nv_vram_cursor = off;
+        bool shrunk = true;
+        while (shrunk) {
+            shrunk = false;
+            for (int i = 0; i < nv_free_count; i++) {
+                if (nv_free_list[i].off + nv_free_list[i].size == nv_vram_cursor) {
+                    nv_vram_cursor = nv_free_list[i].off;
+                    nv_free_list[i] = nv_free_list[--nv_free_count];
+                    shrunk = true;
+                    break;
+                }
+            }
+        }
+        return;
+    }
     /* Coalesce with adjacent free extent if possible */
     for (int i = 0; i < nv_free_count; i++) {
         if (nv_free_list[i].off + nv_free_list[i].size == off) {
@@ -1826,7 +1843,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         else if (p.param == 16) p.value = 1;                 /* HAS_PAGEFLIP */
         else if (p.param == 17) p.value = 64;                /* EXEC_PUSH_MAX */
         else if (p.param == 18) p.value = nv_bar1_map_sz ? nv_bar1_map_sz : (256ULL << 20); /* VRAM_BAR_SIZE */
-        else if (p.param == 19) p.value = nv_vram_cursor;    /* VRAM_USED */
+        else if (p.param == 19) p.value = nv_vram_in_use;    /* VRAM_USED */
         else if (p.param == 20) p.value = 1;                 /* HAS_VMA_TILEMODE */
         else p.value = 1;
         memcpy((void *)arg, &p, sizeof(p));
