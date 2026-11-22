@@ -293,30 +293,94 @@ struct gsp_packed_registry_table {
     uint32_t num_entries;
 } __attribute__((packed));
 
-/* Exact 535.113.01 GSP_SET_SYSTEM_INFO payload (PCI/BAR/Bus topology) */
+/* Exact 535.113.01 GSP_SET_SYSTEM_INFO payload (gsp_static_config.h, natural C alignment) */
+struct gsp_bus_info {
+    uint16_t device_id;
+    uint16_t vendor_id;
+    uint16_t subdevice_id;
+    uint16_t subvendor_id;
+    uint8_t  revision_id;
+};
+
+struct gsp_dod_method_data {
+    uint32_t status;
+    uint32_t acpi_id_list_len;
+    uint32_t acpi_id_list[16];
+};
+
+struct gsp_jt_method_data {
+    uint32_t status;
+    uint32_t jt_caps;
+    uint16_t jt_rev_id;
+    uint8_t  b_sbios_caps;
+};
+
+struct gsp_mux_method_elem {
+    uint32_t acpi_id;
+    uint32_t mode;
+    uint32_t status;
+};
+
+struct gsp_mux_method_data {
+    uint32_t table_len;
+    struct gsp_mux_method_elem acpi_id_mux_mode_table[16];
+    struct gsp_mux_method_elem acpi_id_mux_part_table[16];
+};
+
+struct gsp_caps_method_data {
+    uint32_t status;
+    uint32_t optimus_caps;
+};
+
+struct gsp_acpi_method_data {
+    uint8_t  b_valid;
+    struct gsp_dod_method_data  dod_method_data;
+    struct gsp_jt_method_data   jt_method_data;
+    struct gsp_mux_method_data  mux_method_data;
+    struct gsp_caps_method_data caps_method_data;
+};
+
+struct gsp_vf_info {
+    uint32_t total_vfs;
+    uint32_t first_vf_offset;
+    uint64_t first_vf_bar0_addr;
+    uint64_t first_vf_bar1_addr;
+    uint64_t first_vf_bar2_addr;
+    uint8_t  b_64bit_bar0;
+    uint8_t  b_64bit_bar1;
+    uint8_t  b_64bit_bar2;
+};
+
 struct gsp_system_info {
     uint64_t gpu_phys_addr;
     uint64_t gpu_phys_fb_addr;
     uint64_t gpu_phys_inst_addr;
     uint64_t nv_domain_bus_device_func;
     uint64_t sim_access_buf_phys_addr;
-    uint64_t notify_op_shared_surface_phys_addr;
     uint64_t pcie_atomics_op_mask;
     uint64_t console_mem_size;
     uint64_t max_user_va;
     uint32_t pci_config_mirror_base;
     uint32_t pci_config_mirror_size;
-    uint32_t pci_vendor_id;
-    uint32_t pci_device_id;
-    uint32_t pci_sub_vendor_id;
-    uint32_t pci_sub_device_id;
-    uint8_t  b_is_primary;
-    uint8_t  b_is_mnoc_supported;
-    uint8_t  b_is_soc_gpu;
-    uint8_t  b_is_display_enabled;
-    uint32_t pad0;
-    uint64_t reserved[8];
-} __attribute__((packed));
+    uint8_t  oor_arch;
+    uint64_t cl_pdb_properties;
+    uint32_t chipset;
+    uint8_t  b_gpu_behind_bridge;
+    uint8_t  b_mnoc_available;
+    uint8_t  b_upstream_l0s_unsupported;
+    uint8_t  b_upstream_l1_unsupported;
+    uint8_t  b_upstream_l1_por_supported;
+    uint8_t  b_upstream_l1_por_mobile_only;
+    uint8_t  upstream_address_valid;
+    struct gsp_bus_info fhb_bus_info;
+    struct gsp_bus_info chipset_id_info;
+    struct gsp_acpi_method_data acpi_method_data;
+    uint32_t hypervisor_type;
+    uint8_t  b_is_passthru;
+    uint64_t sys_timer_offset_ns;
+    struct gsp_vf_info gsp_vf_info;
+};
+_Static_assert(sizeof(struct gsp_system_info) == 664, "GspSystemInfo must be exact 664 bytes (535.113.01 MIT ABI)");
 
 /* ---- GSP-RM 535.113.01 Lockless RPC Queue Structures ---- */
 #define GSP_MSG_HDR_MAGIC                0x43505256U /* 'VRPC' */

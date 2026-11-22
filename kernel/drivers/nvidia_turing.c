@@ -1055,8 +1055,11 @@ void nvidia_turing_post_payload_init(void)
     uint64_t bl_pa  = pmm_alloc_contig((bl_sz + 4095U) / 4096U);
     nv_wpr_meta_pa  = pmm_alloc_zero();
     nv_libos_pa     = pmm_alloc_zero();
-    nv_cmdq_pa      = pmm_alloc_contig(GSP_QUEUE_PAGES);
-    nv_msgq_pa      = pmm_alloc_contig(GSP_QUEUE_PAGES);
+    /* Exact 535.113.01 shared message queue layout: Page 0 = PTE table, then CMDQ (64p), then MSGQ (64p) */
+    const uint32_t shared_pages = 1U + GSP_QUEUE_PAGES * 2U;
+    uint64_t nv_sharedq_pa = pmm_alloc_contig(shared_pages);
+    nv_cmdq_pa      = nv_sharedq_pa ? (nv_sharedq_pa + GSP_PAGE_SIZE) : 0;
+    nv_msgq_pa      = nv_sharedq_pa ? (nv_cmdq_pa + (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE) : 0;
     nv_loginit_pa   = pmm_alloc_contig(16); /* 64 KiB LOGINIT */
     nv_logintr_pa   = pmm_alloc_contig(16); /* 64 KiB LOGINTR */
     nv_logrm_pa     = pmm_alloc_contig(16); /* 64 KiB LOGRM */
@@ -1064,7 +1067,7 @@ void nvidia_turing_post_payload_init(void)
     if (nv_fence_pa)
         nv_fence_va = (volatile uint32_t *)P2V(nv_fence_pa);
 
-    if (!r3_pa || !sig_pa || !bl_pa || !nv_wpr_meta_pa || !nv_libos_pa || !nv_cmdq_pa || !nv_msgq_pa ||
+    if (!r3_pa || !sig_pa || !bl_pa || !nv_wpr_meta_pa || !nv_libos_pa || !nv_sharedq_pa ||
         !nv_loginit_pa || !nv_logintr_pa || !nv_logrm_pa) {
         ksnprintf(nv_status_msg, sizeof(nv_status_msg), "GSP DMA allocation failed (OOM)");
         boot_warn("NVIDIA: %s", nv_status_msg);
@@ -1080,10 +1083,12 @@ void nvidia_turing_post_payload_init(void)
     const struct nvfw_bl_desc *bl_desc = (const struct nvfw_bl_desc *)(bl + bl_bh->header_offset);
     memcpy(P2V(bl_pa), bl + bl_bh->data_offset, bl_bh->data_size);
 
+    memset(P2V(nv_sharedq_pa), 0, (size_t)shared_pages * GSP_PAGE_SIZE);
+    uint64_t *q_pte = (uint64_t *)P2V(nv_sharedq_pa);
+    for (uint32_t i = 0; i < shared_pages; i++)
+        q_pte[i] = nv_sharedq_pa + (uint64_t)i * GSP_PAGE_SIZE;
     nv_cmdq_va = (uint8_t *)P2V(nv_cmdq_pa);
     nv_msgq_va = (uint8_t *)P2V(nv_msgq_pa);
-    memset(nv_cmdq_va, 0, (size_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE);
-    memset(nv_msgq_va, 0, (size_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE);
 
     uint64_t fb_top      = nv_vram_bytes;
     uint64_t vga_ws_sz   = 0x20000ULL;
@@ -1183,10 +1188,10 @@ void nvidia_turing_post_payload_init(void)
     uint64_t rmargs_pa = pmm_alloc_zero();
     if (rmargs_pa) {
         struct gsp_arguments_cached *ra = (struct gsp_arguments_cached *)P2V(rmargs_pa);
-        ra->msgq_init.shared_mem_phys_addr = nv_cmdq_pa;
-        ra->msgq_init.page_table_entry_count = GSP_QUEUE_PAGES * 2U;
-        ra->msgq_init.cmd_queue_offset = 0;
-        ra->msgq_init.stat_queue_offset = (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
+        ra->msgq_init.shared_mem_phys_addr = nv_sharedq_pa;
+        ra->msgq_init.page_table_entry_count = shared_pages;
+        ra->msgq_init.cmd_queue_offset = GSP_PAGE_SIZE;
+        ra->msgq_init.stat_queue_offset = GSP_PAGE_SIZE + (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE;
         nv_libos_va[6].id8  = 0x524D415247530000ULL; /* 'RMARGS' */
         nv_libos_va[6].pa   = rmargs_pa;
         nv_libos_va[6].size = 4096ULL;
@@ -1212,10 +1217,10 @@ void nvidia_turing_post_payload_init(void)
         si.max_user_va = 0x100000000000ULL;
         si.pci_config_mirror_base = 0x88000U;
         si.pci_config_mirror_size = 0x1000U;
-        si.pci_vendor_id = nv_pdev.vendor;
-        si.pci_device_id = nv_pdev.device;
-        si.b_is_primary = 0;
-        si.b_is_display_enabled = 1;
+        si.fhb_bus_info.vendor_id = 0x8086;
+        si.fhb_bus_info.device_id = 0x9B64;
+        si.chipset_id_info.vendor_id = nv_pdev.vendor;
+        si.chipset_id_info.device_id = nv_pdev.device;
         nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
 
         /* Mandatory 2nd boot RPC: SET_REGISTRY (packed registry table required before GSP_INIT_DONE!) */
@@ -1269,23 +1274,28 @@ void nvidia_gem_close_notify(uint32_t handle)
 /* ---- Full Nouveau DRM IOCTL Surface (Classic + Modern Mesa 25 VM_BIND/EXEC) ---- */
 static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
 {
+    if (nv_sim_mode)
+        kprintf("[nv-sim] drm_ioctl nr=0x%02x\n", nr);
     switch (nr) {
-    case 0x00: { /* NOUVEAU_GETPARAM */
+    case 0x00: { /* NOUVEAU_GETPARAM (exact Linux nouveau_drm.h ABI) */
         struct { uint64_t param, value; } p;
         if (!arg || !lx_ok(arg, sizeof(p), true)) return -14;
         memcpy(&p, (const void *)arg, sizeof(p));
-        if (p.param == 3) p.value = 0x12000000ULL;           /* PCI_VENDOR / DEVICE */
+        if (p.param == 3) p.value = nv_pdev.vendor ? nv_pdev.vendor : 0x10DEULL; /* PCI_VENDOR */
         else if (p.param == 4) p.value = nv_pdev.device;     /* PCI_DEVICE */
         else if (p.param == 5) p.value = 2;                  /* BUS_TYPE = PCIE */
-        else if (p.param == 6) p.value = nv_vram_usable_top; /* FB_SIZE */
-        else if (p.param == 7) p.value = 256ULL << 20;       /* AGP_SIZE */
+        else if (p.param == 8) p.value = nv_vram_usable_top; /* FB_SIZE */
+        else if (p.param == 9) p.value = 256ULL << 20;       /* AGP_SIZE */
         else if (p.param == 11) p.value = nv_chipset_id;     /* CHIPSET_ID */
-        else if (p.param == 12) p.value = nv_vram_usable_top;
-        else if (p.param == 13) p.value = 256ULL << 20;
+        else if (p.param == 12) p.value = 0;                 /* VM_VRAM_BASE */
+        else if (p.param == 13) p.value = 0x00000101ULL;     /* GRAPH_UNITS */
         else if (p.param == 14) p.value = nv_read_ptimer();  /* PTIMER_TIME */
         else if (p.param == 15) p.value = 1;                 /* HAS_BO_USAGE */
         else if (p.param == 16) p.value = 1;                 /* HAS_PAGEFLIP */
-        else if (p.param == 17) p.value = 16;                /* EXEC_PUSH_MAX */
+        else if (p.param == 17) p.value = 64;                /* EXEC_PUSH_MAX */
+        else if (p.param == 18) p.value = nv_bar1_map_sz ? nv_bar1_map_sz : (256ULL << 20); /* VRAM_BAR_SIZE */
+        else if (p.param == 19) p.value = nv_vram_cursor;    /* VRAM_USED */
+        else if (p.param == 20) p.value = 1;                 /* HAS_VMA_TILEMODE */
         else p.value = 1;
         memcpy((void *)arg, &p, sizeof(p));
         return 0;
@@ -1294,13 +1304,13 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_vmm_init();
         return 0;
     }
-    case 0x11: { /* DRM_NOUVEAU_VM_BIND (Mesa 25 modern GPU VA bind/unbind) */
+    case 0x11: { /* DRM_NOUVEAU_VM_BIND (exact Linux drm_nouveau_vm_bind / _op ABI) */
         struct {
-            uint32_t op_count, flags;
-            uint64_t op_ptr;
+            uint32_t op_count, flags, wait_count, sig_count;
+            uint64_t wait_ptr, sig_ptr, op_ptr;
         } req;
         struct {
-            uint32_t op, handle, flags, pad;
+            uint32_t op, flags, handle, pad;
             uint64_t addr, bo_offset, range;
         } op;
         if (!arg || !lx_ok(arg, sizeof(req), false)) return -14;
@@ -1311,7 +1321,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             if (!req.op_ptr || !lx_ok(req.op_ptr + (uint64_t)k * sizeof(op), sizeof(op), false))
                 break;
             memcpy(&op, (const void *)(req.op_ptr + (uint64_t)k * sizeof(op)), sizeof(op));
-            if (op.op == 0) { /* MAP */
+            if (op.op == 0) { /* DRM_NOUVEAU_VM_BIND_OP_MAP */
                 for (int i = 0; i < NV_MAX_BOS; i++) {
                     if (nv_bos[i].used && nv_bos[i].handle == op.handle) {
                         uint64_t sz = op.range ? op.range : nv_bos[i].size;
@@ -1319,17 +1329,21 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         break;
                     }
                 }
-            } else if (op.op == 1 && op.range) { /* UNMAP */
+            } else if (op.op == 1 && op.range) { /* DRM_NOUVEAU_VM_BIND_OP_UNMAP */
                 nv_vmm_unmap_range(op.addr, op.range);
             }
         }
         return 0;
     }
-    case 0x12: { /* DRM_NOUVEAU_EXEC (Mesa 25 modern GPFIFO submit) */
+    case 0x12: { /* DRM_NOUVEAU_EXEC (exact Linux drm_nouveau_exec / _push ABI) */
         struct {
             uint32_t channel, push_count, wait_count, sig_count;
-            uint64_t push_ptr, wait_ptr, sig_ptr;
+            uint64_t wait_ptr, sig_ptr, push_ptr;
         } ex;
+        struct {
+            uint64_t va;
+            uint32_t va_len, flags;
+        } ep;
         if (!arg || !lx_ok(arg, sizeof(ex), false)) return -14;
         memcpy(&ex, (const void *)arg, sizeof(ex));
         for (int i = 0; i < NV_MAX_CHANNELS; i++) {
@@ -1337,10 +1351,19 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 struct nv_channel *ch = &nv_channels[i];
                 if (ch->gpfifo_entries && nv_bar1_va &&
                     ch->gpfifo_vram_off + (uint64_t)ch->gpfifo_entries * 8ULL <= nv_bar1_map_sz) {
-                    uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                     volatile uint64_t *gp = (volatile uint64_t *)(nv_bar1_va + ch->gpfifo_vram_off);
-                    gp[put] = ((uint64_t)ex.push_count << 42) | 0x201ULL;
-                    ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
+                    uint32_t np = ex.push_count > 64 ? 64 : ex.push_count;
+                    for (uint32_t k = 0; k < np; k++) {
+                        uint64_t gva = 0, len_dw = 0;
+                        if (ex.push_ptr && lx_ok(ex.push_ptr + (uint64_t)k * sizeof(ep), sizeof(ep), false)) {
+                            memcpy(&ep, (const void *)(ex.push_ptr + (uint64_t)k * sizeof(ep)), sizeof(ep));
+                            gva = ep.va;
+                            len_dw = ep.va_len >> 2;
+                        }
+                        uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
+                        gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
+                        ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
+                    }
                     if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
                         volatile uint32_t *userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
                         userd[0x8C >> 2] = ch->gpfifo_put;
@@ -1355,11 +1378,12 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         }
         return 0;
     }
-    case 0x40: { /* NOUVEAU_GEM_NEW */
+    case 0x40: { /* DRM_NOUVEAU_GEM_NEW (exact 48-byte Linux drm_nouveau_gem_new ABI) */
         struct {
-            uint64_t size;
-            uint32_t channel_hint, align, handle, domain;
-            uint64_t offset;
+            uint32_t handle, domain;
+            uint64_t size, offset, map_handle;
+            uint32_t tile_mode, tile_flags;
+            uint32_t channel_hint, align;
         } req;
         if (!arg || !lx_ok(arg, sizeof(req), true)) return -14;
         memcpy(&req, (const void *)arg, sizeof(req));
@@ -1386,12 +1410,22 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_bos[slot].map_handle = (uint64_t)gem_h << 12;
         nv_bos[slot].domain = req.domain ? req.domain : 2;
         req.handle = nv_bos[slot].handle;
+        req.domain = nv_bos[slot].domain;
+        req.size = nv_bos[slot].size;
         req.offset = gva;
+        req.map_handle = nv_bos[slot].map_handle;
         memcpy((void *)arg, &req, sizeof(req));
         return 0;
     }
-    case 0x42: { /* NOUVEAU_GEM_INFO */
-        struct { uint32_t handle, domain; uint64_t size, offset, map_handle; } info;
+    case 0x42: /* DRM_NOUVEAU_GEM_CPU_PREP */
+    case 0x43: /* DRM_NOUVEAU_GEM_CPU_FINI */
+        return 0;
+    case 0x44: { /* DRM_NOUVEAU_GEM_INFO (exact 40-byte Linux drm_nouveau_gem_info ABI) */
+        struct {
+            uint32_t handle, domain;
+            uint64_t size, offset, map_handle;
+            uint32_t tile_mode, tile_flags;
+        } info;
         if (!arg || !lx_ok(arg, sizeof(info), true)) return -14;
         memcpy(&info, (const void *)arg, sizeof(info));
         for (int i = 0; i < NV_MAX_BOS; i++) {
@@ -1400,6 +1434,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 info.size = nv_bos[i].size;
                 info.offset = nv_bos[i].gpu_va;
                 info.map_handle = nv_bos[i].map_handle;
+                info.tile_mode = 0;
+                info.tile_flags = 0;
                 memcpy((void *)arg, &info, sizeof(info));
                 return 0;
             }
@@ -1464,9 +1500,6 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         memcpy((void *)arg, &pb, sizeof(pb));
         return 0;
     }
-    case 0x43:
-    case 0x44:
-        return 0;
     case 0x02: { /* NOUVEAU_CHANNEL_ALLOC */
         struct { uint32_t fb_ctxdma_handle, tt_ctxdma_handle, channel, pushbuf_domains; } ch;
         if (!arg || !lx_ok(arg, sizeof(ch), true)) return -14;

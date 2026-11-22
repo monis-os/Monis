@@ -62,14 +62,21 @@ static int run_drm_selftest(void)
         printf("[PASS] NOUVEAU_CHANNEL_ALLOC id=%u\n", ch.channel);
     else { printf("[FAIL] NOUVEAU_CHANNEL_ALLOC\n"); fails++; }
 
-    /* 5. NOUVEAU_GEM_NEW (0x40) + NOUVEAU_GEM_INFO (0x42) + DRM_GEM_CLOSE (0x09) */
-    struct { uint64_t size; uint32_t hint, align, handle, domain; uint64_t offset; } bo = { 65536, ch.channel, 4096, 0, 2, 0 };
+    /* 5. NOUVEAU_GEM_NEW (0x40) + NOUVEAU_GEM_INFO (0x44) + CPU_PREP/FINI + DRM_GEM_CLOSE (0x09) */
+    struct {
+        uint32_t handle, domain;
+        uint64_t size, offset, map_handle;
+        uint32_t tile_mode, tile_flags;
+        uint32_t hint, align;
+    } bo = { 0, 2, 65536, 0, 0, 0, 0, ch.channel, 4096 };
     if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x40, sizeof bo), &bo) == 0 && bo.handle > 0) {
+        struct { uint32_t handle, domain; uint64_t size, offset, map_handle; uint32_t tm, tf; } gi = { bo.handle, 0, 0, 0, 0, 0, 0 };
+        int rc_info = NV_IOCTL(fd, DRM_IOWR(0x40 + 0x44, sizeof gi), &gi);
         struct { uint32_t handle, pad; } gc = { bo.handle, 0 };
         int rc_close = NV_IOCTL(fd, DRM_IOWR(0x09, sizeof gc), &gc);
-        if (rc_close == 0)
-            printf("[PASS] NOUVEAU_GEM_NEW + GEM_CLOSE handle=%u gpu_va=0x%llx\n", bo.handle, (unsigned long long)bo.offset);
-        else { printf("[FAIL] DRM_GEM_CLOSE rc=%d\n", rc_close); fails++; }
+        if (rc_info == 0 && gi.map_handle == bo.map_handle && rc_close == 0)
+            printf("[PASS] NOUVEAU_GEM_NEW + INFO + CLOSE handle=%u gpu_va=0x%llx\n", bo.handle, (unsigned long long)bo.offset);
+        else { printf("[FAIL] GEM_INFO=%d GEM_CLOSE=%d\n", rc_info, rc_close); fails++; }
     } else { printf("[FAIL] NOUVEAU_GEM_NEW\n"); fails++; }
 
     /* 6. DRM_IOCTL_SYNCOBJ_CREATE (0xBF) + SIGNAL (0xC5) + WAIT (0xC3) + DESTROY (0xC0) */

@@ -759,14 +759,9 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
             uint32_t drv_nr = nr - 0x40;
             if (active_drv.drv_ioctl) {
                 int64_t rc = active_drv.drv_ioctl(drv_nr, arg);
-                if (rc == 0 && drv_nr == 0x42 && arg && lx_ok(arg, 4, false)) {
+                if (rc == 0 && (drv_nr == 0x40 || drv_nr == 0x44) && arg && lx_ok(arg, 4, false)) {
                     uint32_t h = 0;
                     memcpy(&h, (const void *)arg, 4);
-                    if (gem_find(h))
-                        fp->last_map_handle = h;
-                } else if (rc == 0 && drv_nr == 0x40 && arg && lx_ok(arg, 24, false)) {
-                    uint32_t h = 0;
-                    memcpy(&h, (const void *)((const uint8_t *)arg + 16), 4);
                     if (gem_find(h))
                         fp->last_map_handle = h;
                 }
