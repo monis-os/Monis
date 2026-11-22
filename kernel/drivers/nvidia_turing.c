@@ -1731,6 +1731,40 @@ void nvidia_gem_mark_exported(uint32_t handle)
     nv_bo_sync_from_vram(handle);
 }
 
+void nvidia_gem_import_notify(uint32_t handle, uint64_t size)
+{
+    if (!nv_present || !handle || nv_bo_find(handle))
+        return;
+    int slot = -1;
+    for (int i = 0; i < NV_MAX_BOS; i++) {
+        if (!nv_bos[i].used) { slot = i; break; }
+    }
+    if (slot < 0)
+        return;
+    uint64_t sz = ALIGN_UP(size ? size : 4096ULL, 4096ULL);
+    uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, 65536ULL);
+    nv_gpu_va_cursor = gva + sz;
+    if (nv_vmm_pd3_pa) {
+        uint64_t np = sz >> 12;
+        for (uint64_t pg = 0; pg < np; pg++) {
+            uint64_t pa = drm_gem_page_pa(handle, pg);
+            if (pa) nv_vmm_map_4k(gva + pg * 4096ULL, pa, true);
+        }
+        nv_vm_bindings++;
+    }
+    nv_bos[slot].used = true;
+    nv_bos[slot].exported = true;
+    nv_bos[slot].is_gart = true;
+    nv_bos[slot].handle = handle;
+    nv_bos[slot].size = sz;
+    nv_bos[slot].vram_off = 0;
+    nv_bos[slot].gpu_va = gva;
+    nv_bos[slot].map_handle = (uint64_t)handle << 12;
+    nv_bos[slot].domain = 4U; /* NOUVEAU_GEM_DOMAIN_GART (zero-copy coherent sysmem) */
+    nv_bo_idx[handle & 4095U] = (uint16_t)(slot + 1);
+    nv_exported_cnt++;
+}
+
 void nvidia_gem_close_notify(uint32_t handle)
 {
     struct nv_bo *bo = nv_bo_find(handle);

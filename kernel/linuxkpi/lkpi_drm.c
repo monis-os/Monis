@@ -823,6 +823,9 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         gem_objs[slot].handle = next_handle++;
         gem_objs[slot].size = shm->size;
         gem_objs[slot].shm = shm;
+        gem_idx[gem_objs[slot].handle & 4095U] = (uint16_t)(slot + 1);
+        extern void nvidia_gem_import_notify(uint32_t handle, uint64_t size);
+        nvidia_gem_import_notify(gem_objs[slot].handle, shm->size);
         ph.handle = gem_objs[slot].handle;
         memcpy((void *)arg, &ph, sizeof(ph));
         drm_publish();

@@ -76,6 +76,17 @@ static int run_drm_selftest(FILE *out)
         int rc_prime = NV_IOCTL(fd, DRM_IOWR(0x2D, sizeof pf), &pf);
         if (rc_prime == 0 && pf.prime_fd >= 0) {
             fprintf(out, "[PASS] DRM_PRIME_HANDLE_TO_FD dmabuf_fd=%d\n", pf.prime_fd);
+            struct { uint32_t handle, flags; int32_t prime_fd; } imp = { 0, 0, pf.prime_fd };
+            int rc_imp = NV_IOCTL(fd, DRM_IOWR(0x2E, sizeof imp), &imp);
+            if (rc_imp == 0 && imp.handle > 0) {
+                struct { uint32_t handle, domain; uint64_t size, offset, map_handle; uint32_t tm, tf; } igi = { imp.handle, 0, 0, 0, 0, 0, 0 };
+                int rc_igi = NV_IOCTL(fd, DRM_IOWR(0x40 + 0x44, sizeof igi), &igi);
+                struct { uint32_t handle, pad; } igc = { imp.handle, 0 };
+                NV_IOCTL(fd, DRM_IOWR(0x09, sizeof igc), &igc);
+                if (rc_igi == 0 && igi.size >= 65536)
+                    fprintf(out, "[PASS] DRM_PRIME_FD_TO_HANDLE + GEM_INFO imp_handle=%u gpu_va=0x%llx\n", imp.handle, (unsigned long long)igi.offset);
+                else { fprintf(out, "[FAIL] PRIME_FD_TO_HANDLE GEM_INFO rc=%d\n", rc_igi); fails++; }
+            } else { fprintf(out, "[FAIL] DRM_PRIME_FD_TO_HANDLE rc=%d\n", rc_imp); fails++; }
             close(pf.prime_fd);
         } else { fprintf(out, "[FAIL] DRM_PRIME_HANDLE_TO_FD rc=%d\n", rc_prime); fails++; }
         struct { uint32_t handle, pad; } gc = { bo.handle, 0 };
