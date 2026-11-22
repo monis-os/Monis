@@ -2403,6 +2403,23 @@ static int nv_flush_fb(uint32_t width, uint32_t height, uint32_t pitch, struct s
     return 0;
 }
 
+void nvidia_turing_shutdown(void)
+{
+    if (!nv_present || nv_sim_mode || !nv_bar0 || !nv_gsp_init_done)
+        return;
+    /* Clean GSP-RM unload (UNLOADING_GUEST_DRIVER=47) so warm reboot back to Windows never hits Error 43 */
+    uint32_t unload_req[3] = { 0, 0, 0 }; /* bInPMTransition=0, bGc6Entering=0, newLevel=0 */
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_UNLOADING_GUEST_DRIVER, unload_req, sizeof(unload_req));
+    for (int i = 0; i < 250; i++) {
+        if (nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0) & 0x80000000U)
+            break;
+        nv_delay_ms(2);
+    }
+    nv_flcn_reset(NV_PGSP_BASE);
+    nv_gsp_init_done = false;
+    nv_rm_objects_ready = false;
+}
+
 int nvidia_turing_init(void)
 {
     const struct pci_info *pi = NULL;

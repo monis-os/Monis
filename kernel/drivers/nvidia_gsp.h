@@ -472,6 +472,7 @@ struct gsp_rpc_header {
 } __attribute__((packed));
 
 /* Exact GSP-RM 535.113.01 Boot RPC Function / Event IDs (rpc_global_enums.h) */
+#define NV_VGPU_MSG_FUNCTION_UNLOADING_GUEST_DRIVER 47U
 #define NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO    72U
 #define NV_VGPU_MSG_FUNCTION_SET_REGISTRY           73U
 #define NV_VGPU_MSG_FUNCTION_GSP_INIT_POST_OBJGPU   74U

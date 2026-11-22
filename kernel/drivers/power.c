@@ -292,6 +292,8 @@ static void delay(int us)
 
 void power_reboot(void)
 {
+    extern void nvidia_turing_shutdown(void);
+    nvidia_turing_shutdown();
     cli();
     acpi_reset();
     for (int attempt = 0; attempt < 3; attempt++) {      /* 8042: pulse the reset line */
@@ -315,6 +317,8 @@ void power_reboot(void)
 
 void power_off(void)
 {
+    extern void nvidia_turing_shutdown(void);
+    nvidia_turing_shutdown();
     cli();
     acpi_poweroff();
     outw(0x604, 0x2000);                                 /* QEMU */
