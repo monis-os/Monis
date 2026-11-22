@@ -18,6 +18,7 @@
 #include "hw.h"
 #include "gfx.h"
 #include "drivers.h"
+#include "sched.h"
 
 #define NV_MAX_BOS      2048
 #define NV_MAX_CHANNELS 64
@@ -102,6 +103,7 @@ static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
 static bool nv_fwsec_ok;
+static uint32_t nv_fwsec_step, nv_sec2_ctl;
 static uint8_t *nv_booter_unload;
 static size_t nv_booter_unload_sz;
 static char nv_status_msg[128] = "Probed (waiting for payload firmware)";
@@ -241,17 +243,15 @@ static void nv_delay_ms(uint32_t ms)
 {
     uint64_t rflags;
     __asm__ volatile("pushfq; popq %0" : "=r"(rflags));
-    if (!(rflags & 0x200ULL)) {
-        /* Interrupts disabled: busy-wait via TSC so we never deadlock on timer_ticks() */
+    if (!(rflags & 0x200ULL) || !current) {
+        /* Interrupts disabled or early boot: busy-wait via TSC so we never deadlock */
         uint64_t hz = cpu.tsc_mhz ? (uint64_t)cpu.tsc_mhz * 1000ULL : 2000000ULL;
         uint64_t t0 = rdtsc();
         while (rdtsc() - t0 < (uint64_t)ms * hz)
             __asm__ volatile("pause");
         return;
     }
-    uint64_t t0 = timer_ticks();
-    while (timer_ticks() - t0 < ms)
-        __asm__ volatile("pause");
+    sleep_ms(ms);
 }
 
 static uint64_t nv_vram_in_use;
@@ -276,7 +276,7 @@ static void nv_publish_proc(void)
         "BAR2     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "Thermal  : %u C  PGRAPH=%s\n"
-        "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
+        "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu\n"
         "Status   : %s\n",
@@ -290,8 +290,8 @@ static void nv_publish_proc(void)
         (unsigned long)(nv_vram_bytes >> 20), (unsigned long)(nv_vram_usable_top >> 20),
         (unsigned long)(nv_vram_in_use >> 20),
         temp_c, pgraph_busy ? "BUSY" : "IDLE",
-        nv_wpr2_lo, nv_wpr2_hi, nv_pre_wpr2_lo, nv_pre_wpr2_hi, nv_fwsec_ok ? 1 : 0,
-        nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
+        nv_wpr2_lo, nv_wpr2_hi, nv_pre_wpr2_lo, nv_pre_wpr2_hi, nv_fwsec_ok ? 1 : 0, nv_fwsec_step,
+        nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_ctl, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
@@ -679,6 +679,8 @@ static bool nv_radix3_stream_elf(const char *path, const char *sig_sec,
                     }
                     stage_pos = 0;
                     stage_avail = got;
+                    if (current)
+                        schedule(); /* Keep boot animation silky smooth during 23 MiB USB read */
                 }
                 size_t copy = MIN(want, stage_avail - stage_pos);
                 if (copy > 0)
@@ -737,6 +739,17 @@ static uint64_t nv_radix3_build(const uint8_t *data, size_t size, uint64_t *out_
     if (out_total_sz)
         *out_total_sz = (uint64_t)npages * 4096ULL;
     return root_pa;
+}
+
+/* Start Falcon CPU cleanly: clear DMACTL REQUIRE_CTX, and use CPUCTL_ALIAS (0x130) when ALIAS_EN (bit 6) is set! */
+static void nv_flcn_start(uint32_t base)
+{
+    nv_wr32(base + NV_FLCN_DMACTL, 0U);
+    uint32_t ctl = nv_rd32(base + NV_FLCN_CPUCTL);
+    if (ctl & 0x00000040U) /* CPUCTL_ALIAS_EN (mandatory on Turing SEC2 & GSP!) */
+        nv_wr32(base + 0x130U, NV_FLCN_CPUCTL_STARTCPU);
+    else
+        nv_wr32(base + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
 }
 
 /* Enable Falcon FBIF coherent physical sysmem DMA (required for SEC2 & GSP DMA!) */
@@ -1030,12 +1043,15 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
                           acr_bl + abh->data_offset + abld.code_off, abld.code_sz, false);
         nv_flcn_load_dmem(NV_PGSP_BASE, 0, (const uint8_t *)&bdesc, sizeof(bdesc));
         nv_wr32(NV_PGSP_BASE + NV_FLCN_BOOTVEC, abld.start_tag << 8);
-        nv_wr32(NV_PGSP_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+        nv_fwsec_step = 7;
+        nv_flcn_start(NV_PGSP_BASE);
+        nv_delay_ms(2);
         for (int i = 0; i < 500; i++) {
             if (nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL) & NV_FLCN_CPUCTL_HALTED) {
                 uint32_t err = nv_rd32(0x001400U + 0xEU * 4U) >> 16;
                 uint32_t wlo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
                 uint32_t whi = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_HI);
+                nv_fwsec_step = (err == 0 && whi > wlo) ? 9 : 8;
                 ok = (err == 0 && whi > wlo);
                 break;
             }
@@ -1128,7 +1144,8 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX0, (uint32_t)(wpr_meta_pa & 0xFFFFFFFFULL));
         nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX1, (uint32_t)(wpr_meta_pa >> 32));
         nv_wr32(NV_PSEC_BASE + NV_FLCN_BOOTVEC, lh->apps[0].sec_code_off);
-        nv_wr32(NV_PSEC_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+        nv_sec2_ctl = nv_rd32(NV_PSEC_BASE + NV_FLCN_CPUCTL);
+        nv_flcn_start(NV_PSEC_BASE);
     } else {
         if (lh->non_sec_code_size > 0 && lh->non_sec_code_off + lh->non_sec_code_size <= bh->data_size)
             nv_flcn_load_imem(NV_PSEC_BASE, lh->non_sec_code_off, img + lh->non_sec_code_off, lh->non_sec_code_size, false);
@@ -1144,12 +1161,16 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX0, (uint32_t)(wpr_meta_pa & 0xFFFFFFFFULL));
         nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX1, (uint32_t)(wpr_meta_pa >> 32));
         nv_wr32(NV_PSEC_BASE + NV_FLCN_BOOTVEC, lh->non_sec_code_off);
-        nv_wr32(NV_PSEC_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+        nv_sec2_ctl = nv_rd32(NV_PSEC_BASE + NV_FLCN_CPUCTL);
+        nv_flcn_start(NV_PSEC_BASE);
     }
 
+    if (!nv_sim_mode)
+        nv_delay_ms(2); /* Let Falcon clear HALTED bit before polling */
     for (int i = 0; i < 500; i++) {
         uint32_t ctl = nv_rd32(NV_PSEC_BASE + NV_FLCN_CPUCTL);
         if (ctl & NV_FLCN_CPUCTL_HALTED) {
+            nv_sec2_ctl = ctl;
             nv_sec2_mbox0 = nv_rd32(NV_PSEC_BASE + NV_FLCN_MAILBOX0);
             nv_sec2_mbox1 = nv_rd32(NV_PSEC_BASE + NV_FLCN_MAILBOX1);
             nv_wpr2_lo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
@@ -1396,7 +1417,7 @@ static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
             nv_flcn_reset(NV_PGSP_BASE);
             nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
             nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX1, (uint32_t)(nv_libos_pa >> 32));
-            nv_wr32(NV_PSEC_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+            nv_flcn_start(NV_PSEC_BASE);
             for (int t = 0; t < 2000; t++) {
                 if (nv_rd32(0x1180F8U) & 0x04000000U) break;
                 nv_delay_ms(1);
@@ -1447,6 +1468,9 @@ void nvidia_turing_post_payload_init(void);
 int nvidia_turing_kthread(void *arg)
 {
     (void)arg;
+    /* Let the boot splash finish smoothly before streaming 23.75 MiB GSP firmware from USB */
+    if (!nv_sim_mode)
+        sleep_ms(1500);
     nvidia_turing_post_payload_init();
     return 0;
 }
@@ -1657,7 +1681,15 @@ void nvidia_turing_post_payload_init(void)
     si.pci_config_mirror_base = 0x88000U;
     si.pci_config_mirror_size = 0x1000U;
     si.fhb_bus_info.vendor_id = 0x8086;
-    si.fhb_bus_info.device_id = 0x9B64;
+    si.fhb_bus_info.device_id = 0x9B54;
+    for (int i = 0; i < pci_count(); i++) {
+        const struct pci_info *p = pci_info_at(i);
+        if (p && p->dev.bus == 0 && p->dev.slot == 0 && p->dev.func == 0) {
+            si.fhb_bus_info.vendor_id = p->dev.vendor;
+            si.fhb_bus_info.device_id = p->dev.device;
+            break;
+        }
+    }
     si.chipset_id_info.vendor_id = nv_pdev.vendor;
     si.chipset_id_info.device_id = nv_pdev.device;
     nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));

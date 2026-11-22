@@ -126,10 +126,12 @@ static void save_launcher_cfg(void)
 
 static void ensure_default_options(int chunk_threads, int render_dist, int perf_mode)
 {
-    int ow = (perf_mode == 0) ? 1920 : (perf_mode == 1 ? 1280 : 960);
-    int oh = (perf_mode == 0) ? 1080 : (perf_mode == 1 ? 720 : 540);
+    /* Only run native 1080p when NVIDIA GSP-RM is online; keep fast 540p 2x scaled on llvmpipe fallback */
+    int eff_mode = (!nv_hw_ready && perf_mode == 0) ? 2 : perf_mode;
+    int ow = (eff_mode == 0) ? 1920 : (eff_mode == 1 ? 1280 : 960);
+    int oh = (eff_mode == 0) ? 1080 : (eff_mode == 1 ? 720 : 540);
     int sim_dist = nv_hw_ready ? render_dist : 5;
-    if (perf_mode == 2) {
+    if (eff_mode == 2) {
         FILE *tf = fopen("/tmp/mc-scale2x", "w");
         if (tf) { fputs("2\n", tf); fclose(tf); }
     } else {
