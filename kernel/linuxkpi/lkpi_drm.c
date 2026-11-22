@@ -285,9 +285,9 @@ int drm_alloc_gem(uint64_t size, uint32_t *out_handle)
     gem_objs[slot].handle = next_handle++;
     gem_objs[slot].size = sz;
     gem_objs[slot].shm = shm;
+    gem_idx[gem_objs[slot].handle & 4095U] = (uint16_t)(slot + 1);
     if (out_handle)
         *out_handle = gem_objs[slot].handle;
-    drm_publish();
     return 0;
 }
 
@@ -503,10 +503,11 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
             return -ENOENT;
         extern void nvidia_gem_close_notify(uint32_t handle);
         nvidia_gem_close_notify(gc.handle);
+        if (gem_idx[gc.handle & 4095U] == (uint16_t)((g - gem_objs) + 1))
+            gem_idx[gc.handle & 4095U] = 0;
         if (g->shm)
             shm_unref(g->shm);
         memset(g, 0, sizeof(*g));
-        drm_publish();
         return 0;
     }
     case DRM_NR_SET_CLIENT_CAP:
