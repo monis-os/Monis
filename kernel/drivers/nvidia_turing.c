@@ -332,14 +332,70 @@ static void nv_pramin_write(uint64_t vram_addr, const void *src, size_t len)
     }
 }
 
+#define NV_MAX_FREE_EXTENTS 128
+struct nv_vram_extent {
+    uint64_t off;
+    uint64_t size;
+};
+static struct nv_vram_extent nv_free_list[NV_MAX_FREE_EXTENTS];
+static int nv_free_count;
+static uint64_t nv_vram_in_use;
+
 static uint64_t nv_vram_alloc(uint64_t size, uint64_t align)
 {
     if (align < 4096) align = 4096;
+    size = ALIGN_UP(size, 4096);
+    /* First-fit search in coalesced free-list */
+    for (int i = 0; i < nv_free_count; i++) {
+        uint64_t aligned = ALIGN_UP(nv_free_list[i].off, align);
+        uint64_t lead = aligned - nv_free_list[i].off;
+        if (nv_free_list[i].size >= lead + size) {
+            uint64_t rem_off = aligned + size;
+            uint64_t rem_sz  = nv_free_list[i].size - lead - size;
+            if (lead > 0 && rem_sz > 0 && nv_free_count < NV_MAX_FREE_EXTENTS) {
+                nv_free_list[i].size = lead;
+                nv_free_list[nv_free_count++] = (struct nv_vram_extent){ rem_off, rem_sz };
+            } else if (lead > 0) {
+                nv_free_list[i].size = lead;
+            } else if (rem_sz > 0) {
+                nv_free_list[i].off = rem_off;
+                nv_free_list[i].size = rem_sz;
+            } else {
+                nv_free_list[i] = nv_free_list[--nv_free_count];
+            }
+            nv_vram_in_use += size;
+            return aligned;
+        }
+    }
     uint64_t off = ALIGN_UP(nv_vram_cursor, align);
     if (off + size > nv_vram_usable_top)
         return 0;
     nv_vram_cursor = off + size;
+    nv_vram_in_use += size;
     return off;
+}
+
+static void nv_vram_free(uint64_t off, uint64_t size)
+{
+    if (!off || !size)
+        return;
+    size = ALIGN_UP(size, 4096);
+    if (nv_vram_in_use >= size)
+        nv_vram_in_use -= size;
+    /* Coalesce with adjacent free extent if possible */
+    for (int i = 0; i < nv_free_count; i++) {
+        if (nv_free_list[i].off + nv_free_list[i].size == off) {
+            nv_free_list[i].size += size;
+            return;
+        }
+        if (off + size == nv_free_list[i].off) {
+            nv_free_list[i].off = off;
+            nv_free_list[i].size += size;
+            return;
+        }
+    }
+    if (nv_free_count < NV_MAX_FREE_EXTENTS)
+        nv_free_list[nv_free_count++] = (struct nv_vram_extent){ off, size };
 }
 
 static bool nv_vmm_init(void)
@@ -380,6 +436,34 @@ static bool nv_vmm_map_4k(uint64_t gpu_va, uint64_t phys_addr, bool is_sysmem)
                             : NV_VMM_PTE_APERTURE_VRAM;
     tbl[idx[4]] = ((phys_addr >> 12) << NV_VMM_PTE_ADDR_SHIFT) | ap | NV_VMM_PTE_VALID;
     return true;
+}
+
+static void nv_vmm_unmap_4k(uint64_t gpu_va)
+{
+    if (!nv_vmm_pd3_pa)
+        return;
+    uint64_t idx[5] = {
+        (gpu_va >> 47) & 0x3ULL,
+        (gpu_va >> 38) & 0x1FFULL,
+        (gpu_va >> 29) & 0x1FFULL,
+        (gpu_va >> 21) & 0xFFULL,
+        (gpu_va >> 12) & 0x1FFULL,
+    };
+    uint64_t *tbl = (uint64_t *)P2V(nv_vmm_pd3_pa);
+    for (int lvl = 0; lvl < 4; lvl++) {
+        uint64_t ent = tbl[idx[lvl]];
+        if (!(ent & NV_VMM_PTE_VALID))
+            return;
+        tbl = (uint64_t *)P2V(((ent >> NV_VMM_PTE_ADDR_SHIFT) & 0xFFFFFFFFFULL) << 12);
+    }
+    tbl[idx[4]] = 0;
+}
+
+static void nv_vmm_unmap_range(uint64_t gpu_va, uint64_t size)
+{
+    uint64_t npages = (size + 4095ULL) / 4096ULL;
+    for (uint64_t i = 0; i < npages; i++)
+        nv_vmm_unmap_4k(gpu_va + i * 4096ULL);
 }
 
 static void nv_vmm_map_range(uint64_t gpu_va, uint64_t phys_base, uint64_t size, bool is_sysmem)
@@ -1136,6 +1220,10 @@ void nvidia_gem_close_notify(uint32_t handle)
 {
     for (int i = 0; i < NV_MAX_BOS; i++) {
         if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            if (nv_bos[i].gpu_va && nv_bos[i].size)
+                nv_vmm_unmap_range(nv_bos[i].gpu_va, nv_bos[i].size);
+            if (nv_bos[i].vram_off && nv_bos[i].size)
+                nv_vram_free(nv_bos[i].vram_off, nv_bos[i].size);
             nv_bos[i].used = false;
             return;
         }
@@ -1170,15 +1258,35 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_vmm_init();
         return 0;
     }
-    case 0x11: { /* DRM_NOUVEAU_VM_BIND */
+    case 0x11: { /* DRM_NOUVEAU_VM_BIND (Mesa 25 modern GPU VA bind/unbind) */
         struct {
             uint32_t op_count, flags;
             uint64_t op_ptr;
         } req;
+        struct {
+            uint32_t op, handle, flags, pad;
+            uint64_t addr, bo_offset, range;
+        } op;
         if (!arg || !lx_ok(arg, sizeof(req), false)) return -14;
         memcpy(&req, (const void *)arg, sizeof(req));
         nv_vmm_init();
-        nv_vm_bindings += req.op_count ? req.op_count : 1;
+        uint32_t n = req.op_count > 64 ? 64 : req.op_count;
+        for (uint32_t k = 0; k < n; k++) {
+            if (!req.op_ptr || !lx_ok(req.op_ptr + (uint64_t)k * sizeof(op), sizeof(op), false))
+                break;
+            memcpy(&op, (const void *)(req.op_ptr + (uint64_t)k * sizeof(op)), sizeof(op));
+            if (op.op == 0) { /* MAP */
+                for (int i = 0; i < NV_MAX_BOS; i++) {
+                    if (nv_bos[i].used && nv_bos[i].handle == op.handle) {
+                        uint64_t sz = op.range ? op.range : nv_bos[i].size;
+                        nv_vmm_map_range(op.addr, nv_bos[i].vram_off + op.bo_offset, sz, false);
+                        break;
+                    }
+                }
+            } else if (op.op == 1 && op.range) { /* UNMAP */
+                nv_vmm_unmap_range(op.addr, op.range);
+            }
+        }
         return 0;
     }
     case 0x12: { /* DRM_NOUVEAU_EXEC (Mesa 25 modern GPFIFO submit) */
