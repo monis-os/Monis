@@ -83,7 +83,12 @@ SYSCALL(sys_open)
     if (err)
         return err;
     prof_proc_refresh(path);
-    struct file *f = vfs_open(path, (int)a2, &err);
+    extern struct file *dri_open(const char *path, int flags, int *err);
+    struct file *f = dri_open(path, (int)a2, &err);
+    if (!f && err)
+        return err;
+    if (!f)
+        f = vfs_open(path, (int)a2, &err);
     if (!f)
         return err;
     int fd = fd_alloc(current, f);
@@ -505,6 +510,10 @@ SYSCALL(sys_ioctl)
         *(int *)a3 = (int)pipe_avail(f->pipe);
         return 0;
     }
+    extern bool dri_is(const struct file *f);
+    extern int64_t dri_ioctl(struct file *f, uint64_t req, uint64_t arg);
+    if (dri_is(f))
+        return dri_ioctl(f, a2, a3);
     if (f->ino && f->ino->dev && f->ino->dev->ioctl)
         return f->ino->dev->ioctl(f, a2, a3);
     return -ENOTTY;

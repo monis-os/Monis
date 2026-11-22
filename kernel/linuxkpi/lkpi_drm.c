@@ -100,73 +100,74 @@ static void drm_publish(void)
     vfs_write_file("/proc/dri", buf, (size_t)len);
 }
 
-static void drm_write_sysfs_dev(const char *base)
-{
-    char p[128], buf[256];
-    vfs_mkdir(base);
-    ksnprintf(p, sizeof p, "%s/device", base);
-    vfs_mkdir(p);
-
-    ksnprintf(buf, sizeof buf, "0x%04x\n", active_drv.pci_vendor ? active_drv.pci_vendor : 0x10DE);
-    ksnprintf(p, sizeof p, "%s/device/vendor", base);
-    vfs_write_file(p, buf, strlen(buf));
-
-    ksnprintf(buf, sizeof buf, "0x%04x\n", active_drv.pci_device ? active_drv.pci_device : 0x1F15);
-    ksnprintf(p, sizeof p, "%s/device/device", base);
-    vfs_write_file(p, buf, strlen(buf));
-
-    ksnprintf(buf, sizeof buf, "0x%04x\n", active_drv.pci_vendor ? active_drv.pci_vendor : 0x10DE);
-    ksnprintf(p, sizeof p, "%s/device/subsystem_vendor", base);
-    vfs_write_file(p, buf, strlen(buf));
-
-    ksnprintf(buf, sizeof buf, "0x%04x\n", active_drv.pci_device ? active_drv.pci_device : 0x1F15);
-    ksnprintf(p, sizeof p, "%s/device/subsystem_device", base);
-    vfs_write_file(p, buf, strlen(buf));
-
-    ksnprintf(p, sizeof p, "%s/device/revision", base);
-    vfs_write_file(p, "0xa1\n", 5);
-
-    ksnprintf(buf, sizeof buf,
-              "DRIVER=%s\nPCI_CLASS=30000\nPCI_ID=%04X:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=0000:01:00.0\n",
-              active_drv.name ? active_drv.name : "nouveau",
-              active_drv.pci_vendor ? active_drv.pci_vendor : 0x10DE,
-              active_drv.pci_device ? active_drv.pci_device : 0x1F15,
-              active_drv.pci_vendor ? active_drv.pci_vendor : 0x10DE,
-              active_drv.pci_device ? active_drv.pci_device : 0x1F15);
-    ksnprintf(p, sizeof p, "%s/device/uevent", base);
-    vfs_write_file(p, buf, strlen(buf));
-
-    /* 64-byte PCI config header so libdrm drmParsePciDeviceInfo() reads vendor/device/rev/subsys directly */
-    uint8_t cfg[64];
-    memset(cfg, 0, sizeof cfg);
-    uint16_t vid = active_drv.pci_vendor ? active_drv.pci_vendor : 0x10DE;
-    uint16_t did = active_drv.pci_device ? active_drv.pci_device : 0x1F15;
-    cfg[0] = (uint8_t)(vid & 0xFF); cfg[1] = (uint8_t)(vid >> 8);
-    cfg[2] = (uint8_t)(did & 0xFF); cfg[3] = (uint8_t)(did >> 8);
-    cfg[8] = 0xA1; /* revision */
-    cfg[11] = 0x03; /* display controller */
-    cfg[0x2C] = cfg[0]; cfg[0x2D] = cfg[1];
-    cfg[0x2E] = cfg[2]; cfg[0x2F] = cfg[3];
-    ksnprintf(p, sizeof p, "%s/device/config", base);
-    vfs_write_file(p, cfg, sizeof cfg);
-
-    ksnprintf(p, sizeof p, "%s/device/subsystem", base);
-    vfs_symlink("/sys/bus/pci", p);
-}
-
 static void drm_publish_sysfs(void)
 {
+    static const char *const pci_dev = "/sys/bus/pci/devices/0000:01:00.0";
+    char p[128], buf[256];
+    uint16_t vid = active_drv.pci_vendor ? active_drv.pci_vendor : 0x10DE;
+    uint16_t did = active_drv.pci_device ? active_drv.pci_device : 0x1F15;
+
     vfs_mkdir("/sys");
     vfs_mkdir("/sys/bus");
     vfs_mkdir("/sys/bus/pci");
+    vfs_mkdir("/sys/bus/pci/devices");
+    vfs_mkdir(pci_dev);
     vfs_mkdir("/sys/dev");
     vfs_mkdir("/sys/dev/char");
     vfs_mkdir("/sys/class");
     vfs_mkdir("/sys/class/drm");
-    drm_write_sysfs_dev("/sys/dev/char/226:0");
-    drm_write_sysfs_dev("/sys/dev/char/226:128");
-    drm_write_sysfs_dev("/sys/class/drm/card0");
-    drm_write_sysfs_dev("/sys/class/drm/renderD128");
+
+    ksnprintf(buf, sizeof buf, "0x%04x\n", vid);
+    ksnprintf(p, sizeof p, "%s/vendor", pci_dev);
+    vfs_write_file(p, buf, strlen(buf));
+
+    ksnprintf(buf, sizeof buf, "0x%04x\n", did);
+    ksnprintf(p, sizeof p, "%s/device", pci_dev);
+    vfs_write_file(p, buf, strlen(buf));
+
+    ksnprintf(buf, sizeof buf, "0x%04x\n", vid);
+    ksnprintf(p, sizeof p, "%s/subsystem_vendor", pci_dev);
+    vfs_write_file(p, buf, strlen(buf));
+
+    ksnprintf(buf, sizeof buf, "0x%04x\n", did);
+    ksnprintf(p, sizeof p, "%s/subsystem_device", pci_dev);
+    vfs_write_file(p, buf, strlen(buf));
+
+    ksnprintf(p, sizeof p, "%s/revision", pci_dev);
+    vfs_write_file(p, "0xa1\n", 5);
+
+    ksnprintf(buf, sizeof buf,
+              "DRIVER=%s\nPCI_CLASS=30000\nPCI_ID=%04X:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=0000:01:00.0\n",
+              active_drv.name ? active_drv.name : "nouveau", vid, did, vid, did);
+    ksnprintf(p, sizeof p, "%s/uevent", pci_dev);
+    vfs_write_file(p, buf, strlen(buf));
+
+    uint8_t cfg[64];
+    memset(cfg, 0, sizeof cfg);
+    cfg[0] = (uint8_t)(vid & 0xFF); cfg[1] = (uint8_t)(vid >> 8);
+    cfg[2] = (uint8_t)(did & 0xFF); cfg[3] = (uint8_t)(did >> 8);
+    cfg[8] = 0xA1;
+    cfg[11] = 0x03;
+    cfg[0x2C] = cfg[0]; cfg[0x2D] = cfg[1];
+    cfg[0x2E] = cfg[2]; cfg[0x2F] = cfg[3];
+    ksnprintf(p, sizeof p, "%s/config", pci_dev);
+    vfs_write_file(p, cfg, sizeof cfg);
+
+    ksnprintf(p, sizeof p, "%s/subsystem", pci_dev);
+    vfs_symlink("/sys/bus/pci", p);
+
+    /* Symlink .../device -> /sys/bus/pci/devices/0000:01:00.0 so libdrm realpath() parses 0000:01:00.0 */
+    static const char *const nodes[4] = {
+        "/sys/dev/char/226:0",
+        "/sys/dev/char/226:128",
+        "/sys/class/drm/card0",
+        "/sys/class/drm/renderD128",
+    };
+    for (int i = 0; i < 4; i++) {
+        vfs_mkdir(nodes[i]);
+        ksnprintf(p, sizeof p, "%s/device", nodes[i]);
+        vfs_symlink(pci_dev, p);
+    }
 }
 
 void drm_register_driver(const struct monis_drm_driver *drv)
