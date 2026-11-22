@@ -1302,12 +1302,20 @@ void nvidia_turing_post_payload_init(void)
 
 static void nv_bo_sync_to_vram(uint32_t handle)
 {
-    if (nv_sim_mode || !nv_bar1_va)
+    if (nv_sim_mode || !nv_bar0)
         return;
     for (int i = 0; i < NV_MAX_BOS; i++) {
         if (nv_bos[i].used && nv_bos[i].handle == handle) {
-            if (nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz)
+            if (nv_bar1_va && nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz) {
                 drm_gem_copy_out(handle, (void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
+            } else {
+                static uint8_t tmp[4096];
+                for (uint64_t off = 0; off < nv_bos[i].size; off += sizeof(tmp)) {
+                    size_t chunk = (nv_bos[i].size - off) < sizeof(tmp) ? (size_t)(nv_bos[i].size - off) : sizeof(tmp);
+                    if (drm_gem_copy_out_off(handle, off, tmp, chunk) == 0)
+                        nv_pramin_write(nv_bos[i].vram_off + off, tmp, chunk);
+                }
+            }
             return;
         }
     }
@@ -1315,12 +1323,20 @@ static void nv_bo_sync_to_vram(uint32_t handle)
 
 static void nv_bo_sync_from_vram(uint32_t handle)
 {
-    if (nv_sim_mode || !nv_bar1_va)
+    if (nv_sim_mode || !nv_bar0)
         return;
     for (int i = 0; i < NV_MAX_BOS; i++) {
         if (nv_bos[i].used && nv_bos[i].handle == handle) {
-            if (nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz)
+            if (nv_bar1_va && nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz) {
                 drm_gem_copy_in(handle, (const void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
+            } else {
+                static uint8_t tmp[4096];
+                for (uint64_t off = 0; off < nv_bos[i].size; off += sizeof(tmp)) {
+                    size_t chunk = (nv_bos[i].size - off) < sizeof(tmp) ? (size_t)(nv_bos[i].size - off) : sizeof(tmp);
+                    nv_pramin_read(nv_bos[i].vram_off + off, tmp, chunk);
+                    drm_gem_copy_in_off(handle, off, tmp, chunk);
+                }
+            }
             return;
         }
     }

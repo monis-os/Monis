@@ -293,6 +293,24 @@ int drm_gem_copy_in(uint32_t handle, const void *src, size_t max_len)
     return (shm_write(g->shm, 0, src, n) >= 0) ? 0 : -EIO;
 }
 
+int drm_gem_copy_out_off(uint32_t handle, uint64_t off, void *dst, size_t len)
+{
+    struct drm_gem_obj *g = gem_find(handle);
+    if (!g || !g->shm || !dst || !len || off >= g->size)
+        return -ENOENT;
+    size_t n = (g->size - off) < len ? (size_t)(g->size - off) : len;
+    return (shm_read(g->shm, off, dst, n) >= 0) ? 0 : -EIO;
+}
+
+int drm_gem_copy_in_off(uint32_t handle, uint64_t off, const void *src, size_t len)
+{
+    struct drm_gem_obj *g = gem_find(handle);
+    if (!g || !g->shm || !src || !len || off >= g->size)
+        return -ENOENT;
+    size_t n = (g->size - off) < len ? (size_t)(g->size - off) : len;
+    return (shm_write(g->shm, off, src, n) >= 0) ? 0 : -EIO;
+}
+
 int drm_gem_write32(uint32_t handle, uint64_t off, uint32_t val)
 {
     struct drm_gem_obj *g = gem_find(handle);
