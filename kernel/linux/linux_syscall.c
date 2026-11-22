@@ -325,7 +325,7 @@ static int64_t do_mmap(uint64_t hint, uint64_t len, uint64_t prot, uint64_t flag
         if (!f)
             return -EBADF;
         if (f->fops) {
-            if (!f->fops->get_shm || !shared) {
+            if (!f->fops->get_shm || (!shared && (vprot & VMA_PROT_WRITE))) {
                 file_close(f);
                 return -ENODEV;
             }
