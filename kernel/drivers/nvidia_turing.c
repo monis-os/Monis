@@ -103,7 +103,7 @@ static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
 static bool nv_fwsec_ok;
-static uint32_t nv_fwsec_step, nv_fwsec_src, nv_fwsec_pmu, nv_fwsec_desc, nv_fwsec_err, nv_sec2_ctl;
+static uint32_t nv_fwsec_step, nv_fwsec_src, nv_fwsec_pmu, nv_fwsec_pt, nv_fwsec_desc, nv_fwsec_err, nv_sec2_ctl;
 static uint32_t nv_vbios_img0_sz, nv_vbios_e0_base;
 static uint8_t *nv_booter_unload;
 static size_t nv_booter_unload_sz;
@@ -277,7 +277,7 @@ static void nv_publish_proc(void)
         "BAR2     : pa=0x%lx size=%lu MiB (mapped %lu MiB)\n"
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "Thermal  : %u C  PGRAPH=%s\n"
-        "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
+        "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu\n"
         "Status   : %s\n",
@@ -292,7 +292,8 @@ static void nv_publish_proc(void)
         (unsigned long)(nv_vram_in_use >> 20),
         temp_c, pgraph_busy ? "BUSY" : "IDLE",
         nv_wpr2_lo, nv_wpr2_hi, nv_pre_wpr2_lo, nv_pre_wpr2_hi,
-        nv_fwsec_ok ? 1 : 0, nv_fwsec_step, nv_fwsec_src, nv_vbios_img0_sz, nv_vbios_e0_base, nv_fwsec_pmu, nv_fwsec_desc, nv_fwsec_err,
+        nv_fwsec_ok ? 1 : 0, nv_fwsec_step, nv_fwsec_src, nv_vbios_img0_sz, nv_vbios_e0_base,
+        nv_fwsec_pmu, nv_fwsec_pt, nv_fwsec_desc, nv_fwsec_err,
         nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_ctl, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
@@ -980,7 +981,7 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
             break;
         if (img_idx == 0)
             nv_vbios_img0_sz = img_sz;
-        else if (img_type == 0xE0)
+        else if (img_type == 0xE0 && !nv_vbios_e0_base)
             nv_vbios_e0_base = rom_off;
         if (img_last)
             break;
@@ -1025,8 +1026,9 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
 
     /* Walk PMU table for entry type 0x85 (FWSEC) */
     nv_fwsec_step = 3;
-    uint8_t pt_hdr[4];
+    uint8_t pt_hdr[4] = {0, 0, 0, 0};
     nv_vbios_read_chunk(nv_fwsec_src, pmu_tbl, pt_hdr, 4);
+    memcpy(&nv_fwsec_pt, pt_hdr, 4);
     uint8_t phdr = pt_hdr[1], plen = pt_hdr[2], pcnt = pt_hdr[3];
     uint32_t desc_off = 0;
     for (uint8_t idx = 0; idx < pcnt && plen >= 6 && pmu_tbl + phdr + (uint32_t)(idx + 1U) * plen <= vbios_max; idx++) {
@@ -1035,6 +1037,24 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         if (pe[0] == 0x85) {
             memcpy(&desc_off, pe + 2, 4);
             break;
+        }
+    }
+    /* Fallback: if PMU table lookup missed 0x85, scan the 0xE0 partition directly for falcon_ucode_desc_v2
+     * (hdr=0x003c0201, stored_sz == imem_load_sz + dmem_load_sz, dmem_off == imem_load_sz) */
+    if (!desc_off && nv_vbios_e0_base && nv_vbios_img0_sz) {
+        for (uint32_t scan = 0; scan + 60U <= 0x20000U; scan += 4U) {
+            uint32_t w0 = 0;
+            nv_vbios_read_raw(nv_fwsec_src, nv_vbios_e0_base + scan, &w0, 4);
+            if ((w0 & 0xFFFFU) == 0x0201U && ((w0 >> 16) & 0xFFFFU) >= 60U) {
+                uint32_t cand[15];
+                nv_vbios_read_raw(nv_fwsec_src, nv_vbios_e0_base + scan, cand, sizeof(cand));
+                uint32_t c_imem = cand[6], c_dmem_off = cand[10], c_dmem_sz = cand[12];
+                if (c_imem > 0 && c_dmem_sz > 0 && c_imem + c_dmem_sz <= 0x40000U &&
+                    c_dmem_off == c_imem && cand[1] == c_imem + c_dmem_sz) {
+                    desc_off = nv_vbios_img0_sz + scan;
+                    break;
+                }
+            }
         }
     }
     nv_fwsec_desc = desc_off;
