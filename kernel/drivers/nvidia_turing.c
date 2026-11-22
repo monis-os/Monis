@@ -1836,7 +1836,13 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     cp.gp_fifo_offset = gpfifo;
                     cp.gp_fifo_entries = NV_GPFIFO_ENTS;
                     cp.h_va_space = nv_h_vaspace;
-                    cp.userd_offset = userd;
+                    cp.userd_offset[0] = userd;
+                    cp.engine_type = 1U;  /* NV2080_ENGINE_TYPE_GRAPHICS */
+                    cp.subdevice_id = 1U;
+                    cp.userd_mem.base = userd;
+                    cp.userd_mem.size = 4096ULL;
+                    cp.userd_mem.address_space = 2U; /* FBMEM */
+                    cp.userd_mem.cache_attrib = 1U;  /* UNCACHED */
                     nv_gsp_rm_alloc(nv_h_client, nv_h_device, nv_channels[i].h_channel,
                                     nv_gpfifo_class, &cp, sizeof(cp));
                     nv_gsp_rm_alloc(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
@@ -1845,7 +1851,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                                     nv_copy_class, NULL, 0);
                 }
                 ch.channel = nv_channels[i].id;
-                ch.pushbuf_domains = 2;
+                ch.pushbuf_domains = 6; /* VRAM | GART */
                 memcpy((void *)arg, &ch, sizeof(ch));
                 return 0;
             }
@@ -1858,6 +1864,10 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             memcpy(&cid, (const void *)arg, sizeof(cid));
             for (int i = 0; i < NV_MAX_CHANNELS; i++) {
                 if (nv_channels[i].used && nv_channels[i].id == cid) {
+                    if (nv_channels[i].userd_vram_off)
+                        nv_vram_free(nv_channels[i].userd_vram_off, 4096);
+                    if (nv_channels[i].gpfifo_vram_off)
+                        nv_vram_free(nv_channels[i].gpfifo_vram_off, NV_GPFIFO_ENTS * 8ULL);
                     nv_channels[i].used = false;
                     break;
                 }

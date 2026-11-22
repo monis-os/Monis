@@ -126,6 +126,14 @@ struct gsp_rm_ctrl_req {
     uint32_t flags;
 } __attribute__((packed));
 
+/* Exact 535.113.01 NV_MEMORY_DESC_PARAMS & NV_CHANNEL_ALLOC_PARAMS (alloc_channel.h) */
+struct gsp_mem_desc_params {
+    uint64_t base;
+    uint64_t size;
+    uint32_t address_space; /* 2 = ADDR_FBMEM */
+    uint32_t cache_attrib;  /* 1 = UNCACHED */
+};
+
 struct gsp_channel_alloc_params {
     uint32_t h_object_error;
     uint32_t h_object_buffer;
@@ -134,11 +142,26 @@ struct gsp_channel_alloc_params {
     uint32_t flags;
     uint32_t h_context_share;
     uint32_t h_va_space;
-    uint32_t h_userd_memory;
-    uint64_t userd_offset;
-    uint32_t engine_type;
-    uint32_t subdevice_id;
-} __attribute__((packed));
+    uint32_t h_userd_memory[8];
+    uint64_t userd_offset[8];
+    uint32_t engine_type;   /* 1 = NV2080_ENGINE_TYPE_GRAPHICS */
+    uint32_t cid;
+    uint32_t subdevice_id;  /* 1 = subdevice 0 */
+    uint32_t h_object_ecc_error;
+    struct gsp_mem_desc_params instance_mem;
+    struct gsp_mem_desc_params userd_mem;
+    struct gsp_mem_desc_params ramfc_mem;
+    struct gsp_mem_desc_params mthdbuf_mem;
+    uint32_t h_phys_channel_group;
+    uint32_t internal_flags;
+    struct gsp_mem_desc_params error_notifier_mem;
+    struct gsp_mem_desc_params ecc_error_notifier_mem;
+    uint32_t process_id;
+    uint32_t sub_process_id;
+    uint32_t encrypt_iv[3];
+    uint32_t decrypt_iv[3];
+    uint32_t hmac_nonce[8];
+};
 
 /* Turing/Ampere/Ada/Blackwell VMM v2 Page Table Entry bits */
 #define NV_VMM_PTE_VALID                 (1ULL << 0)
