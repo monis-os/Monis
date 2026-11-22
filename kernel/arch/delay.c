@@ -45,6 +45,20 @@ void *mmio_map(uint64_t phys, uint64_t size)
     return (void *)(va + off);
 }
 
+/* Write-combining MMIO mapping (IA32_PAT entry 1: PWT=1, PCD=0) for GPU VRAM BAR1 apertures. */
+void *mmio_map_wc(uint64_t phys, uint64_t size)
+{
+    uint64_t off = phys & (PAGE_SIZE - 1);
+    uint64_t base = phys - off;
+    uint64_t len = ALIGN_UP(size + off, PAGE_SIZE);
+    uint64_t va = mmio_next;
+    for (uint64_t o = 0; o < len; o += PAGE_SIZE)
+        if (vmm_map(kernel_pml4, va + o, base + o, PTE_W | PTE_PWT | vmm_nx()) < 0)
+            return NULL;
+    mmio_next += len + PAGE_SIZE;               /* leave an unmapped guard page */
+    return (void *)(va + off);
+}
+
 /* WP-216: boot timeline. rdtsc is recorded at each milestone (cheap, works with interrupts
  * off and before the TSC is calibrated); boot_stamp_report() prints ms since the first stamp. */
 #define MAX_STAMPS 24

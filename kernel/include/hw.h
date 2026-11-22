@@ -10,5 +10,6 @@ void boot_stamp_report(void);           /* print stamps not shown yet, in ms sin
 
 /* Uncached kernel mapping of device registers (MMIO). */
 void *mmio_map(uint64_t phys, uint64_t size);
+void *mmio_map_wc(uint64_t phys, uint64_t size);
 /* A zeroed physical page below 4 GiB for devices that do 32-bit DMA; 0 if none. */
 uint64_t dma_alloc_page(void);

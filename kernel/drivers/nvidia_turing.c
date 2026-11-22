@@ -2529,7 +2529,7 @@ int nvidia_turing_init(void)
 
     if (!nv_sim_mode && nv_bar1_pa && nv_bar1_sz) {
         nv_bar1_map_sz = MIN(nv_bar1_sz, 64ULL << 20);
-        nv_bar1_va = (volatile uint8_t *)mmio_map(nv_bar1_pa, nv_bar1_map_sz);
+        nv_bar1_va = (volatile uint8_t *)mmio_map_wc(nv_bar1_pa, nv_bar1_map_sz);
     }
     if (!nv_sim_mode && nv_bar2_pa && nv_bar2_sz) {
         nv_bar2_map_sz = MIN(nv_bar2_sz, 32ULL << 20);
