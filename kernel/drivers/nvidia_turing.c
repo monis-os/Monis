@@ -2114,7 +2114,10 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         if (slot < 0) return -28;
         bool is_gart = (req.domain == 4U); /* NOUVEAU_GEM_DOMAIN_GART: zero-copy coherent sysmem DMA */
         uint64_t off = is_gart ? 0ULL : nv_vram_alloc(sz, req.align ? req.align : 4096);
-        if (!is_gart && !off) return -12;
+        if (!is_gart && !off) {
+            if (req.domain & 4U) is_gart = true; /* Graceful GART fallback if VRAM is full */
+            else return -12;
+        }
         uint32_t gem_h = 0;
         if (drm_alloc_gem(sz, &gem_h) != 0 || !gem_h) {
             if (off) nv_vram_free(off, sz);
@@ -2146,7 +2149,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_bos[slot].vram_off = off;
         nv_bos[slot].gpu_va = gva;
         nv_bos[slot].map_handle = (uint64_t)gem_h << 12;
-        nv_bos[slot].domain = req.domain ? req.domain : 2;
+        nv_bos[slot].domain = is_gart ? 4U : 2U; /* Resolved single placement domain (VRAM=2 or GART=4) */
         req.handle = nv_bos[slot].handle;
         req.domain = nv_bos[slot].domain;
         req.size = nv_bos[slot].size;
