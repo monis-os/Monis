@@ -1126,11 +1126,18 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
     return false;
 }
 
+static uint32_t nv_gsp_poll_msgq(void);
+
 /* ---- Milestone 4: Lockless GSP-RM RPC + RM_ALLOC / RM_CONTROL ---- */
 static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t payload_len)
 {
     if (!nv_cmdq_va)
         return;
+    /* Drain completed msgq replies so GSP-RM's 63-slot status queue never fills up */
+    if (nv_gsp_init_done) {
+        for (int d = 0; d < 16 && nv_gsp_poll_msgq() != 0; d++)
+            ;
+    }
     struct gsp_queue_tx_hdr *tx = (struct gsp_queue_tx_hdr *)nv_cmdq_va;
     uint32_t total_msg = (uint32_t)(sizeof(struct gsp_msg_header) + sizeof(struct gsp_rpc_header) + payload_len);
     uint32_t elem_cnt = (total_msg + GSP_PAGE_SIZE - 1U) / GSP_PAGE_SIZE;
