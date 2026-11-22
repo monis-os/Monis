@@ -102,6 +102,8 @@ static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
 static bool nv_fwsec_ok;
+static uint8_t *nv_booter_unload;
+static size_t nv_booter_unload_sz;
 static char nv_status_msg[128] = "Probed (waiting for payload firmware)";
 
 /* Lockless GSP RPC DMA queues + 64 KiB Libos log buffers */
@@ -1460,13 +1462,15 @@ void nvidia_turing_post_payload_init(void)
         }
     }
 
-    char p_booter[128], p_bl[128], p_gsp[128];
+    char p_booter[128], p_unload[128], p_bl[128], p_gsp[128];
     ksnprintf(p_booter, sizeof(p_booter), "/linux/lib/firmware/nvidia/%s/gsp/booter_load-535.113.01.bin", booter_dir);
+    ksnprintf(p_unload, sizeof(p_unload), "/linux/lib/firmware/nvidia/%s/gsp/booter_unload-535.113.01.bin", booter_dir);
     ksnprintf(p_bl, sizeof(p_bl), "/linux/lib/firmware/nvidia/%s/gsp/bootloader-535.113.01.bin", bl_dir);
     ksnprintf(p_gsp, sizeof(p_gsp), "/linux/lib/firmware/nvidia/%s/gsp/gsp-535.113.01.bin", gsp_dir);
 
     size_t booter_sz = 0, bl_sz = 0;
     uint8_t *booter = nv_read_fw_file(p_booter, &booter_sz);
+    nv_booter_unload = nv_read_fw_file(p_unload, &nv_booter_unload_sz);
     uint8_t *bl     = nv_read_fw_file(p_bl, &bl_sz);
     uint64_t r3_pa = 0, r3_total_sz = 0, fw_img_sz = 0, sig_pa = 0;
     size_t fw_sig_sz = 0;
@@ -2416,6 +2420,8 @@ void nvidia_turing_shutdown(void)
         nv_delay_ms(2);
     }
     nv_flcn_reset(NV_PGSP_BASE);
+    if (nv_booter_unload && nv_booter_unload_sz > 0 && nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_HI) != 0)
+        (void)nv_sec2_run_booter(nv_booter_unload, nv_booter_unload_sz, 0x000000FF000000FFULL);
     nv_gsp_init_done = false;
     nv_rm_objects_ready = false;
 }
