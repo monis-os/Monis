@@ -10,9 +10,9 @@
 #include "../include/hw.h"
 extern bool lx_ok(uint64_t p, uint64_t n, bool write);
 
-#define MAX_GEM_OBJS   256
-#define MAX_DRM_FBS    32
-#define MAX_SYNCOBJS   128
+#define MAX_GEM_OBJS   2048
+#define MAX_DRM_FBS    64
+#define MAX_SYNCOBJS   512
 
 struct drm_syncobj {
     bool     used;

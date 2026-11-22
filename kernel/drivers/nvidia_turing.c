@@ -19,8 +19,8 @@
 #include "gfx.h"
 #include "drivers.h"
 
-#define NV_MAX_BOS      256
-#define NV_MAX_CHANNELS 16
+#define NV_MAX_BOS      2048
+#define NV_MAX_CHANNELS 64
 #define NV_GPFIFO_ENTS  512
 
 struct nv_bo {
@@ -2107,7 +2107,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         /* Apply pushbuf relocs (NOUVEAU_GEM_RELOC_LOW / HIGH / OR) before BAR1 sync */
         if (pb.nr_relocs && pb.relocs && pb.buffers) {
             struct { uint32_t reloc_bo_index, reloc_bo_offset, bo_index, flags, data, vor, tor; } rl;
-            uint32_t nrel = pb.nr_relocs > 256 ? 256 : pb.nr_relocs;
+            uint32_t nrel = pb.nr_relocs > 512 ? 512 : pb.nr_relocs;
             for (uint32_t r = 0; r < nrel; r++) {
                 uint64_t rp = pb.relocs + (uint64_t)r * sizeof(rl);
                 if (!lx_ok(rp, sizeof(rl), false)) break;
@@ -2134,7 +2134,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             }
         }
         /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs */
-        uint32_t nbufs = pb.nr_buffers > 256 ? 256 : pb.nr_buffers;
+        uint32_t nbufs = pb.nr_buffers > 512 ? 512 : pb.nr_buffers;
         for (uint32_t b = 0; b < nbufs; b++) {
             uint64_t bp = pb.buffers + (uint64_t)b * sizeof(bo_ent);
             if (!pb.buffers || !lx_ok(bp, sizeof(bo_ent), true))
