@@ -1400,6 +1400,12 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 if (nv_sim_mode)
                     kprintf("[nv-sim] nvif NEW oclass=0x%x obj=0x%llx handle=0x%x\n",
                             (unsigned)nw.oclass, (unsigned long long)nw.object, nw.handle);
+                if (nv_rm_objects_ready && nv_channels[0].used &&
+                    (nw.oclass == 0x902D || nw.oclass == 0xA140 || nw.oclass == 0xC5C0 ||
+                     nw.oclass == (int32_t)nv_3d_class || nw.oclass == (int32_t)nv_copy_class)) {
+                    uint32_t h = nw.handle ? nw.handle : nv_next_obj_h++;
+                    nv_gsp_rm_alloc(nv_h_client, nv_channels[0].h_channel, h, (uint32_t)nw.oclass, NULL, 0);
+                }
             }
             return 0;
         }
@@ -1656,9 +1662,34 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 break;
             }
         }
+        struct {
+            uint64_t user_priv;
+            uint32_t handle, read_domains, write_domains, valid_domains;
+            uint32_t presumed_valid, presumed_domain;
+            uint64_t presumed_offset;
+        } bo_ent;
+        /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs */
+        uint32_t nbufs = pb.nr_buffers > 256 ? 256 : pb.nr_buffers;
+        for (uint32_t b = 0; b < nbufs; b++) {
+            uint64_t bp = pb.buffers + (uint64_t)b * sizeof(bo_ent);
+            if (!pb.buffers || !lx_ok(bp, sizeof(bo_ent), true))
+                break;
+            memcpy(&bo_ent, (const void *)bp, sizeof(bo_ent));
+            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
+                if (nv_bos[bi].used && nv_bos[bi].handle == bo_ent.handle) {
+                    nv_bo_sync_to_vram(bo_ent.handle);
+                    if (!bo_ent.presumed_valid || bo_ent.presumed_offset != nv_bos[bi].gpu_va) {
+                        bo_ent.presumed_valid = 1;
+                        bo_ent.presumed_domain = nv_bos[bi].domain;
+                        bo_ent.presumed_offset = nv_bos[bi].gpu_va;
+                        memcpy((void *)bp, &bo_ent, sizeof(bo_ent));
+                    }
+                    break;
+                }
+            }
+        }
         if (ch && ch->gpfifo_entries && nv_bar1_va &&
             ch->gpfifo_vram_off + (uint64_t)ch->gpfifo_entries * 8ULL <= nv_bar1_map_sz) {
-            struct { uint64_t user_priv; uint32_t handle, read_domains, write_domains, valid_domains; uint64_t presumed_off; uint32_t presumed_dom, presumed_ok; } bo_ent;
             struct { uint32_t bo_index, pad; uint64_t offset, length; } push_ent;
             volatile uint64_t *gp = (volatile uint64_t *)(nv_bar1_va + ch->gpfifo_vram_off);
             uint32_t npush = pb.nr_push > 32 ? 32 : pb.nr_push;
@@ -1672,7 +1703,6 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         memcpy(&bo_ent, (const void *)(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent)), sizeof(bo_ent));
                         for (int bi = 0; bi < NV_MAX_BOS; bi++) {
                             if (nv_bos[bi].used && nv_bos[bi].handle == bo_ent.handle) {
-                                nv_bo_sync_to_vram(bo_ent.handle);
                                 gva = nv_bos[bi].gpu_va + push_ent.offset;
                                 break;
                             }
