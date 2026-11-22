@@ -1012,6 +1012,16 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         return false;
     memcpy(dmem_copy, img + lh->data_dma_base, lh->data_size);
 
+    uint32_t dmem_sign = 0;
+    uint32_t meta_fuse = 0, meta_eng = 0, meta_ucode = 0;
+    bool is_ampere_plus = (nv_gen >= NV_GEN_AMPERE && hs->metadata_size >= 12U &&
+                           hs->metadata_offset + 12U <= fw_sz);
+    if (is_ampere_plus) {
+        memcpy(&meta_fuse,  fw + hs->metadata_offset + 0, 4);
+        memcpy(&meta_eng,   fw + hs->metadata_offset + 4, 4);
+        memcpy(&meta_ucode, fw + hs->metadata_offset + 8, 4);
+    }
+
     if (hs->sig_prod_size > 0 && hs->patch_loc + 4 <= fw_sz &&
         hs->patch_sig + 4 <= fw_sz && hs->num_sig + 4 <= fw_sz) {
         uint32_t ploc = 0, psig = 0, cnt = 1;
@@ -1020,10 +1030,24 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         memcpy(&cnt,  fw + hs->num_sig,   4);
         if (!cnt) cnt = 1;
         uint32_t sig_sz = hs->sig_prod_size / cnt;
+        uint32_t sig_idx = 0;
+        if (is_ampere_plus && cnt > 1 && meta_ucode > 0 && !nv_sim_mode) {
+            uint32_t rf = nv_rd32(0x8241C0U + (meta_ucode - 1U) * 4U);
+            uint32_t bit = 1U;
+            while (rf) { bit <<= 1; rf >>= 1; }
+            uint32_t sf = meta_fuse;
+            while (bit && !(bit & sf & 1U)) {
+                sig_idx += (sf & 1U);
+                bit >>= 1;
+                sf >>= 1;
+            }
+            if (sig_idx >= cnt) sig_idx = 0;
+        }
         if (ploc >= lh->data_dma_base &&
             (ploc - lh->data_dma_base) + sig_sz <= lh->data_size &&
-            hs->sig_prod_offset + psig + sig_sz <= fw_sz) {
-            memcpy(dmem_copy + (ploc - lh->data_dma_base), fw + hs->sig_prod_offset + psig, sig_sz);
+            hs->sig_prod_offset + psig + sig_idx * sig_sz + sig_sz <= fw_sz) {
+            dmem_sign = ploc - lh->data_dma_base;
+            memcpy(dmem_copy + dmem_sign, fw + hs->sig_prod_offset + psig + sig_idx * sig_sz, sig_sz);
         }
     }
 
@@ -1032,21 +1056,37 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         return false;
     }
 
-    if (lh->non_sec_code_size > 0 && lh->non_sec_code_off + lh->non_sec_code_size <= bh->data_size)
-        nv_flcn_load_imem(NV_PSEC_BASE, lh->non_sec_code_off, img + lh->non_sec_code_off, lh->non_sec_code_size, false);
-    for (uint32_t a = 0; a < lh->num_apps && a < 4; a++) {
-        if (lh->apps[a].sec_code_size > 0 &&
-            lh->apps[a].sec_code_off + lh->apps[a].sec_code_size <= bh->data_size)
-            nv_flcn_load_imem(NV_PSEC_BASE, lh->apps[a].sec_code_off,
-                              img + lh->apps[a].sec_code_off, lh->apps[a].sec_code_size, true);
-    }
-    nv_flcn_load_dmem(NV_PSEC_BASE, 0, dmem_copy, lh->data_size);
-    kfree(dmem_copy);
+    if (is_ampere_plus) {
+        if (lh->num_apps > 0 && lh->apps[0].sec_code_size > 0 &&
+            lh->apps[0].sec_code_off + lh->apps[0].sec_code_size <= bh->data_size)
+            nv_flcn_load_imem(NV_PSEC_BASE, 0, img + lh->apps[0].sec_code_off, lh->apps[0].sec_code_size, true);
+        nv_flcn_load_dmem(NV_PSEC_BASE, 0, dmem_copy, lh->data_size);
+        kfree(dmem_copy);
+        nv_wr32(NV_PSEC_BASE + 0x1180U, dmem_sign);  /* BROM_PARAADDR */
+        nv_wr32(NV_PSEC_BASE + 0x11C0U, meta_eng);   /* BROM_ENGIDMASK */
+        nv_wr32(NV_PSEC_BASE + 0x11C8U, meta_ucode); /* BROM_CURR_UCODE_ID */
+        nv_wr32(NV_PSEC_BASE + 0x1184U, 1U);         /* MOD_SEL = RSA3K */
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX0, (uint32_t)(wpr_meta_pa & 0xFFFFFFFFULL));
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX1, (uint32_t)(wpr_meta_pa >> 32));
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_BOOTVEC, lh->apps[0].sec_code_off);
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+    } else {
+        if (lh->non_sec_code_size > 0 && lh->non_sec_code_off + lh->non_sec_code_size <= bh->data_size)
+            nv_flcn_load_imem(NV_PSEC_BASE, lh->non_sec_code_off, img + lh->non_sec_code_off, lh->non_sec_code_size, false);
+        for (uint32_t a = 0; a < lh->num_apps && a < 4; a++) {
+            if (lh->apps[a].sec_code_size > 0 &&
+                lh->apps[a].sec_code_off + lh->apps[a].sec_code_size <= bh->data_size)
+                nv_flcn_load_imem(NV_PSEC_BASE, lh->apps[a].sec_code_off,
+                                  img + lh->apps[a].sec_code_off, lh->apps[a].sec_code_size, true);
+        }
+        nv_flcn_load_dmem(NV_PSEC_BASE, 0, dmem_copy, lh->data_size);
+        kfree(dmem_copy);
 
-    nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX0, (uint32_t)(wpr_meta_pa & 0xFFFFFFFFULL));
-    nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX1, (uint32_t)(wpr_meta_pa >> 32));
-    nv_wr32(NV_PSEC_BASE + NV_FLCN_BOOTVEC, lh->non_sec_code_off);
-    nv_wr32(NV_PSEC_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX0, (uint32_t)(wpr_meta_pa & 0xFFFFFFFFULL));
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_MAILBOX1, (uint32_t)(wpr_meta_pa >> 32));
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_BOOTVEC, lh->non_sec_code_off);
+        nv_wr32(NV_PSEC_BASE + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
+    }
 
     for (int i = 0; i < 500; i++) {
         uint32_t ctl = nv_rd32(NV_PSEC_BASE + NV_FLCN_CPUCTL);
@@ -1567,6 +1607,8 @@ void nvidia_turing_post_payload_init(void)
         nv_fwsec_ok = (nv_pre_wpr2_hi > nv_pre_wpr2_lo);
 
     nv_flcn_reset(NV_PGSP_BASE);
+    if (nv_gen >= NV_GEN_AMPERE)
+        nv_wr32(NV_PGSP_BASE + 0x1668U, nv_rd32(NV_PGSP_BASE + 0x1668U) | 0x111U);
     nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
     nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX1, (uint32_t)(nv_libos_pa >> 32));
 
