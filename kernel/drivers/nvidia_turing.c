@@ -26,6 +26,7 @@
 struct nv_bo {
     bool     used;
     bool     exported;
+    bool     is_gart;
     uint32_t handle;
     uint64_t size;
     uint64_t vram_off;
@@ -1665,6 +1666,8 @@ static void nv_bo_sync_to_vram(uint32_t handle)
         return;
     for (int i = 0; i < NV_MAX_BOS; i++) {
         if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            if (nv_bos[i].is_gart)
+                return; /* Zero-copy coherent sysmem DMA mapped directly in GPU VMM */
             if (nv_bar1_va && nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz) {
                 drm_gem_copy_out(handle, (void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
             } else {
@@ -1686,6 +1689,8 @@ static void nv_bo_sync_from_vram(uint32_t handle)
         return;
     for (int i = 0; i < NV_MAX_BOS; i++) {
         if (nv_bos[i].used && nv_bos[i].handle == handle) {
+            if (nv_bos[i].is_gart)
+                return; /* Zero-copy coherent sysmem DMA mapped directly in GPU VMM */
             if (nv_bar1_va && nv_bos[i].vram_off + nv_bos[i].size <= nv_bar1_map_sz) {
                 drm_gem_copy_in(handle, (const void *)(uintptr_t)(nv_bar1_va + nv_bos[i].vram_off), (size_t)nv_bos[i].size);
             } else {
@@ -1910,7 +1915,17 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 for (int i = 0; i < NV_MAX_BOS; i++) {
                     if (nv_bos[i].used && nv_bos[i].handle == op.handle) {
                         uint64_t sz = op.range ? op.range : nv_bos[i].size;
-                        nv_vmm_map_range(op.addr, nv_bos[i].vram_off + op.bo_offset, sz, false);
+                        if (nv_bos[i].is_gart) {
+                            uint64_t np = (sz + 4095ULL) / 4096ULL;
+                            uint64_t p0 = op.bo_offset >> 12;
+                            for (uint64_t pg = 0; pg < np; pg++) {
+                                uint64_t pa = drm_gem_page_pa(op.handle, p0 + pg);
+                                if (pa) nv_vmm_map_4k(op.addr + pg * 4096ULL, pa, true);
+                            }
+                            nv_vm_bindings++;
+                        } else {
+                            nv_vmm_map_range(op.addr, nv_bos[i].vram_off + op.bo_offset, sz, false);
+                        }
                         break;
                     }
                 }
@@ -1988,17 +2003,31 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             if (!nv_bos[i].used) { slot = i; break; }
         }
         if (slot < 0) return -28;
-        uint64_t off = nv_vram_alloc(sz, req.align ? req.align : 4096);
-        if (!off) return -12;
+        bool is_gart = (req.domain == 4U); /* NOUVEAU_GEM_DOMAIN_GART: zero-copy coherent sysmem DMA */
+        uint64_t off = is_gart ? 0ULL : nv_vram_alloc(sz, req.align ? req.align : 4096);
+        if (!is_gart && !off) return -12;
         uint32_t gem_h = 0;
-        if (drm_alloc_gem(sz, &gem_h) != 0 || !gem_h)
+        if (drm_alloc_gem(sz, &gem_h) != 0 || !gem_h) {
+            if (off) nv_vram_free(off, sz);
             return -12;
+        }
         uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, 65536ULL);
         nv_gpu_va_cursor = gva + sz;
-        if (nv_vmm_pd3_pa)
-            nv_vmm_map_range(gva, off, sz, false);
+        if (nv_vmm_pd3_pa) {
+            if (is_gart) {
+                uint64_t np = sz >> 12;
+                for (uint64_t pg = 0; pg < np; pg++) {
+                    uint64_t pa = drm_gem_page_pa(gem_h, pg);
+                    if (pa) nv_vmm_map_4k(gva + pg * 4096ULL, pa, true);
+                }
+                nv_vm_bindings++;
+            } else {
+                nv_vmm_map_range(gva, off, sz, false);
+            }
+        }
         nv_bos[slot].used = true;
         nv_bos[slot].exported = false;
+        nv_bos[slot].is_gart = is_gart;
         nv_bos[slot].handle = gem_h;
         nv_bos[slot].size = sz;
         nv_bos[slot].vram_off = off;

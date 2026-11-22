@@ -186,6 +186,7 @@ int  drm_gem_copy_in(uint32_t handle, const void *src, size_t max_len);
 int  drm_gem_copy_out_off(uint32_t handle, uint64_t off, void *dst, size_t len);
 int  drm_gem_copy_in_off(uint32_t handle, uint64_t off, const void *src, size_t len);
 int  drm_gem_write32(uint32_t handle, uint64_t off, uint32_t val);
+uint64_t drm_gem_page_pa(uint32_t handle, uint64_t page_idx);
 void drm_init(void);
 int  virtio_gpu_init(void);
 int  nvidia_turing_init(void);

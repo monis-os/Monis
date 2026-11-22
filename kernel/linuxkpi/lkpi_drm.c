@@ -319,6 +319,12 @@ int drm_gem_write32(uint32_t handle, uint64_t off, uint32_t val)
     return (shm_write(g->shm, off, &val, 4) == 4) ? 0 : -EIO;
 }
 
+uint64_t drm_gem_page_pa(uint32_t handle, uint64_t page_idx)
+{
+    struct drm_gem_obj *g = gem_find(handle);
+    return (g && g->shm) ? shm_frame(g->shm, page_idx) : 0;
+}
+
 static void drm_release(struct file *f)
 {
     if (f && f->priv) {
