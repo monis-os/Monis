@@ -430,8 +430,11 @@ struct shm *monis_drm_get_shm_for_offset(struct file *f, uint64_t off)
     uint32_t h = (uint32_t)(off >> 12);
     if (h) {
         struct drm_gem_obj *g = gem_find(h);
-        if (g && g->shm)
+        if (g && g->shm) {
+            extern void nvidia_gem_mark_mapped(uint32_t handle);
+            nvidia_gem_mark_mapped(h);
             return g->shm;
+        }
     }
     return drm_get_shm_op(f);
 }

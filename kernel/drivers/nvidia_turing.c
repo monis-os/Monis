@@ -27,6 +27,8 @@ struct nv_bo {
     bool     used;
     bool     exported;
     bool     is_gart;
+    bool     cpu_mapped;
+    bool     cpu_dirty;
     uint32_t handle;
     uint64_t size;
     uint64_t vram_off;
@@ -1695,6 +1697,8 @@ static void nv_bo_sync_to_vram(uint32_t handle)
     struct nv_bo *bo = nv_bo_find(handle);
     if (!bo || bo->is_gart)
         return; /* Zero-copy coherent sysmem DMA mapped directly in GPU VMM */
+    if (!bo->cpu_dirty && !bo->cpu_mapped)
+        return; /* Pure-VRAM GPU render target/depth buffer: never overwrite GPU VRAM with stale shm! */
     if (nv_bar1_va && bo->vram_off + bo->size <= nv_bar1_map_sz) {
         drm_gem_copy_out(handle, (void *)(uintptr_t)(nv_bar1_va + bo->vram_off), (size_t)bo->size);
     } else {
@@ -1705,6 +1709,7 @@ static void nv_bo_sync_to_vram(uint32_t handle)
                 nv_pramin_write(bo->vram_off + off, tmp, chunk);
         }
     }
+    bo->cpu_dirty = false;
 }
 
 static void nv_bo_sync_from_vram(uint32_t handle)
@@ -1723,6 +1728,15 @@ static void nv_bo_sync_from_vram(uint32_t handle)
             nv_pramin_read(bo->vram_off + off, tmp, chunk);
             drm_gem_copy_in_off(handle, off, tmp, chunk);
         }
+    }
+}
+
+void nvidia_gem_mark_mapped(uint32_t handle)
+{
+    struct nv_bo *bo = nv_bo_find(handle);
+    if (bo) {
+        bo->cpu_mapped = true;
+        bo->cpu_dirty = true;
     }
 }
 
@@ -2084,6 +2098,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_bos[slot].used = true;
         nv_bos[slot].exported = false;
         nv_bos[slot].is_gart = is_gart;
+        nv_bos[slot].cpu_mapped = false;
+        nv_bos[slot].cpu_dirty = false;
         nv_bos[slot].handle = gem_h;
         nv_bo_idx[gem_h & 4095U] = (uint16_t)(slot + 1);
         nv_bos[slot].size = sz;
@@ -2111,6 +2127,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         struct { uint32_t handle; } fini;
         if (arg && lx_ok(arg, sizeof(fini), false)) {
             memcpy(&fini, (const void *)arg, sizeof(fini));
+            struct nv_bo *fbo = nv_bo_find(fini.handle);
+            if (fbo) fbo->cpu_dirty = true;
             nv_bo_sync_to_vram(fini.handle);
         }
         return 0;
@@ -2184,6 +2202,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 else if (rl.flags & 2U) val = (uint32_t)(addr >> 32);/* HIGH */
                 if (rl.flags & 4U) val |= (tdom & 2U) ? rl.vor : rl.tor; /* OR */
                 drm_gem_write32(rbo.handle, rl.reloc_bo_offset, val);
+                struct nv_bo *rbo_ptr = nv_bo_find(rbo.handle);
+                if (rbo_ptr) rbo_ptr->cpu_dirty = true;
             }
         }
         /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs (O(1) lookup) */
@@ -2195,7 +2215,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             memcpy(&bo_ent, (const void *)bp, sizeof(bo_ent));
             struct nv_bo *pbo = nv_bo_find(bo_ent.handle);
             if (pbo) {
-                nv_bo_sync_to_vram(bo_ent.handle);
+                if (pbo->cpu_dirty || (pbo->cpu_mapped && !(bo_ent.write_domains & 2U)))
+                    nv_bo_sync_to_vram(bo_ent.handle);
                 if (!bo_ent.presumed_valid || bo_ent.presumed_offset != pbo->gpu_va) {
                     bo_ent.presumed_valid = 1;
                     bo_ent.presumed_domain = pbo->domain;
