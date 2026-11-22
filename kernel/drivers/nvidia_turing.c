@@ -94,6 +94,7 @@ static uint64_t nv_exec_submits;
 static uint64_t nv_fence_pa;
 static volatile uint32_t *nv_fence_va;
 static uint32_t nv_fence_seq;
+static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static char nv_status_msg[128] = "Probed (waiting for payload firmware)";
 
@@ -236,7 +237,7 @@ static void nv_publish_proc(void)
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "WPR2     : lo=0x%08x hi=0x%08x  SEC2_OK=%d (mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
-        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u\n"
+        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
         nv_pdev.bus, nv_pdev.slot, nv_pdev.func,
@@ -251,7 +252,7 @@ static void nv_publish_proc(void)
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
-        nv_fence_seq,
+        nv_fence_seq, (unsigned long)nv_irq_count,
         nv_status_msg);
     vfs_write_file("/proc/nv", buf, (size_t)len);
 }
@@ -900,6 +901,37 @@ static int nv_gsp_rm_alloc(uint32_t h_root, uint32_t h_parent, uint32_t h_new, u
     return 0;
 }
 
+static int nv_gsp_rm_control(uint32_t h_client, uint32_t h_object, uint32_t cmd,
+                             const void *params, uint32_t params_sz)
+{
+    if (!nv_gsp_init_done)
+        return -1;
+    uint8_t buf[512];
+    if (sizeof(struct gsp_rm_ctrl_req) + params_sz > sizeof(buf))
+        return -22;
+    struct gsp_rm_ctrl_req *req = (struct gsp_rm_ctrl_req *)buf;
+    memset(req, 0, sizeof(*req));
+    req->h_client = h_client;
+    req->h_object = h_object;
+    req->cmd = cmd;
+    req->params_size = params_sz;
+    if (params && params_sz)
+        memcpy(buf + sizeof(*req), params, params_sz);
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_RM_CONTROL, buf, (uint32_t)(sizeof(*req) + params_sz));
+    return 0;
+}
+
+static void nv_poll_irq_ack(void)
+{
+    if (nv_sim_mode || !nv_bar0)
+        return;
+    uint32_t gsp_irq = nv_rd32(NV_PGSP_BASE + NV_FLCN_IRQSTAT);
+    if (gsp_irq) {
+        nv_wr32(NV_PGSP_BASE + NV_FLCN_IRQSCLR, gsp_irq);
+        nv_irq_count++;
+    }
+}
+
 static void nv_gsp_init_rm_hierarchy(void)
 {
     if (!nv_gsp_init_done)
@@ -912,6 +944,10 @@ static void nv_gsp_init_rm_hierarchy(void)
     nv_gsp_rm_alloc(nv_h_client, nv_h_device, nv_h_subdevice, NV20_SUBDEVICE_0, sub_params, sizeof(sub_params));
     uint64_t va_params[4] = { 0, 0x100000000000ULL, 0, 0 }; /* 49-bit VASpace */
     nv_gsp_rm_alloc(nv_h_client, nv_h_device, nv_h_vaspace, FERMI_VASPACE_A, va_params, sizeof(va_params));
+    /* Query subdevice GPU info via RM_CONTROL (NV2080_CTRL_CMD_GPU_GET_INFO = 0x20800102) */
+    uint32_t gpu_info_req[4] = { 0, 0, 0, 0 };
+    nv_gsp_rm_control(nv_h_client, nv_h_subdevice, 0x20800102U, gpu_info_req, sizeof(gpu_info_req));
+    nv_poll_irq_ack();
     nv_rm_objects_ready = true;
 }
 
