@@ -1202,6 +1202,11 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
             }
             nv_delay_ms(2);
         }
+        if (!ok && nv_fwsec_step == 7) {
+            /* Capture GSP Falcon CPUCTL + MAILBOX0 + BOOTVEC on timeout */
+            nv_fwsec_err = nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL);
+            nv_fwsec_pt  = nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
+        }
     }
 
     kfree(acr_bl);
