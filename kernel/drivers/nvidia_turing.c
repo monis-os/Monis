@@ -900,6 +900,8 @@ static void nv_vbios_read_raw(uint32_t src, uint32_t off, void *dst, size_t len)
             size_t copy = (len - i) < avail ? (len - i) : avail;
             memcpy(p + i, b + shift, copy);
             i += copy;
+            if ((i & 4095U) == 0 && current)
+                schedule();
         }
     } else {
         nv_pramin_read((nv_vram_bytes - 0x100000ULL) + off, dst, len);
@@ -1618,9 +1620,9 @@ void nvidia_turing_post_payload_init(void);
 int nvidia_turing_kthread(void *arg)
 {
     (void)arg;
-    /* Let the entire boot splash + lock screen finish smoothly before streaming 23.75 MiB GSP firmware from USB */
+    /* Let the entire boot splash + lock screen + desktop settle smoothly before streaming 23.75 MiB GSP firmware from USB */
     if (!nv_sim_mode)
-        sleep_ms(6000);
+        sleep_ms(10000);
     nvidia_turing_post_payload_init();
     return 0;
 }
