@@ -1175,12 +1175,12 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         } __attribute__((packed)) bdesc;
         memset(&bdesc, 0, sizeof(bdesc));
         bdesc.ctx_dma = 2U; /* FALCON_DMAIDX_PHYS_SYS_NCOH */
-        bdesc.code_dma_base = fw_pa;
+        bdesc.code_dma_base = fw_pa >> 8;
         bdesc.non_sec_code_off = d2.imem_phys;
         bdesc.non_sec_code_size = d2.imem_load_sz - d2.imem_sec_sz;
         bdesc.sec_code_off = d2.imem_sec_base;
         bdesc.sec_code_size = d2.imem_sec_sz;
-        bdesc.data_dma_base = fw_pa + d2.dmem_off;
+        bdesc.data_dma_base = (fw_pa + d2.dmem_off) >> 8;
         bdesc.data_size = d2.dmem_load_sz;
 
         uint32_t tcfg = nv_rd32(flcn_base + 0x600U + bdesc.ctx_dma * 4U);
