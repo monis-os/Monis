@@ -1212,7 +1212,7 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
             nv_delay_ms(2);
         }
         if (!ok && nv_fwsec_step == 7) {
-            nv_fwsec_err = nv_rd32(flcn_base + NV_FLCN_CPUCTL);
+            nv_fwsec_err = nv_rd32(flcn_base + 0x04CU); /* IDLESTATE */
             nv_fwsec_pt  = nv_rd32(flcn_base + NV_FLCN_MAILBOX0);
         }
         if (nv_fwsec_step >= 8)
