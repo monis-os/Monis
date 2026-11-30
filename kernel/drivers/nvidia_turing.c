@@ -1160,7 +1160,11 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
     __asm__ volatile("sfence" ::: "memory");
 
     bool ok = false;
-    if (patched && nv_flcn_reset(NV_PGSP_BASE)) {
+    uint32_t flcn_base = NV_PGSP_BASE;
+    for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+        flcn_base = (attempt == 0) ? NV_PGSP_BASE : NV_PSEC_BASE;
+        if (!patched || !nv_flcn_reset(flcn_base))
+            continue;
         struct {
             uint32_t reserved[4], signature[4], ctx_dma;
             uint64_t code_dma_base;
@@ -1179,24 +1183,24 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         bdesc.data_dma_base = fw_pa + d2.dmem_off;
         bdesc.data_size = d2.dmem_load_sz;
 
-        uint32_t tcfg = nv_rd32(NV_PGSP_BASE + 0x600U + bdesc.ctx_dma * 4U);
-        nv_wr32(NV_PGSP_BASE + 0x600U + bdesc.ctx_dma * 4U, (tcfg & ~7U) | 5U);
+        uint32_t tcfg = nv_rd32(flcn_base + 0x600U + bdesc.ctx_dma * 4U);
+        nv_wr32(flcn_base + 0x600U + bdesc.ctx_dma * 4U, (tcfg & ~7U) | 5U);
         /* Exact gm200_flcn_fw_load(): load acr/bl.bin at top of physical IMEM (code.limit - boot_size)
          * while tagging its IMEM blocks with virtual tag abld.start_tag (0xFE -> virtual 0xFE00)! */
-        uint32_t code_limit = (nv_rd32(NV_PGSP_BASE + 0x108U) & 0x1FFU) << 8;
+        uint32_t code_limit = (nv_rd32(flcn_base + 0x108U) & 0x1FFU) << 8;
         uint32_t imem_dst = (code_limit > abld.code_sz) ? (code_limit - abld.code_sz) : 0U;
-        nv_flcn_load_imem_tagged(NV_PGSP_BASE, imem_dst, abld.start_tag,
+        nv_flcn_load_imem_tagged(flcn_base, imem_dst, abld.start_tag,
                                  acr_bl + abh->data_offset + abld.code_off, abld.code_sz, false);
-        nv_flcn_load_dmem(NV_PGSP_BASE, 0, (const uint8_t *)&bdesc, sizeof(bdesc));
-        nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, 0xCAFEBEEFU);
-        nv_wr32(NV_PGSP_BASE + NV_FLCN_BOOTVEC, abld.start_tag << 8);
+        nv_flcn_load_dmem(flcn_base, 0, (const uint8_t *)&bdesc, sizeof(bdesc));
+        nv_wr32(flcn_base + NV_FLCN_MAILBOX0, 0xCAFEBEEFU);
+        nv_wr32(flcn_base + NV_FLCN_BOOTVEC, abld.start_tag << 8);
         nv_fwsec_step = 7;
-        nv_flcn_start(NV_PGSP_BASE);
+        nv_flcn_start(flcn_base);
         nv_delay_ms(2);
-        if (nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL) == 0U)
-            nv_wr32(NV_PGSP_BASE + 0x130U, NV_FLCN_CPUCTL_STARTCPU);
+        if (nv_rd32(flcn_base + NV_FLCN_CPUCTL) == 0U)
+            nv_wr32(flcn_base + 0x130U, NV_FLCN_CPUCTL_STARTCPU);
         for (int i = 0; i < 500; i++) {
-            if (nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL) & NV_FLCN_CPUCTL_HALTED) {
+            if (nv_rd32(flcn_base + NV_FLCN_CPUCTL) & NV_FLCN_CPUCTL_HALTED) {
                 nv_fwsec_err = nv_rd32(0x001400U + 0xEU * 4U) >> 16;
                 uint32_t wlo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
                 uint32_t whi = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_HI);
@@ -1207,10 +1211,11 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
             nv_delay_ms(2);
         }
         if (!ok && nv_fwsec_step == 7) {
-            /* Capture NV_PMC_ENABLE (0x200) + MAILBOX0 on timeout */
-            nv_fwsec_err = nv_rd32(0x000200U);
-            nv_fwsec_pt  = nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
+            nv_fwsec_err = nv_rd32(flcn_base + NV_FLCN_CPUCTL);
+            nv_fwsec_pt  = nv_rd32(flcn_base + NV_FLCN_MAILBOX0);
         }
+        if (nv_fwsec_step >= 8)
+            break;
     }
 
     kfree(acr_bl);
