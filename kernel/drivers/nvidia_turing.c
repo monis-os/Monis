@@ -1207,8 +1207,8 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
             nv_delay_ms(2);
         }
         if (!ok && nv_fwsec_step == 7) {
-            /* Capture GSP Falcon CPUCTL + MAILBOX0 + BOOTVEC on timeout */
-            nv_fwsec_err = nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL);
+            /* Capture NV_PMC_ENABLE (0x200) + MAILBOX0 on timeout */
+            nv_fwsec_err = nv_rd32(0x000200U);
             nv_fwsec_pt  = nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
         }
     }
