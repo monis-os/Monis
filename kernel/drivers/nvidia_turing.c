@@ -1620,7 +1620,10 @@ void nvidia_turing_post_payload_init(void);
 int nvidia_turing_kthread(void *arg)
 {
     (void)arg;
-    /* Let the entire boot splash + lock screen + desktop settle smoothly before streaming 23.75 MiB GSP firmware from USB */
+    /* Only auto-stream 23.75 MiB GSP firmware at boot in Tumilator or when `nvgsp` boot arg is set
+     * so real-hardware USB xHCI never contends with the boot animation or USB mouse. */
+    if (!nv_sim_mode && !cmdline_has("nvgsp"))
+        return 0;
     if (!nv_sim_mode)
         sleep_ms(10000);
     nvidia_turing_post_payload_init();
