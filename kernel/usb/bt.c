@@ -740,6 +740,10 @@ void bt_publish(void)
 int bt_attach(struct usb_dev *d, uint8_t iface, struct usb_ep *ep_evt, uint8_t ep_evt_addr, uint8_t ep_evt_mps,
               struct usb_ep *ep_acl_in, struct usb_ep *ep_acl_out)
 {
+    (void)d; (void)iface; (void)ep_evt; (void)ep_evt_addr; (void)ep_evt_mps;
+    (void)ep_acl_in; (void)ep_acl_out;
+    /* Bluetooth disabled: prevents Intel 8087:0026 ibt-19-0-4.sfi RSA-reject reset/re-plug storm on xHCI */
+    return -1;
     (void)ep_evt_addr;
     struct bt_adapter *ad = NULL;
     int idx = -1;
