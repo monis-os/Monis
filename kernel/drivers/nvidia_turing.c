@@ -1183,6 +1183,7 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         bdesc.data_dma_base = (fw_pa + d2.dmem_off) >> 8;
         bdesc.data_size = d2.dmem_load_sz;
 
+        nv_flcn_init_fbif(flcn_base);
         uint32_t tcfg = nv_rd32(flcn_base + 0x600U + bdesc.ctx_dma * 4U);
         nv_wr32(flcn_base + 0x600U + bdesc.ctx_dma * 4U, (tcfg & ~7U) | 5U);
         /* Exact gm200_flcn_fw_load(): load acr/bl.bin at top of physical IMEM (code.limit - boot_size)
