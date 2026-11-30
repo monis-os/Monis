@@ -1193,6 +1193,8 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         nv_fwsec_step = 7;
         nv_flcn_start(NV_PGSP_BASE);
         nv_delay_ms(2);
+        if (nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL) == 0U)
+            nv_wr32(NV_PGSP_BASE + 0x130U, NV_FLCN_CPUCTL_STARTCPU);
         for (int i = 0; i < 500; i++) {
             if (nv_rd32(NV_PGSP_BASE + NV_FLCN_CPUCTL) & NV_FLCN_CPUCTL_HALTED) {
                 nv_fwsec_err = nv_rd32(0x001400U + 0xEU * 4U) >> 16;
