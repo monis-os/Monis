@@ -1373,8 +1373,11 @@ static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t pay
         csum64 ^= w64[i];
     mh->checksum = (uint32_t)(csum64 >> 32) ^ (uint32_t)(csum64 & 0xFFFFFFFFU);
 
+    for (size_t off = 0; off < (size_t)elem_cnt * GSP_PAGE_SIZE; off += 64U)
+        __asm__ volatile("clflush (%0)" :: "r"(slot + off) : "memory");
     __asm__ volatile("sfence" ::: "memory");
     tx->write_ptr = (wp + elem_cnt) % (GSP_QUEUE_PAGES - 1U);
+    __asm__ volatile("clflush (%0); sfence" :: "r"(tx) : "memory");
     nv_wr32(NV_PGSP_QUEUE_HEAD(0), 0U);
 }
 
@@ -1587,8 +1590,8 @@ static uint32_t nv_gsp_poll_msgq(void)
     if (!nv_msgq_va || !nv_cmdq_va)
         return 0;
     struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
-    struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 64);
-    struct gsp_queue_rx_hdr *msg_rx = (struct gsp_queue_rx_hdr *)(nv_msgq_va + 64);
+    struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 32);
+    struct gsp_queue_rx_hdr *msg_rx = (struct gsp_queue_rx_hdr *)(nv_msgq_va + 32);
     __asm__ volatile("lfence" ::: "memory");
     uint32_t wp = gsp_tx->write_ptr % (GSP_QUEUE_PAGES - 1U);
     uint32_t rp = cpu_rx->read_ptr % (GSP_QUEUE_PAGES - 1U);
@@ -1734,7 +1737,7 @@ void nvidia_turing_post_payload_init(void)
     cmd_tx->msg_count  = GSP_QUEUE_PAGES - 1U;
     cmd_tx->write_ptr  = 0;
     cmd_tx->flags      = GSP_MSGQ_FLAGS_SWAP_RX;
-    cmd_tx->rx_hdr_off = 64;
+    cmd_tx->rx_hdr_off = 32;
     cmd_tx->entry_off  = GSP_PAGE_SIZE;
 
     /* Exact tu102_gsp_vga_workspace_addr() + r535_gsp_oneinit() FB WPR2 layout */
@@ -1901,9 +1904,10 @@ void nvidia_turing_post_payload_init(void)
     }
     if (nv_gen < NV_GEN_AMPERE) {
         nv_riscv_cpuctl = nv_rd32(NV_PGSP_BASE + 0x1240U); /* TU102 RISCV_ACTIVE */
-        uint32_t cmd_rp = ((struct gsp_queue_rx_hdr *)(nv_msgq_va + 64))->read_ptr & 0xFFU;
+        uint32_t cmd_rp = ((struct gsp_queue_rx_hdr *)(nv_msgq_va + 32))->read_ptr & 0xFFU;
         uint32_t msg_wp = ((struct gsp_queue_tx_hdr *)nv_msgq_va)->write_ptr & 0xFFU;
-        nv_riscv_br_ret = (cmd_rp << 24) | (msg_wp << 16) | (last_fn & 0xFFFFU);
+        uint32_t mb0    = nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0) & 0xFFFFU;
+        nv_riscv_br_ret = (cmd_rp << 24) | (msg_wp << 16) | (last_fn ? (last_fn & 0xFFFFU) : mb0);
     } else {
         nv_riscv_cpuctl = nv_rd32(NV_PRISCV_RISCV_CPUCTL);
         nv_riscv_br_ret = nv_rd32(NV_PRISCV_RISCV_BR_RETCODE);

@@ -65,7 +65,7 @@
 #define NV_FLCN_FBIF_CTL                 0x0624U
 #define NV_FLCN_FBIF_CTL_ENABLE          (1U << 0)
 #define NV_FLCN_FBIF_CTL_ALLOW_PHYS      (1U << 7)
-#define NV_FLCN_FBIF_TRANSCFG_PHYS_COH   ((2U << 0) | (1U << 2)) /* TARGET_COHERENT_SYSMEM | MEM_TYPE_PHYSICAL */
+#define NV_FLCN_FBIF_TRANSCFG_PHYS_COH   ((1U << 0) | (1U << 2)) /* TARGET_COHERENT_SYSMEM (1) | MEM_TYPE_PHYSICAL (4) = 5 */
 
 /* GSP RISC-V & Queue Doorbells */
 #define NV_PGSP_QUEUE_HEAD(i)            (NV_PGSP_BASE + 0x0C00U + (i) * 8U)
