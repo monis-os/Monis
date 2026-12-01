@@ -1452,7 +1452,7 @@ static void nv_gsp_init_rm_hierarchy(void)
     nv_rm_objects_ready = true;
 }
 
-/* Dump GSP MAILBOX0/1, msgq header, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
+/* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
     static char out[4096];
@@ -1461,24 +1461,33 @@ static void nv_dump_gsp_logs(void)
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
     pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
         "GSP MBOX0=0x%08x MBOX1=0x%08x\n", mb0, mb1);
+    if (nv_cmdq_va && pos + 200 < sizeof(out)) {
+        const uint32_t *cw = (const uint32_t *)nv_cmdq_va;
+        pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+            "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n",
+            cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8]);
+    }
     if (nv_msgq_va && pos + 200 < sizeof(out)) {
         const uint32_t *mw = (const uint32_t *)nv_msgq_va;
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
-            "MSGQ[0..9]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n",
+            "MSGQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n",
             mw[0], mw[1], mw[2], mw[3], mw[4], mw[5], mw[6], mw[7], mw[8]);
     }
-    const uint64_t pas[2] = { nv_loginit_pa, nv_logrm_pa };
-    const char *tags[2] = { "LOGINIT", "LOGRM" };
+    const uint64_t pas[2] = { nv_logrm_pa, nv_loginit_pa };
+    const char *tags[2] = { "LOGRM", "LOGINIT" };
     for (int b = 0; b < 2; b++) {
         if (!pas[b] || pos + 128 >= sizeof(out)) continue;
         const uint64_t *q = (const uint64_t *)P2V(pas[b]);
         uint64_t put = q[0];
-        pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "--- %s put=0x%lx ---\n", tags[b], (unsigned long)put);
-        const uint64_t *ring = (const uint64_t *)((const uint8_t *)P2V(pas[b]) + 4096);
-        uint32_t nwords = (put / 8U < 32U) ? (uint32_t)(put / 8U) : 32U;
-        for (uint32_t i = 0; i < nwords && pos + 24 < sizeof(out); i++) {
+        /* Find first non-zero qword after PTE array (index 17 = offset 136) */
+        uint32_t first = 17U;
+        while (first < 8192U && q[first] == 0ULL) first++;
+        pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+            "--- %s put=0x%lx first_off=0x%x ---\n", tags[b], (unsigned long)put, first * 8U);
+        uint32_t nwords = (b == 0) ? 40U : 32U;
+        for (uint32_t i = 0; i < nwords && first + i < 8192U && pos + 24 < sizeof(out); i++) {
             pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "%016lx%s",
-                (unsigned long)ring[i], ((i & 3U) == 3U || i + 1U == nwords) ? "\n" : " ");
+                (unsigned long)q[first + i], ((i & 3U) == 3U || i + 1U == nwords) ? "\n" : " ");
         }
     }
     out[pos] = '\0';
