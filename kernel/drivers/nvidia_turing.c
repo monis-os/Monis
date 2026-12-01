@@ -1604,8 +1604,9 @@ static uint32_t nv_gsp_poll_msgq(void)
     }
     uint32_t step = mh->elem_count ? mh->elem_count : 1U;
     uint32_t nrp = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+    __asm__ volatile("sfence" ::: "memory");
     cpu_rx->read_ptr = nrp;
-    msg_rx->read_ptr = nrp;
+    (void)msg_rx;
     return fn;
 }
 
@@ -1885,18 +1886,29 @@ void nvidia_turing_post_payload_init(void)
     }
 
     nv_wr32(NV_PGSP_BASE + 0x080U, nv_bl_app_version);
+    nv_wr32(NV_PGSP_QUEUE_HEAD(0), 0U);
 
-    for (int i = 0; i < 600; i++) {
+    uint32_t last_fn = 0;
+    for (int i = 0; i < 1000; i++) {
         uint32_t fn = nv_gsp_poll_msgq();
+        if (fn != 0)
+            last_fn = fn;
         if (fn == NV_VGPU_MSG_EVENT_GSP_INIT_DONE || nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
             nv_gsp_init_done = true;
             break;
         }
         nv_delay_ms(5);
     }
-    nv_riscv_cpuctl = nv_rd32(NV_PRISCV_RISCV_CPUCTL);
-    nv_riscv_bcr    = nv_rd32(NV_PRISCV_RISCV_BCR_CTRL);
-    nv_riscv_br_ret = nv_rd32(NV_PRISCV_RISCV_BR_RETCODE);
+    if (nv_gen < NV_GEN_AMPERE) {
+        nv_riscv_cpuctl = nv_rd32(NV_PGSP_BASE + 0x1240U); /* TU102 RISCV_ACTIVE */
+        uint32_t cmd_rp = ((struct gsp_queue_rx_hdr *)(nv_msgq_va + 64))->read_ptr & 0xFFU;
+        uint32_t msg_wp = ((struct gsp_queue_tx_hdr *)nv_msgq_va)->write_ptr & 0xFFU;
+        nv_riscv_br_ret = (cmd_rp << 24) | (msg_wp << 16) | (last_fn & 0xFFFFU);
+    } else {
+        nv_riscv_cpuctl = nv_rd32(NV_PRISCV_RISCV_CPUCTL);
+        nv_riscv_br_ret = nv_rd32(NV_PRISCV_RISCV_BR_RETCODE);
+    }
+    nv_riscv_bcr = nv_rd32(NV_PRISCV_RISCV_BCR_CTRL);
     nv_dump_gsp_logs();
 
     if (nv_gsp_init_done) {
