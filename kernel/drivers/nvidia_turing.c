@@ -1175,19 +1175,24 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         } __attribute__((packed)) bdesc;
         memset(&bdesc, 0, sizeof(bdesc));
         bdesc.ctx_dma = 2U; /* FALCON_DMAIDX_PHYS_SYS_NCOH */
-        bdesc.code_dma_base = fw_pa >> 8;
+        bdesc.code_dma_base = fw_pa;
         bdesc.non_sec_code_off = d2.imem_phys;
         bdesc.non_sec_code_size = d2.imem_load_sz - d2.imem_sec_sz;
         bdesc.sec_code_off = d2.imem_sec_base;
         bdesc.sec_code_size = d2.imem_sec_sz;
-        bdesc.data_dma_base = (fw_pa + d2.dmem_off) >> 8;
+        bdesc.data_dma_base = fw_pa + d2.dmem_off;
         bdesc.data_size = d2.dmem_load_sz;
 
-        nv_flcn_init_fbif(flcn_base);
+        /* Exact gm200_flcn_fw_load() + tu102_gsp_fwsec_load_bld():
+         * preserve FBIF_CTL hardware bits while setting ALLOW_PHYS_NO_CTX (bit 7),
+         * clear DMACTL, and set TRANSCFG(ctx_dma) = 5 (PHYS_SYS_NCOH). */
+        nv_wr32(flcn_base + NV_FLCN_FBIF_CTL,
+                nv_rd32(flcn_base + NV_FLCN_FBIF_CTL) | NV_FLCN_FBIF_CTL_ALLOW_PHYS);
+        nv_wr32(flcn_base + NV_FLCN_DMACTL, 0U);
         uint32_t tcfg = nv_rd32(flcn_base + 0x600U + bdesc.ctx_dma * 4U);
         nv_wr32(flcn_base + 0x600U + bdesc.ctx_dma * 4U, (tcfg & ~7U) | 5U);
         /* Exact gm200_flcn_fw_load(): load acr/bl.bin at top of physical IMEM (code.limit - boot_size)
-         * while tagging its IMEM blocks with virtual tag abld.start_tag (0xFE -> virtual 0xFE00)! */
+         * while tagging its IMEM blocks with virtual tag abld.start_tag (0xFD -> virtual 0xFD00)! */
         uint32_t code_limit = (nv_rd32(flcn_base + 0x108U) & 0x1FFU) << 8;
         uint32_t imem_dst = (code_limit > abld.code_sz) ? (code_limit - abld.code_sz) : 0U;
         nv_flcn_load_imem_tagged(flcn_base, imem_dst, abld.start_tag,
@@ -1200,7 +1205,7 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         nv_delay_ms(2);
         if (nv_rd32(flcn_base + NV_FLCN_CPUCTL) == 0U)
             nv_wr32(flcn_base + 0x130U, NV_FLCN_CPUCTL_STARTCPU);
-        for (int i = 0; i < 50; i++) {
+        for (int i = 0; i < 500; i++) {
             if (nv_rd32(flcn_base + NV_FLCN_CPUCTL) & NV_FLCN_CPUCTL_HALTED) {
                 nv_fwsec_err = nv_rd32(0x001400U + 0xEU * 4U) >> 16;
                 uint32_t wlo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
