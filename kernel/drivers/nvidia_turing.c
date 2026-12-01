@@ -764,7 +764,10 @@ static void nv_flcn_start(uint32_t base)
 /* Enable Falcon FBIF coherent physical sysmem DMA (required for SEC2 & GSP DMA!) */
 static void nv_flcn_init_fbif(uint32_t base)
 {
-    nv_wr32(base + NV_FLCN_FBIF_CTL, NV_FLCN_FBIF_CTL_ENABLE | NV_FLCN_FBIF_CTL_ALLOW_PHYS);
+    if (nv_sim_mode)
+        nv_wr32(base + NV_FLCN_FBIF_CTL, NV_FLCN_FBIF_CTL_ENABLE | NV_FLCN_FBIF_CTL_ALLOW_PHYS);
+    else
+        nv_wr32(base + NV_FLCN_FBIF_CTL, nv_rd32(base + NV_FLCN_FBIF_CTL) | NV_FLCN_FBIF_CTL_ALLOW_PHYS);
     for (uint32_t i = 0; i < 8; i++)
         nv_wr32(base + NV_FLCN_FBIF_TRANSCFG(i), NV_FLCN_FBIF_TRANSCFG_PHYS_COH);
 }
@@ -1171,41 +1174,18 @@ static bool nv_gsp_fwsec_frts(uint64_t frts_offset, uint64_t frts_size)
         flcn_base = (attempt == 0) ? NV_PGSP_BASE : NV_PSEC_BASE;
         if (!patched || !nv_flcn_reset(flcn_base))
             continue;
-        struct {
-            uint32_t reserved[4], signature[4], ctx_dma;
-            uint64_t code_dma_base;
-            uint32_t non_sec_code_off, non_sec_code_size;
-            uint32_t sec_code_off, sec_code_size, code_entry_point;
-            uint64_t data_dma_base;
-            uint32_t data_size, argc, argv;
-        } __attribute__((packed)) bdesc;
-        memset(&bdesc, 0, sizeof(bdesc));
-        bdesc.ctx_dma = 2U; /* FALCON_DMAIDX_PHYS_SYS_NCOH */
-        bdesc.code_dma_base = fw_pa;
-        bdesc.non_sec_code_off = d2.imem_phys;
-        bdesc.non_sec_code_size = d2.imem_load_sz - d2.imem_sec_sz;
-        bdesc.sec_code_off = d2.imem_sec_base;
-        bdesc.sec_code_size = d2.imem_sec_sz;
-        bdesc.data_dma_base = fw_pa + d2.dmem_off;
-        bdesc.data_size = d2.dmem_load_sz;
-
-        /* Exact gm200_flcn_fw_load() + tu102_gsp_fwsec_load_bld():
-         * preserve FBIF_CTL hardware bits while setting ALLOW_PHYS_NO_CTX (bit 7),
-         * clear DMACTL, and set TRANSCFG(ctx_dma) = 5 (PHYS_SYS_NCOH). */
-        nv_wr32(flcn_base + NV_FLCN_FBIF_CTL,
-                nv_rd32(flcn_base + NV_FLCN_FBIF_CTL) | NV_FLCN_FBIF_CTL_ALLOW_PHYS);
+        (void)abld;
+        /* Load fwsec-frts directly into Falcon IMEM (non-sec + sec) and DMEM via PIO,
+         * matching gm200_flcn_fw_load() direct PIO path and bypassing acr/bl.bin FBIF DMA! */
         nv_wr32(flcn_base + NV_FLCN_DMACTL, 0U);
-        uint32_t tcfg = nv_rd32(flcn_base + 0x600U + bdesc.ctx_dma * 4U);
-        nv_wr32(flcn_base + 0x600U + bdesc.ctx_dma * 4U, (tcfg & ~7U) | 5U);
-        /* Exact gm200_flcn_fw_load(): load acr/bl.bin at top of physical IMEM (code.limit - boot_size)
-         * while tagging its IMEM blocks with virtual tag abld.start_tag (0xFD -> virtual 0xFD00)! */
-        uint32_t code_limit = (nv_rd32(flcn_base + 0x108U) & 0x1FFU) << 8;
-        uint32_t imem_dst = (code_limit > abld.code_sz) ? (code_limit - abld.code_sz) : 0U;
-        nv_flcn_load_imem_tagged(flcn_base, imem_dst, abld.start_tag,
-                                 acr_bl + abh->data_offset + abld.code_off, abld.code_sz, false);
-        nv_flcn_load_dmem(flcn_base, 0, (const uint8_t *)&bdesc, sizeof(bdesc));
+        uint32_t non_sec_sz = (d2.imem_load_sz > d2.imem_sec_sz) ? (d2.imem_load_sz - d2.imem_sec_sz) : 0U;
+        if (non_sec_sz > 0)
+            nv_flcn_load_imem(flcn_base, d2.imem_phys, fw_va, non_sec_sz, false);
+        if (d2.imem_sec_sz > 0)
+            nv_flcn_load_imem(flcn_base, d2.imem_sec_base, fw_va + non_sec_sz, d2.imem_sec_sz, true);
+        nv_flcn_load_dmem(flcn_base, d2.dmem_phys, fw_va + d2.dmem_off, d2.dmem_load_sz);
         nv_wr32(flcn_base + NV_FLCN_MAILBOX0, 0xCAFEBEEFU);
-        nv_wr32(flcn_base + NV_FLCN_BOOTVEC, abld.start_tag << 8);
+        nv_wr32(flcn_base + NV_FLCN_BOOTVEC, d2.imem_phys);
         nv_fwsec_step = 7;
         nv_flcn_start(flcn_base);
         nv_delay_ms(2);
