@@ -1452,29 +1452,33 @@ static void nv_gsp_init_rm_hierarchy(void)
     nv_rm_objects_ready = true;
 }
 
-/* Extract printable ASCII lines from GSP LOGINIT / LOGRM DMA buffers into /proc/nvlog */
+/* Dump GSP MAILBOX0/1, msgq header, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
     static char out[4096];
     size_t pos = 0;
+    uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
+    uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
+    pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+        "GSP MBOX0=0x%08x MBOX1=0x%08x\n", mb0, mb1);
+    if (nv_msgq_va && pos + 200 < sizeof(out)) {
+        const uint32_t *mw = (const uint32_t *)nv_msgq_va;
+        pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+            "MSGQ[0..9]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n",
+            mw[0], mw[1], mw[2], mw[3], mw[4], mw[5], mw[6], mw[7], mw[8]);
+    }
     const uint64_t pas[2] = { nv_loginit_pa, nv_logrm_pa };
-    const char *tags[2] = { "--- GSP LOGINIT ---\n", "\n--- GSP LOGRM ---\n" };
+    const char *tags[2] = { "LOGINIT", "LOGRM" };
     for (int b = 0; b < 2; b++) {
-        if (!pas[b] || pos + 64 >= sizeof(out)) continue;
-        size_t tlen = strlen(tags[b]);
-        memcpy(out + pos, tags[b], tlen);
-        pos += tlen;
-        const uint8_t *src = (const uint8_t *)P2V(pas[b]);
-        size_t start_pos = pos;
-        for (size_t i = 136; i < 65536 && pos + 2 < sizeof(out); i++) {
-            uint8_t c = src[i];
-            if ((c >= 32 && c < 127) || c == '\n' || c == '\t')
-                out[pos++] = (char)c;
-        }
-        if (pos == start_pos) {
-            const char *empty = "(empty)\n";
-            size_t elen = strlen(empty);
-            if (pos + elen < sizeof(out)) { memcpy(out + pos, empty, elen); pos += elen; }
+        if (!pas[b] || pos + 128 >= sizeof(out)) continue;
+        const uint64_t *q = (const uint64_t *)P2V(pas[b]);
+        uint64_t put = q[0];
+        pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "--- %s put=0x%lx ---\n", tags[b], (unsigned long)put);
+        const uint64_t *ring = (const uint64_t *)((const uint8_t *)P2V(pas[b]) + 4096);
+        uint32_t nwords = (put / 8U < 32U) ? (uint32_t)(put / 8U) : 32U;
+        for (uint32_t i = 0; i < nwords && pos + 24 < sizeof(out); i++) {
+            pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "%016lx%s",
+                (unsigned long)ring[i], ((i & 3U) == 3U || i + 1U == nwords) ? "\n" : " ");
         }
     }
     out[pos] = '\0';
@@ -1851,10 +1855,37 @@ void nvidia_turing_post_payload_init(void)
     si.chipset_id_info.device_id = nv_pdev.device;
     nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
 
-    struct gsp_packed_registry_table reg_tbl;
-    reg_tbl.size = (uint32_t)sizeof(reg_tbl);
-    reg_tbl.num_entries = 0;
-    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_SET_REGISTRY, &reg_tbl, sizeof(reg_tbl));
+    /* Pack Nouveau's 3 required GSP-RM 535.113.01 registry DWORDs (including RMDevidCheckIgnore=1!) */
+    static const char *const reg_names[3] = {
+        "RMSecBusResetEnable", "RMForcePcieConfigSave", "RMDevidCheckIgnore"
+    };
+    uint8_t reg_buf[256];
+    memset(reg_buf, 0, sizeof(reg_buf));
+    struct gsp_packed_registry_table *rt = (struct gsp_packed_registry_table *)reg_buf;
+    struct gsp_packed_registry_entry *re = (struct gsp_packed_registry_entry *)(reg_buf + sizeof(*rt));
+    uint32_t str_off = (uint32_t)(sizeof(*rt) + 3U * sizeof(*re));
+    rt->num_entries = 3U;
+    for (uint32_t i = 0; i < 3U; i++) {
+        uint32_t nlen = (uint32_t)strlen(reg_names[i]) + 1U;
+        re[i].name_offset = str_off;
+        re[i].type = 1U; /* REGISTRY_TABLE_ENTRY_TYPE_DWORD */
+        re[i].data = 1U;
+        re[i].length = 0U;
+        memcpy(reg_buf + str_off, reg_names[i], nlen);
+        str_off += nlen;
+    }
+    rt->size = str_off;
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_SET_REGISTRY, reg_buf, str_off);
+
+    /* Ensure libos args, rmargs, and sharedq PTE page are flushed to DRAM before GSP boot */
+    for (size_t off = 0; off < 4096U; off += 64U) {
+        __asm__ volatile("clflush (%0)" :: "r"((uint8_t *)P2V(nv_libos_pa) + off) : "memory");
+        if (rmargs_pa)
+            __asm__ volatile("clflush (%0)" :: "r"((uint8_t *)P2V(rmargs_pa) + off) : "memory");
+        __asm__ volatile("clflush (%0)" :: "r"((uint8_t *)P2V(nv_sharedq_pa) + off) : "memory");
+        __asm__ volatile("clflush (%0)" :: "r"(nv_cmdq_va + off) : "memory");
+    }
+    __asm__ volatile("sfence" ::: "memory");
 
     nv_pre_wpr2_lo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
     nv_pre_wpr2_hi = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_HI);
