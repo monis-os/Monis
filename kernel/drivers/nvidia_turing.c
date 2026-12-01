@@ -240,8 +240,14 @@ static uint64_t nv_read_ptimer(void)
     return ((uint64_t)hi1 << 32) | (uint64_t)lo;
 }
 
+static bool nv_in_kthread = false;
+
 static void nv_delay_ms(uint32_t ms)
 {
+    if (nv_in_kthread && current) {
+        sleep_ms(ms ? ms : 1U);
+        return;
+    }
     uint64_t rflags;
     __asm__ volatile("pushfq; popq %0" : "=r"(rflags));
     if (!(rflags & 0x200ULL) || !current) {
@@ -1636,7 +1642,9 @@ int nvidia_turing_kthread(void *arg)
     /* Let the entire boot splash + lock screen + desktop settle smoothly before streaming 23.75 MiB GSP firmware from USB */
     if (!nv_sim_mode)
         sleep_ms(10000);
+    nv_in_kthread = true;
     nvidia_turing_post_payload_init();
+    nv_in_kthread = false;
     return 0;
 }
 
