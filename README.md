@@ -4,13 +4,10 @@
 
 # Monis
 
-Monis is a 64-bit (`x86_64`) Unix-like operating system written from scratch in C and assembly. It boots via UEFI (GRUB / Multiboot2) into a custom 60 FPS compositing desktop (**The Rail**), includes a Linux binary compatibility subsystem (`LinuxKPI`, Wayland compositor, DRM/KMS/PRIME, Mesa 25 OpenGL/EGL), and persists `/home` directly to its boot medium.
+Monis is a 64-bit (`x86_64`) Unix-like operating system written in C and assembly. It boots via UEFI into a custom 60 FPS compositing desktop (**The Rail**), includes a Linux binary compatibility layer (`LinuxKPI`, Wayland compositor, DRM/KMS, Mesa 25), and persists `/home` to its boot medium.
 
-> [!IMPORTANT]
-> **Safe to Try — Zero Risk to Your PC**
-> - **Never writes to your internal SSD/HDD** — Monis runs from RAM and saves `/home` exclusively to the USB stick. Your Windows/Linux installation is 100% untouched.
-> - **Disable Secure Boot** before booting on real hardware (`F12` / `F11` / `F8` / `Esc` boot menu, **UEFI mode**).
-> - **Broad PC & VM support** — Universal framebuffer works on Intel, AMD, and NVIDIA GPUs at any resolution; USB 2.0/3.0 (`xHCI`/`EHCI`), PS/2, I2C HID, Intel HDA audio, Ethernet (`e1000` / Realtek `r8169` / JMicron), and Intel Wi-Fi (`iwlwifi`).
+> [!NOTE]
+> Monis runs from RAM and stores `/home` on the USB stick — it does not write to internal drives. Disable **Secure Boot** before booting on real hardware.
 
 ## Screenshots
 
@@ -24,8 +21,6 @@ Monis is a 64-bit (`x86_64`) Unix-like operating system written from scratch in 
 
 ## Evolution of Monis
 
-From a bare text-mode kernel to a Wayland desktop running Firefox and real-hardware Wi-Fi:
-
 | Day 1 — Text Terminal (Sep 24) | First Desktop GUI (Sep 24) | First Custom Browser (Sep 25) |
 | :---: | :---: | :---: |
 | ![Day 1 Terminal](screenshots/evolution/evo_01_terminal.png) | ![First GUI](screenshots/evolution/evo_02_first_gui.png) | ![First Browser](screenshots/evolution/evo_03_first_browser.png) |
@@ -36,9 +31,9 @@ From a bare text-mode kernel to a Wayland desktop running Firefox and real-hardw
 
 ## Prebuilt Bootable Image (`monis-usb.img`)
 
-The complete bootable UEFI disk image (`monis-usb.img`, ~982 MiB, pure English, US keyboard default) is available on the [GitHub Releases](https://github.com/monis-os/Monis/releases/latest) page:
+The bootable UEFI disk image (`monis-usb.img`, 353 MiB zipped / 982 MiB uncompressed) is on the [GitHub Releases](https://github.com/monis-os/Monis/releases/latest) page:
 
-- **Download directly** from [Releases](https://github.com/monis-os/Monis/releases/latest), extract `monis-usb.img`, and verify the SHA-256 checksum.
+- **Download** from [Releases](https://github.com/monis-os/Monis/releases/latest), extract `monis-usb.img`, and verify against `SHA256SUMS.txt`.
 - **Or build from source** with `make PUBLIC_BETA=1 -j$(nproc) build/monis-usb.img`.
 
 ---
