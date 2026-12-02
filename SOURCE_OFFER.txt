@@ -1,0 +1,45 @@
+Monis — Written Offer for Complete Corresponding Source (GPL / LGPL)
+====================================================================
+
+In accordance with the GNU General Public License (GPLv2 / GPLv3) and GNU
+Lesser General Public License (LGPLv2.1), Complete Corresponding Source (CCS)
+for all copyleft binaries distributed in Monis images is available for at
+least three (3) years from the date of distribution.
+
+Bundled Third-Party Packages & Upstream Source Locations:
+---------------------------------------------------------
+1. GRUB 2 (GPLv3)
+   Debian 13 (Trixie) package: grub-efi-amd64-bin
+   Upstream: https://www.gnu.org/software/grub/
+   Debian Source: https://deb.debian.org/debian/pool/main/g/grub2/
+
+2. BusyBox (GPLv2)
+   Upstream: https://busybox.net/downloads/
+
+3. GNU C Library / glibc (LGPLv2.1)
+   Debian 13 (Trixie) package: libc6
+   Upstream: https://www.gnu.org/software/libc/
+   Debian Source: https://deb.debian.org/debian/pool/main/g/glibc/
+
+4. OpenJDK 21 (GPLv2 with Classpath Exception)
+   Debian 13 (Trixie) package: openjdk-21-jre-headless
+   Upstream: https://openjdk.org/projects/jdk/21/
+   Debian Source: https://deb.debian.org/debian/pool/main/o/openjdk-21/
+
+5. Mesa 3D Graphics Library 25.0.7 (MIT / Apache-2.0)
+   Debian 13 (Trixie) package: libgl1-mesa-dri / libegl-mesa0
+   Upstream: https://mesa3d.org/
+
+6. Mozilla Firefox ESR (MPL 2.0)
+   Unmodified official Debian/Mozilla binary package.
+   Upstream: https://www.mozilla.org/en-US/MPL/2.0/
+
+7. Intel Wi-Fi & Bluetooth Firmware (Redistributable Unmodified)
+   Source: https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+   License: /usr/share/doc/iwlwifi/LICENCE.iwlwifi_firmware
+
+8. NVIDIA GSP-RM 535.113.01 Firmware (Redistributable Unmodified)
+   Source: https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+   Open GPU Kernel ABI Reference: https://github.com/NVIDIA/open-gpu-kernel-modules (MIT/GPLv2)
+
+9. Fonts: Inter & JetBrains Mono (SIL Open Font License 1.1)

@@ -1,0 +1,74 @@
+# small tools, editor, calculator, init, time zone regions (WP-294)
+Africa	Afrika
+America	Amerika
+Antarctica	Antarktika
+Arctic	Kuzey Kutbu
+Asia	Asya
+Atlantic	Atlantik
+Australia	Avustralya
+Europe	Avrupa
+Indian	Hint Okyanusu
+Pacific	Pasifik
+Other	Diğer
+Etc	Diğer
+Coordinated Universal Time	Eşgüdümlü Evrensel Zaman
+Time zone set to %s (detected automatically)	Saat dilimi %s olarak ayarlandı (otomatik algılandı)
+Image - %s	Resim - %s
+High Score: %d	En yüksek skor: %d
+GAME OVER - score %d - press r to play again or q to quit	OYUN BİTTİ - skor %d - tekrar oynamak için r, çıkmak için q
+sync: no Monis data partition; files are kept in memory only\n	sync: Monis veri bölümü yok; dosyalar yalnızca bellekte tutuluyor\n
+Saved /home: %u files, %lu KiB (snapshot #%lu)\n	/home kaydedildi: %u dosya, %lu KiB (anlık görüntü #%lu)\n
+Device: %s\nData partition: %lu MiB, snapshot space %lu MiB\n	Aygıt: %s\nVeri bölümü: %lu MiB, anlık görüntü alanı %lu MiB\n
+init: fork failed\n	init: işlem oluşturulamadı\n
+init: cannot run %s\n	init: %s çalıştırılamıyor\n
+Welcome to Monis!	Monis'e hoş geldiniz!
+the shell exited (status %d); starting a new one\n\n	kabuk kapandı (durum %d); yenisi başlatılıyor\n\n
+usage: beep [freq 20..20000] [ms 1..60000]\n	kullanım: beep [frekans 20..20000] [ms 1..60000]\n
+beep: no audio device\n	beep: ses aygıtı yok\n
+usage: notify <title> [body]\n	kullanım: notify <başlık> [metin]\n
+lspci: cannot read /proc/pci\n	lspci: /proc/pci okunamıyor\n
+no driver	sürücü yok
+%d PCI function	%d PCI işlevi
+%d PCI functions	%d PCI işlevi
+; no wireless (0x0280) device found: check Fn+F2 / BIOS WLAN switch	; kablosuz (0x0280) aygıt bulunamadı: Fn+F2 veya BIOS WLAN anahtarını denetleyin
+lsusb: cannot read /proc/usb\n	lsusb: /proc/usb okunamıyor\n
+(no USB devices)\n	(USB aygıtı yok)\n
+square root of a negative number	negatif sayının karekökü
+logarithm of a non-positive number	pozitif olmayan sayının logaritması
+missing ')'	')' eksik
+unexpected character	beklenmeyen karakter
+unexpected end of expression	ifade beklenmedik şekilde bitti
+division by zero	sıfıra bölme
+unexpected input after the expression	ifadeden sonra beklenmeyen girdi
+error	hata
+calc - type an expression, 'help' or 'quit'.\n	calc - bir ifade yazın, 'help' veya 'quit'.\n
+operators: + - * / %% ^ ( )   functions: sqrt sin cos tan abs ln log exp\nfloor ceil round   constants: pi e ans   example: 2^10 + sqrt(2) * pi\n	işleçler: + - * / %% ^ ( )   işlevler: sqrt sin cos tan abs ln log exp\nfloor ceil round   sabitler: pi e ans   örnek: 2^10 + sqrt(2) * pi\n
+Save as: 	Farklı kaydet:\x20
+Save canceled	Kayıt iptal edildi
+Error: cannot open file for saving	Hata: dosya kaydetmek için açılamıyor
+Error writing file	Dosya yazılırken hata
+Wrote %d lines	%d satır yazıldı
+[New File]	[Yeni dosya]
+ [Modified]	 [Değişti]
+Ln %d, Col %d  %d %s	Sat %d, Sütun %d  %d %s
+line	satır
+lines	satır
+^S Save  ^Q Quit  ^K Cut  ^U Paste  ^F Find  ^G Goto	^S Kaydet  ^Q Çık  ^K Kes  ^U Yapıştır  ^F Bul  ^G Git
+Find: 	Bul:\x20
+Not found: %s	Bulunamadı: %s
+Goto line: 	Satıra git:\x20
+Warning: unsaved changes! Press Ctrl+Q again to quit	Uyarı: kaydedilmemiş değişiklikler var! Çıkmak için Ctrl+Q'ya yeniden basın
+
+# wallpaper names
+Graphite Glow	Grafit Parıltısı
+Ember	Kor
+Slate	Arduvaz
+Night	Gece
+Aurora	Kutup Işığı
+Dusk	Alacakaranlık
+
+# kernel toasts
+Keyboard layout	Klavye düzeni
+Connected to %s	%s ağına bağlanıldı
+Disconnected	Bağlantı kesildi
+Windows Layer	Windows Katmanı

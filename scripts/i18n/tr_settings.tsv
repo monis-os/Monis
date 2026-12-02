@@ -1,0 +1,123 @@
+# Settings app
+%llu MB	%llu MB
+Wi-Fi (%s)	Wi-Fi (%s)
+Monis	Monis
+System	Sistem
+Display	Görüntü
+Sound	Ses
+Network & Wi-Fi	Ağ ve Wi-Fi
+Personalisation	Kişiselleştirme
+Apps	Uygulamalar
+Time & language	Zaman ve dil
+Accessibility	Erişilebilirlik
+About	Hakkında
+Storage	Depolama
+No USB storage found. Changes are kept in memory only.	USB depolama bulunamadı. Değişiklikler yalnızca bellekte tutulur.
+USB drive	USB sürücü
+Monis partition ready	Monis bölümü hazır
+No Monis partition	Monis bölümü yok
+%llu MB used of %llu MB   |   %u files saved	%llu MB / %llu MB kullanılıyor   |   %u dosya kaydedildi
+You have unsaved changes	Kaydedilmemiş değişiklikleriniz var
+All changes are saved	Tüm değişiklikler kaydedildi
+Saving...	Kaydediliyor...
+Could not save to the USB drive, retrying	USB sürücüye kaydedilemedi, yeniden deneniyor
+Save now	Şimdi kaydet
+Memory	Bellek
+%llu MB in use of %llu MB	%llu MB / %llu MB kullanımda
+Processor	İşlemci
+%s  (%u CPUs)	%s  (%u işlemci)
+%s  (%u CPU)	%s  (%u işlemci)
+Uptime	Çalışma süresi
+%llu min %llu s	%llu dk %llu sn
+Screen resolution	Ekran çözünürlüğü
+Graphics adapter	Grafik bağdaştırıcısı
+Set by the display the system started with	Sistemin başladığı ekran tarafından belirlenir
+Colour depth	Renk derinliği
+How many colours each pixel can show	Her pikselin gösterebildiği renk sayısı
+32-bit	32 bit
+Scale	Ölçek
+Size of text and apps	Metin ve uygulamaların boyutu
+Night light	Gece ışığı
+Warmer colours in the evening. Coming soon.	Akşamları daha sıcak renkler. Yakında.
+Output device	Çıkış aygıtı
+No audio device was found	Ses aygıtı bulunamadı
+Volume	Ses düzeyi
+Master volume for everything Monis plays	Monis'in çaldığı her şey için ana ses düzeyi
+Mute	Sessiz
+Silence all sound output	Tüm ses çıkışını kapat
+System sounds	Sistem sesleri
+Short sounds for the lock screen, notifications, errors and more	Kilit ekranı, bildirimler, hatalar ve daha fazlası için kısa sesler
+System sound volume	Sistem sesi düzeyi
+Level of the system sounds compared with the master volume	Ana ses düzeyine göre sistem seslerinin düzeyi
+Sound scheme	Ses düzeni
+Standard plays every system sound. Quiet keeps only the important ones, softer.	Standart her sistem sesini çalar. Sessiz yalnızca önemlileri daha kısık çalar.
+Standard	Standart
+Quiet	Sessiz
+Details	Ayrıntılar
+%u Hz, %u channels, %u bit. %u of %u mixer streams in use	%u Hz, %u kanal, %u bit. %u / %u karıştırıcı akışı kullanımda
+No Wi-Fi card was found on this computer.	Bu bilgisayarda Wi-Fi kartı bulunamadı.
+Connected	Bağlandı
+Scanning for networks...	Ağlar taranıyor...
+Not connected	Bağlı değil
+Scanning...	Taranıyor...
+Scan	Tara
+Disconnect	Bağlantıyı kes
+No networks found yet. Press Scan.	Henüz ağ bulunamadı. Tara'ya basın.
+Password	Parola
+Connect	Bağlan
+Wallpaper	Duvar kâğıdı
+Choose the picture behind your windows	Pencerelerinizin arkasındaki resmi seçin
+Desktop clock	Masaüstü saati
+Show a large clock and the date in the top right corner	Sağ üst köşede büyük bir saat ve tarih göster
+Desktop icons	Masaüstü simgeleri
+Show your apps as icons on the desktop	Uygulamalarınızı masaüstünde simge olarak gösterin
+Browse, open and organise your files	Dosyalarınıza göz atın, açın ve düzenleyin
+Write and edit text files	Metin dosyaları yazın ve düzenleyin
+Browse the web	Web'de gezinin
+Quick calculations	Hızlı hesaplamalar
+Processes, memory and network	İşlemler, bellek ve ağ
+A small game for a short break	Kısa bir mola için küçük bir oyun
+Last synced %02d:%02d	Son eşitleme %02d:%02d
+Not synced yet	Henüz eşitlenmedi
+Date and time	Tarih ve saat
+Set time zone automatically	Saat dilimini otomatik ayarla
+Finds your time zone from the network when you connect	Bağlandığınızda saat diliminizi ağdan bulur
+TIME ZONE	SAAT DİLİMİ
+Choosing a zone yourself turns automatic time zone off.	Kendiniz bir dilim seçerseniz otomatik saat dilimi kapanır.
+KEYBOARD LAYOUT	KLAVYE DÜZENİ
+Search for a city, region or country	Şehir, bölge veya ülke ara
+No time zones match.	Eşleşen saat dilimi yok.
+LANGUAGE	DİL
+Menus, apps and messages in English	Menüler, uygulamalar ve iletiler İngilizce
+Menus, apps and messages in Turkish	Menüler, uygulamalar ve iletiler Türkçe
+Switch between windows	Pencereler arasında geçiş yap
+Close the current window	Geçerli pencereyi kapat
+Open the command bar	Komut çubuğunu aç
+Show the desktop	Masaüstünü göster
+Snap, maximise or restore a window	Pencereyi yasla, büyüt veya geri yükle
+Switch workspace	Çalışma alanını değiştir
+Right-click	Sağ tık
+Open a context menu	Bağlam menüsü aç
+Keyboard shortcuts	Klavye kısayolları
+Everything is reachable without a mouse	Her şeye fare olmadan ulaşılabilir
+Version %s	Sürüm %s
+Monis version	Monis sürümü
+Kernel build	Çekirdek derlemesi
+Processors	İşlemciler
+%u online	%u etkin
+Hardware	Donanım
+Devices found on the PCI bus	PCI veriyolunda bulunan aygıtlar
+See the devices Monis found at boot	Monis'in açılışta bulduğu aygıtları görün
+Hide	Gizle
+Show devices	Aygıtları göster
+No device list available.	Aygıt listesi yok.
+English (US)	İngilizce (ABD)
+Turkish Q	Türkçe Q
+Turkish F	Türkçe F
+QWERTY, the standard US layout	QWERTY, standart ABD düzeni
+The standard Turkish layout with AltGr characters	AltGr karakterli standart Türkçe düzen
+The Turkish F layout	Türkçe F düzeni
+DATE FORMAT	TARİH BİÇİMİ
+Month / Day / Year (US)	Ay / Gün / Yıl (ABD)
+Day / Month / Year (Europe, World)	Gün / Ay / Yıl (Avrupa, Dünya)
+Year - Month - Day (ISO 8601)	Yıl - Ay - Gün (ISO 8601)

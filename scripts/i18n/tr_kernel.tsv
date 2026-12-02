@@ -1,0 +1,47 @@
+# kernel GUI: rail, command bar, menus, status sheet, power screens, lock screen, panic screen
+Firefox files not found on this boot medium	Firefox dosyaları bu önyükleme ortamında bulunamadı
+Run: %s	Çalıştır: %s
+(nothing)	(hiçbir şey)
+Search the web for \"%s\"	\"%s\" için web'de ara
+Restarting...	Yeniden başlatılıyor...
+Saving your files	Dosyalarınız kaydediliyor
+Shutting down...	Kapatılıyor...
+It is now safe to turn off your computer.	Bilgisayarınızı kapatmak artık güvenli.
+Hold the power button for a few seconds	Güç düğmesini birkaç saniye basılı tutun
+Change wallpaper	Duvar kâğıdını değiştir
+Display settings	Görüntü ayarları
+Open Terminal here	Terminali burada aç
+Open Files	Dosyaları aç
+Bluetooth: not supported yet	Bluetooth: henüz desteklenmiyor
+No Wi-Fi card found	Wi-Fi kartı bulunamadı
+Wi-Fi radio is not available	Wi-Fi radyosu kullanılamıyor
+Reconnecting to Wi-Fi	Wi-Fi'ye yeniden bağlanılıyor
+Turn off Airplane mode first	Önce Uçak modunu kapatın
+No saved network yet	Henüz kayıtlı ağ yok
+Wi-Fi	Wi-Fi
+Bluetooth	Bluetooth
+Airplane	Uçak
+SOUND	SES
+DISPLAY	EKRAN
+Lock	Kilitle
+Restart	Yeniden başlat
+Shut down	Kapat
+Search Monis...	Monis'te ara...
+mute	sessiz
+Monis ran into a problem and had to stop.	Monis bir sorunla karşılaştı ve durmak zorunda kaldı.
+Stop code 0x%02lX	Durdurma kodu 0x%02lX
+Error code 0x%lX	Hata kodu 0x%lX
+Press R to restart	Yeniden başlatmak için R'ye basın
+Press D for details	Ayrıntılar için D'ye basın
+Press D to go back, R to restart.	Geri dönmek için D'ye, yeniden başlatmak için R'ye basın.
+Firefox is already running or starting, please wait	Firefox zaten çalışıyor veya açılıyor
+Command Shell	Komut Kabuğu
+Text Editor	Metin Düzenleyici
+Notes and documents	Notlar ve belgeler
+Basic & scientific math	Temel ve bilimsel matematik
+Wireless Display Cast	Kablosuz Ekran Yayını
+Screen cast over Wi-Fi	Wi-Fi üzerinden ekran yayını
+File Browser	Dosya Yöneticisi
+Manage files & folders	Dosya ve klasörleri yönetin
+Solitaire, Mines & 2048	Solitaire, Mayın Tarlası ve 2048
+Type to search...	Aramak için yazın...

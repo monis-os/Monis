@@ -1,0 +1,28 @@
+# command line programs: sh, file utilities
+%s: out of memory\n	%s: bellek yetersiz\n
+%s: invalid option -- '%c'\n	%s: geçersiz seçenek -- '%c'\n
+%s: invalid option -- '%s'\n	%s: geçersiz seçenek -- '%s'\n
+%s: missing operand\n	%s: işlenen eksik\n
+%s: missing file operand\n	%s: dosya adı eksik\n
+%s: cannot copy a directory into itself\n	%s: bir klasör kendi içine kopyalanamaz\n
+%s: target '%s' is not a directory\n	%s: hedef '%s' bir klasör değil\n
+total	toplam
+%s: missing pattern\n	%s: desen eksik\n
+%s: extra or missing operand\n	%s: fazla veya eksik işlenen\n
+%s: zero step value\n	%s: adım değeri sıfır\n
+fileutils: missing applet name\n	fileutils: uygulama adı eksik\n
+%s: applet not found\n	%s: uygulama bulunamadı\n
+sh: line too complex\n	sh: satır çok karmaşık\n
+sh: unterminated quote\n	sh: kapatılmamış tırnak\n
+sh: line too long\n	sh: satır çok uzun\n
+sh: %s: %s\n	sh: %s: %s\n
+cd: %s: %s\n	cd: %s: %s\n
+%s: file name required\n	%s: dosya adı gerekli\n
+the Monis shell	Monis kabuğu
+Builtins:  cd [dir]  pwd  exit [code]  history  source FILE  help\nSyntax:    cmd | cmd    cmd > file    cmd >> file    cmd < file    2> 2>&1\n           a ; b    a && b    a || b    cmd &    'quotes' \"$? $$\"  # comment\nKeys:      Tab completes, Up/Down browse history, Ctrl+C cancels,\n           Ctrl+L clears the screen, Shift+PgUp/PgDn scroll back.\n\nPrograms live in /bin; try:  ls /bin   fetch   edit notes.txt   snake\n                             ps   free   dmesg | tail   cat /proc/cpuinfo\n	Yerleşik:  cd [dizin]  pwd  exit [kod]  history  source DOSYA  help\nSözdizimi: komut | komut    komut > dosya    komut >> dosya    komut < dosya    2> 2>&1\n           a ; b    a && b    a || b    komut &    'tırnak' \"$? $$\"  # yorum\nTuşlar:    Tab tamamlar, Yukarı/Aşağı geçmişe bakar, Ctrl+C iptal eder,\n           Ctrl+L ekranı temizler, Shift+PgUp/PgDn geri kaydırır.\n\nProgramlar /bin içindedir; deneyin:  ls /bin   fetch   edit notes.txt   snake\n                                     ps   free   dmesg | tail   cat /proc/cpuinfo\n
+sh: %s: command not found\n	sh: %s: komut bulunamadı\n
+sh: syntax error near %s\n	sh: %s yakınında sözdizimi hatası\n
+redirection	yönlendirme
+an empty command	boş bir komut
+[%d] done (status %d)\n	[%d] bitti (durum %d)\n
+Type \x1b[1mhelp\x1b[0m for a quick tour.\n\n	Kısa bir tanıtım için \x1b[1mhelp\x1b[0m yazın.\n\n

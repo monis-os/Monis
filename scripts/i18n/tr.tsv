@@ -1,0 +1,114 @@
+# Monis Turkish table (WP-291): English key <TAB> Turkish text, both in C-escape form.
+# This file holds the shared vocabulary; every area has its own tr_<area>.tsv next to it.
+# No em dashes or en dashes.  Keep printf conversions in the same order as the key.
+# Check for gaps:  python3 scripts/gen_i18n.py check scripts/i18n/tr.tsv kernel user include shared
+OK	Tamam
+Cancel	Vazgeç
+Close	Kapat
+Save	Kaydet
+Open	Aç
+Delete	Sil
+Yes	Evet
+No	Hayır
+Back	Geri
+Next	İleri
+Apply	Uygula
+Search	Ara
+Name	Ad
+Size	Boyut
+Date	Tarih
+Type	Tür
+Error	Hata
+On	Açık
+Off	Kapalı
+Settings	Ayarlar
+Files	Dosyalar
+Notes	Notlar
+Terminal	Terminal
+Calculator	Hesap Makinesi
+System Monitor	Sistem İzleyici
+Snake	Yılan
+System Info	Sistem Bilgisi
+Mines	Mayın Tarlası
+Solitaire	Solitaire
+2048	2048
+Firefox	Firefox
+Linux app	Linux uygulaması
+Games	Oyunlar
+Sunday	Pazar
+Monday	Pazartesi
+Tuesday	Salı
+Wednesday	Çarşamba
+Thursday	Perşembe
+Friday	Cuma
+Saturday	Cumartesi
+January	Ocak
+February	Şubat
+March	Mart
+April	Nisan
+May	Mayıs
+June	Haziran
+July	Temmuz
+August	Ağustos
+September	Eylül
+October	Ekim
+November	Kasım
+December	Aralık
+Sun	Paz
+Mon	Pzt
+Tue	Sal
+Wed	Çar
+Thu	Per
+Fri	Cum
+Sat	Cmt
+Jan	Oca
+Feb	Şub
+Mar	Mar
+Apr	Nis
+Jun	Haz
+Jul	Tem
+Aug	Ağu
+Sep	Eyl
+Oct	Eki
+Nov	Kas
+Dec	Ara
+Touchpad	Dokunmatik yüzey
+Enabled	Etkin
+Disabled	Devre dışı
+Brightness	Parlaklık
+Adjust screen brightness	Ekran parlaklığını ayarlayın
+Cursor sensitivity	İmleç hassasiyeti
+Warmer amber colours for comfortable evening viewing	Akşamları rahat görünüm için sıcak kehribar renkler
+Screenshot saved	Ekran görüntüsü kaydedildi
+Screenshot failed	Ekran görüntüsü başarısız
+NVMe SSD	NVMe SSD
+LEVELS	DÜZEYLER
+Ready	Hazır
+Tap to choose network	Ağ seçmek için dokunun
+Searching for Wi-Fi networks...	Wi-Fi ağları aranıyor...
+No Wi-Fi card detected.	Wi-Fi kartı algılanmadı.
+Wi-Fi is turned off.	Wi-Fi kapalı.
+No Bluetooth adapter detected.	Bluetooth adaptörü algılanmadı.
+Bluetooth is turned off.	Bluetooth kapalı.
+Searching for Bluetooth devices...	Bluetooth aygıtları aranıyor...
+Password...	Parola...
+GPU / Temp	GPU / Sıcaklık
+Connecting to Wi-Fi...	Wi-Fi ağına bağlanılıyor...
+Wi-Fi connect failed	Wi-Fi bağlantısı başarısız
+Connecting to Bluetooth device...	Bluetooth aygıtına bağlanılıyor...
+Bluetooth connect failed	Bluetooth bağlantısı başarısız
+No Bluetooth adapter found	Bluetooth adaptörü bulunamadı
+NVIDIA GPU	NVIDIA GPU
+Resolution	Çözünürlük
+Microsoft Account	Microsoft Hesabı
+Sign in with Microsoft	Microsoft ile giriş yap
+Sign out	Çıkış yap
+Play Minecraft 1.18	Minecraft 1.18 Oyna
+Download Official Minecraft 1.18	Resmi Minecraft 1.18 İndir
+Not Installed	Yüklü Değil
+Downloading	İndiriliyor
+Memory (RAM)	Bellek (RAM)
+Render distance	Görüş mesafesi
+Offline / Dev name	Çevrimdışı / Geliştirici adı
+GSP-RM Online	GSP-RM Aktif
+Detected	Algılandı

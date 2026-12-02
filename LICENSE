@@ -1,0 +1,30 @@
+Monis — Licensing & Third-Party Compliance Notice
+=================================================
+
+1. Monis Original Code
+   All original Monis source code (kernel, Rail desktop shell, Control Deck,
+   native userspace applications, clean-room drivers, and launcher UI) is
+   provided "AS IS", WITHOUT WARRANTY OF ANY KIND, express or implied,
+   including but not limited to the warranties of merchantability, fitness for
+   a particular purpose, and non-infringement.
+
+2. Third-Party Open-Source Components & Copyleft Compliance
+   Monis images bundle unmodified third-party open-source packages under
+   their respective licenses (GPLv2, GPLv3, LGPLv2.1, GPLv2+CE, MPL 2.0, MIT,
+   BSD, SIL OFL 1.1). Full license texts and Complete Corresponding Source
+   (CCS) instructions are provided in:
+     - /usr/share/doc/licenses/LICENSES.txt
+     - /usr/share/doc/licenses/SOURCE_OFFER.txt
+     - SOURCE_OFFER.txt (root of this repository)
+
+3. Hardware Firmware
+   Intel Wi-Fi / Bluetooth firmware and NVIDIA Turing/Ampere/Ada GSP-RM
+   firmware are distributed unmodified under their respective upstream
+   linux-firmware redistribution licenses (LICENCE.iwlwifi_firmware,
+   LICENCE.nvidia).
+
+4. Trademarks
+   "Monis" and the Monis emblem are original to Monis.
+   Minecraft is a trademark of Mojang AB / Microsoft Corporation. Monis
+   is not an official Minecraft product and is not approved by or associated
+   with Mojang or Microsoft.

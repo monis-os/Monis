@@ -1,0 +1,95 @@
+# command line network and system tools (WP-294)
+desktop	masaüstü
+text mode	metin kipi
+%luh %lum %lus	%lusa %ludk %lusn
+OS	İşletim sistemi
+Kernel	Çekirdek
+Shell	Kabuk
+CPU	İşlemci
+Keymap	Klavye düzeni
+usage: get URL\n	kullanım: get URL\n
+get: %s\n	get: %s\n
+%d %s, %lu bytes%s%s%s\n	%d %s, %lu bayt%s%s%s\n
+ (truncated)	 (kesildi)
+no network card\n	ağ kartı yok\n
+driver: %s\n	sürücü: %s\n
+unknown	bilinmiyor
+mac: %02x:%02x:%02x:%02x:%02x:%02x\n	mac: %02x:%02x:%02x:%02x:%02x:%02x\n
+link: %s\n	bağlantı: %s\n
+up	açık
+down	kapalı
+mtu: %u\n	mtu: %u\n
+waiting for DHCP\n	DHCP bekleniyor\n
+inet: %s\n	inet: %s\n
+mask: %s\n	maske: %s\n
+gateway: %s\n	ağ geçidi: %s\n
+dns: %s\n	dns: %s\n
+lease: %u s\n	kira süresi: %u sn\n
+rx: %llu packets, %llu bytes\n	alınan: %llu paket, %llu bayt\n
+tx: %llu packets, %llu bytes\n	gönderilen: %llu paket, %llu bayt\n
+usage: nslookup name\n	kullanım: nslookup ad\n
+nslookup: %s: %s\n	nslookup: %s: %s\n
+Name: %s\n	Ad: %s\n
+Address: %s\n	Adres: %s\n
+%zd bytes from %s: icmp_seq=%d time=%lld ms\n	%zd bayt, kaynak %s: icmp_seq=%d süre=%lld ms\n
+Request timeout for icmp_seq %d\n	icmp_seq %d için zaman aşımı\n
+--- %s ping statistics ---\n	--- %s ping istatistikleri ---\n
+%d packets transmitted, %d received, %d%% packet loss\n	%d paket gönderildi, %d alındı, paket kaybı: %d%%\n
+
+
+
+usage: ping [-c N] host\n	kullanım: ping [-c N] sunucu\n
+ping: %s: %s\n	ping: %s: %s\n
+PING %s (%s): %d data bytes\n	PING %s (%s): %d bayt veri\n
+ping: sendto failed: %s\n	ping: gönderim başarısız: %s\n
+usage: kill [-N|-KILL|-TERM|-INT] pid...\n	kullanım: kill [-N|-KILL|-TERM|-INT] pid...\n
+Kernel heap: %llu KiB\n	Çekirdek yığını: %llu KiB\n
+up %llu:%02llu:%02llu, %u processes\n	açık %llu:%02llu:%02llu, %u işlem\n
+usage: sleep <seconds>\n	kullanım: sleep <saniye>\n
+Rebooting system...\n	Sistem yeniden başlatılıyor...\n
+Powering off system...\n	Sistem kapatılıyor...\n
+keymap: unknown layout '%s' (expected us, trq or trf)\n	keymap: bilinmeyen düzen '%s' (us, trq veya trf olmalı)\n
+usage: sysutils <applet> [args...]\n	kullanım: sysutils <uygulamacık> [bağımsız değişkenler...]\n
+Available applets: ps kill free uptime date uname clear sleep dmesg reboot poweroff keymap whoami\n	Kullanılabilir uygulamacıklar: ps kill free uptime date uname clear sleep dmesg reboot poweroff keymap whoami\n
+kill: option requires an argument -- 's'\n	kill: seçenek bir değer gerektiriyor -- 's'\n
+kill: invalid signal '%s'\n	kill: geçersiz sinyal '%s'\n
+ (idle)	 (boşta)
+q: quit	q: çık
+usage: wget [-O file|-O -] http://host[:port]/path\n	kullanım: wget [-O dosya|-O -] http://sunucu[:port]/yol\n
+https is not supported yet\n	https henüz desteklenmiyor\n
+wget: malformed URL '%s'\n	wget: bozuk URL '%s'\n
+wget: %s: %s\n	wget: %s: %s\n
+wget: connect to %s:%d: %s\n	wget: %s:%d bağlantısı: %s\n
+wget: request send failed\n	wget: istek gönderilemedi\n
+wget: no response from %s\n	wget: %s yanıt vermedi\n
+wget: bad status line: %s\n	wget: bozuk durum satırı: %s\n
+wget: malformed redirect Location '%s'\n	wget: bozuk yönlendirme adresi '%s'\n
+wget: cannot open %s: %s\n	wget: %s açılamıyor: %s\n
+%llu bytes received, saved to '%s'\n	%llu bayt alındı, '%s' dosyasına kaydedildi\n
+(no networks found)\n	(ağ bulunamadı)\n
+Password: 	Parola:\x20
+no card	kart yok
+idle	boşta
+scanning	taranıyor
+connecting	bağlanıyor
+connected	bağlandı
+usage: wifi connect SSID [PASSWORD]\n	kullanım: wifi connect SSID [PAROLA]\n
+wifi: could not read the password\n	wifi: parola okunamadı\n
+connecting to %s	%s ağına bağlanılıyor
+failed: %s\n	başarısız: %s\n
+timed out	zaman aşımı
+connected to %s, ip %s\n	%s ağına bağlandı, ip %s\n
+connected to %s, waiting for DHCP\n	%s ağına bağlandı, DHCP bekleniyor\n
+disconnected\n	bağlantı kesildi\n
+(no Wi-Fi log)\n	(Wi-Fi günlüğü yok)\n
+usage: wifi [status|log|scan|connect SSID [PASSWORD]|disconnect]\n	kullanım: wifi [status|log|scan|connect SSID [PAROLA]|disconnect]\n
+WPA2	WPA2
+unsupported	desteklenmiyor
+No supported Wi-Fi card (Atheros AR9285 and Intel AX201 only)\n	Desteklenen Wi-Fi kartı yok (yalnızca Atheros AR9285 ve Intel AX201)\n
+(run `lspci` to see every chip in this machine)\n	(bu makinedeki tüm yongaları görmek için `lspci` çalıştırın)\n
+chip: %s\n	yonga: %s\n
+state: %s\n	durum: %s\n
+network: %s\n	ağ: %s\n
+channel: %u\n	kanal: %u\n
+speed: %u.%u Mbit/s\n	hız: %u.%u Mbit/sn\n
+message: %s\n	ileti: %s\n

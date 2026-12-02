@@ -1,0 +1,4 @@
+Welcome to Monis.
+
+This is your Documents folder. Open Files from the rail,
+right-click for more options, or press Win+E from anywhere.

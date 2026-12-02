@@ -1,0 +1,19 @@
+Monis — Written Offer for Complete Corresponding Source (GPL / LGPL)
+====================================================================
+
+In accordance with the GNU General Public License (GPLv2 / GPLv3) and GNU
+Lesser General Public License (LGPLv2.1), Complete Corresponding Source (CCS)
+for all copyleft binaries distributed in Monis images is available for at
+least three (3) years from the date of distribution.
+
+Bundled Third-Party Packages & Upstream Source Locations:
+---------------------------------------------------------
+1. GRUB 2 (GPLv3) — https://deb.debian.org/debian/pool/main/g/grub2/
+2. BusyBox (GPLv2) — https://busybox.net/downloads/
+3. glibc (LGPLv2.1) — https://deb.debian.org/debian/pool/main/g/glibc/
+4. OpenJDK 21 (GPLv2+CE) — https://deb.debian.org/debian/pool/main/o/openjdk-21/
+5. Mesa 25.0.7 (MIT) — https://mesa3d.org/
+6. Mozilla Firefox ESR (MPL 2.0) — https://www.mozilla.org/en-US/MPL/2.0/
+7. Intel Wi-Fi & BT Firmware — linux-firmware.git (unmodified)
+8. NVIDIA GSP-RM 535.113.01 Firmware — linux-firmware.git (unmodified)
+9. Inter & JetBrains Mono Fonts — SIL OFL 1.1

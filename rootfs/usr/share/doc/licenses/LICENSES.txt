@@ -1,0 +1,38 @@
+Monis OS — Third-Party Software & Firmware License Notices
+==========================================================
+
+Monis OS includes or interacts with the following third-party open-source
+components and redistributable hardware firmware packages:
+
+1. GRUB 2 Bootloader
+   License : GNU General Public License v3.0 (GPLv3+)
+   Source  : https://www.gnu.org/software/grub/
+
+2. BusyBox
+   License : GNU General Public License v2.0 (GPLv2)
+   Source  : https://busybox.net/
+
+3. GNU C Library (glibc)
+   License : GNU Lesser General Public License v2.1 (LGPLv2.1+)
+   Source  : https://www.gnu.org/software/libc/
+
+4. Mesa 3D Graphics Library (llvmpipe / EGL / Wayland)
+   License : MIT License
+   Source  : https://www.mesa3d.org/
+
+5. OpenJDK 21
+   License : GNU General Public License v2.0 with Classpath Exception
+   Source  : https://openjdk.org/
+
+6. Intel Wireless Wi-Fi & Bluetooth Firmware (iwlwifi-*.ucode, ibt-*.sfi/.ddc)
+   License : Intel Binary Firmware Redistribution License
+   Text    : See /usr/share/doc/iwlwifi/LICENCE.iwlwifi_firmware
+   Notice  : Distributed unmodified per Intel's redistribution terms.
+
+7. Inter & JetBrains Mono Typefaces
+   License : SIL Open Font License 1.1 (OFL-1.1)
+
+DISCLAIMER OF WARRANTY:
+Monis OS is provided "AS IS", WITHOUT WARRANTY OF ANY KIND, express or
+implied, including but not limited to merchantability, fitness for a
+particular purpose, and non-infringement.

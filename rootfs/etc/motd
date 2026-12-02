@@ -1,0 +1,3 @@
+  Monis 1.0 - a tiny Unix-like operating system, written from scratch.
+  Kernel: x86_64, higher half, preemptive multitasking, ramfs, pipes.
+

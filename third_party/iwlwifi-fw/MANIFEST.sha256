@@ -1,0 +1,12 @@
+# source: https://deb.debian.org/debian/pool/non-free-firmware/f/firmware-nonfree/firmware-iwlwifi_20250410-2_all.deb
+# package sha256 (from the Debian trixie/non-free-firmware Packages index): ec0e18c0214abb1402b244c41e8f6769ffb3f4d75486536c007c5bef95f08cf5
+9a0c5d938646942f9798e6212579c25771e4bb44301cd409b82abe361ca2c3e0  iwlwifi-9000-pu-b0-jf-b0-46.ucode
+05f4c12514fddfd56fea660b3d2eb6b6e6f4a87a324d5d40464050312ddca911  iwlwifi-9260-th-b0-jf-b0-46.ucode
+5ce36940730978084db11d36b312dd922841622aa0fdf0c0cfe000e5205d4c11  iwlwifi-cc-a0-77.ucode
+bdc85f14cdc205c2bff8e28414d61be8321e6b6e0e10de5fb99c8a734d18f73a  iwlwifi-Qu-b0-hr-b0-77.ucode
+28d7b8109aed8aae911648ab3cb301d976c1b9bc6ec692afeede5718d65f6c00  iwlwifi-Qu-b0-jf-b0-77.ucode
+6700304ccaadbdb7a1f4a807f72d972bfdd0706eb4f5540829e37e86ccfa1284  iwlwifi-Qu-c0-hr-b0-77.ucode
+503c7f05bdd9e3a30f0b22a5d08430ea3e0e8f0dd0a60502aef14bfa78eec0ea  iwlwifi-Qu-c0-jf-b0-77.ucode
+cfc64671f738affebf3452fafb79b58de75cf1ad0e5e587404bfa1d7529d63a4  iwlwifi-QuZ-a0-hr-b0-77.ucode
+40891f9dd0239ee45a33b3f8e4cd1a6a1e518c2f455c8bccba74d0cf805d2e50  iwlwifi-QuZ-a0-jf-b0-77.ucode
+105fbc99ebe9af912bc1b7527f041bdeb08132e396c5e46a01c4ae1d3fe1cc89  LICENCE.iwlwifi_firmware

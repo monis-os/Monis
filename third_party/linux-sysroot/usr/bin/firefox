@@ -1,0 +1,38 @@
+#!/linux/bin/bash
+# Monis launcher for Firefox ESR (WP-209). Software rendering, no sandbox, one content process.
+FF=/linux/opt/firefox
+export HOME=/home
+export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland
+export MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_GPU_SANDBOX=1 MOZ_DISABLE_UTILITY_SANDBOX=1
+export MOZ_CRASHREPORTER_DISABLE=1 MOZ_CRASHREPORTER_NO_REPORT=1 MOZ_UPDATER=0
+# Keep Firefox on rock-solid software rendering (hardware-verified on Tulpar) while GSP-RM 3D bringup completes
+export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ACCELERATED=0
+export MOZ_DBUS_REMOTE=0 MOZ_APP_LAUNCHER= NO_AT_BRIDGE=1 GTK_A11Y=none GTK_CSD=0 GSETTINGS_BACKEND=memory
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+P=/tmp/.mozilla-monis   # not /home: /home is snapshotted to the 64 MiB data partition
+mkdir -p "$P" "$XDG_RUNTIME_DIR" /tmp /home/logs
+exec >> /home/logs/firefox.log 2>&1
+echo "=== firefox launch pid=$$ ==="
+cp /linux/usr/share/monis/firefox-user.js "$P/user.js"
+# UI language follows Monis system language (English by default)
+LANGSEL=en
+[ -r /home/.settings ] && case "$(grep '^lang=' /home/.settings | tail -1)" in lang=tr*) LANGSEL=tr ;; esac
+if [ "$LANGSEL" = tr ]; then LOC=tr; ACC="tr,en-US,en"; else LOC=en-US; ACC="en-US,en"; fi
+printf 'user_pref("intl.locale.requested", "%s");\nuser_pref("intl.accept_languages", "%s");\nuser_pref("extensions.autoDisableScopes", 0);\n' "$LOC" "$ACC" >> "$P/user.js"
+# WP-294: a second start would only reach Firefox's own English "already running" dialog (the Turkish language
+# pack is not loaded before the profile is locked): say it in the system language and stop
+PIDF="$P/launcher.pid"
+if [ -s "$PIDF" ]; then
+  OLDPID="$(cat "$PIDF" 2>/dev/null)"
+  if [ -n "$OLDPID" ] && kill -0 "$OLDPID" 2>/dev/null && grep -q 'firefox' "/proc/$OLDPID/cmdline" 2>/dev/null; then
+    if [ "$LANGSEL" = tr ]; then MSG="Firefox zaten çalışıyor veya açılıyor"; else MSG="Firefox is already running or starting, please wait"; fi
+    [ -x /bin/notify ] && /bin/notify "Firefox" "$MSG"
+    exit 0
+  fi
+  rm -f "$PIDF"
+fi
+echo $$ > "$PIDF"
+# test hook (WP-231): `echo URL > /tmp/firefox-url` makes the next argument-less start open that page
+[ $# -eq 0 ] && [ -s /tmp/firefox-url ] && set -- "$(cat /tmp/firefox-url)"
+exec "$FF/firefox-bin" --no-remote --profile "$P" "$@"
