@@ -12,9 +12,9 @@ int i18n_refresh(void)
 {
     struct sysinfo si;
     int old = cur_lang;
-    cur_lang = LANG_TR;                         /* the default: LumOS is a Turkish OS */
+    cur_lang = LANG_EN;
     if (sysinfo(&si) == 0)
-        cur_lang = si.lang[0] == 'e' ? LANG_EN : LANG_TR;
+        cur_lang = si.lang[0] == 't' ? LANG_TR : LANG_EN;
     return old != cur_lang;
 }
 

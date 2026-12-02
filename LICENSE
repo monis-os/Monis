@@ -1,15 +1,15 @@
-Monis OS — Licensing & Third-Party Compliance Notice
-====================================================
+Monis — Licensing & Third-Party Compliance Notice
+=================================================
 
-1. Monis OS Original Code
-   All original Monis OS source code (kernel, Rail desktop shell, Control Deck,
+1. Monis Original Code
+   All original Monis source code (kernel, Rail desktop shell, Control Deck,
    native userspace applications, clean-room drivers, and launcher UI) is
    provided "AS IS", WITHOUT WARRANTY OF ANY KIND, express or implied,
    including but not limited to the warranties of merchantability, fitness for
    a particular purpose, and non-infringement.
 
 2. Third-Party Open-Source Components & Copyleft Compliance
-   Monis OS images bundle unmodified third-party open-source packages under
+   Monis images bundle unmodified third-party open-source packages under
    their respective licenses (GPLv2, GPLv3, LGPLv2.1, GPLv2+CE, MPL 2.0, MIT,
    BSD, SIL OFL 1.1). Full license texts and Complete Corresponding Source
    (CCS) instructions are provided in:
@@ -24,7 +24,7 @@ Monis OS — Licensing & Third-Party Compliance Notice
    LICENCE.nvidia).
 
 4. Trademarks
-   "Monis" and the Monis Voxel Cube emblem are original to Monis OS.
-   Minecraft is a trademark of Mojang AB / Microsoft Corporation. Monis OS
+   "Monis" and the Monis emblem are original to Monis.
+   Minecraft is a trademark of Mojang AB / Microsoft Corporation. Monis
    is not an official Minecraft product and is not approved by or associated
    with Mojang or Microsoft.

@@ -33,8 +33,8 @@ static const int page_icons[PG_COUNT] = {
 
 static int cur_page = PG_SYSTEM;
 static int cur_wallpaper = 0;
-static int cur_keymap = KEYMAP_TR;          /* default: Turkish Q */
-static int cur_lang = LANG_TR;          /* lang= (WP-291): Turkish unless the file says "en" */
+static int cur_keymap = KEYMAP_US;          /* default: US English */
+static int cur_lang = LANG_EN;          /* lang=: English unless the file says "tr" */
 static int cur_date_format = DATE_FMT_MDY;  /* date_format= (WP-315) */
 static int show_icons = 0;
 static int show_clock = 1;
@@ -42,7 +42,7 @@ static int saved_brightness = 1000;
 static int saved_mouse_sens = 65;
 static int cur_night_light = 0;
 static int saved_res_w = 0, saved_res_h = 0;            /* WP-305: optional saved screen resolution */
-static char saved_tz[TZ_NAME_MAX] = "Europe/Istanbul";   /* tz= from the file (boot apply) */
+static char saved_tz[TZ_NAME_MAX] = "UTC";   /* tz= from the file (boot apply) */
 static int snd_scheme, snd_sysvol = 100;                /* WP-293: sound scheme (SNDSCHEME_*) and system sound volume */
 static int snd_volume = 70, snd_muted, snd_sys = 1;   /* Sound page (WP-228); live values come from the kernel */
 static bool snd_have_cfg;            /* the settings file had volume/muted/sounds keys */

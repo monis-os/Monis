@@ -14,7 +14,7 @@
 static bool shift_l, shift_r, ctrl, alt, altgr, caps, num = true, e0;
 static int e1_skip;                             /* Pause/Break E1 sequence byte counter */
 static bool super_down, super_used;     /* Windows key held / used in a combo */
-static int keymap = KEYMAP_TR;                  /* default: Turkish Q */
+static int keymap = KEYMAP_US;                  /* default: US English */
 static bool keymap_forced;                       /* the keymap= boot option was given */
 static bool alt_shift_armed;                     /* Alt+Shift pressed together, no other key yet */
 

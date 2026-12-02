@@ -236,7 +236,7 @@ static void tz_default(void)
 {
     if (tz_cur < 0 && !tz_tried) {
         tz_tried = true;
-        tz_load("Europe/Istanbul");       /* until Settings applies the saved zone */
+        tz_load("UTC");       /* until Settings applies the saved zone */
     }
 }
 

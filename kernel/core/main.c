@@ -233,7 +233,7 @@ void kmain(uint32_t magic, uint64_t mbi_phys)
 
     char km[8] = "";
     cmdline_get("keymap", km, sizeof km);
-    int keymap = KEYMAP_TR;                           /* default: Turkish Q */
+    int keymap = KEYMAP_US;                           /* default: US English */
     bool forced = false;
     if (km[0]) {
         int l = kbd_layout_parse(km);

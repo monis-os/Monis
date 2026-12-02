@@ -627,10 +627,13 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 # WP-216: the payload image (Firefox, CJK font, big sysroot libraries). Not unpacked at boot.
 PAYLOAD      := $(B)/payload.img
 PAYLOAD_KEEP := third_party/linux-bin/monis-wayland third_party/linux-sysroot/bin/bash
-LANGPACK     := $(wildcard third_party/firefox-langpack/langpack-tr@firefox.mozilla.org.xpi)   # WP-290: Turkish Firefox UI (scripts/fetch-firefox-langpack.sh)
+LANGPACK     := $(if $(filter 0,$(PUBLIC_BETA)),$(wildcard third_party/firefox-langpack/langpack-tr@firefox.mozilla.org.xpi))
 IWL_FW       := $(wildcard third_party/iwlwifi-fw/*.ucode)   # WP-260: Intel Wi-Fi firmware, read lazily from /linux/lib/firmware
 NV_FW        := $(wildcard third_party/nvidia-fw/*/gsp/*.bin third_party/nvidia-fw/*/acr/*.bin) # NVIDIA Turing/Ampere/Ada GSP-RM 535.113.01 + ACR firmware
 PUBLIC_BETA  ?= 0
+ifeq ($(PUBLIC_BETA),1)
+KCFLAGS      += -DMONIS_PUBLIC_BETA=1
+endif
 NVSIM        ?= 0
 ifeq ($(NVSIM),1)
 KCFLAGS      += -DNV_SIM_DEFAULT=1

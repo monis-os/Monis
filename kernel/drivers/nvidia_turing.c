@@ -2717,6 +2717,14 @@ int nvidia_turing_init(void)
     } else {
         nv_pdev = pi->dev;
         nv_gpu_info = nv_lookup_gpu(nv_pdev.device);
+#ifdef MONIS_PUBLIC_BETA
+        /* Public beta: keep experimental GSP-RM off by default so every NVIDIA PC boots cleanly on the universal framebuffer */
+        if (!cmdline_has("nvgsp"))
+            return -1;
+#endif
+        /* Never poke Turing Falcon/GSP registers on non-Turing or unknown NVIDIA GPUs unless explicitly opted in */
+        if ((!nv_gpu_info || nv_gpu_info->gen != NV_GEN_TURING) && !cmdline_has("nvgsp"))
+            return -1;
         nv_bar0_pa = pci_bar(&nv_pdev, 0);
         nv_bar0_sz = pci_bar_size(&nv_pdev, 0);
         nv_bar1_pa = pci_bar(&nv_pdev, 1);

@@ -4,7 +4,7 @@
 #include "gui.h"
 #include <monis/i18n.h>
 
-static volatile int cur_lang = LANG_TR;
+static volatile int cur_lang = LANG_EN;
 
 int i18n_current(void)
 {
@@ -13,7 +13,7 @@ int i18n_current(void)
 
 void i18n_set(int lang)
 {
-    lang = lang == LANG_EN ? LANG_EN : LANG_TR;
+    lang = lang == LANG_TR ? LANG_TR : LANG_EN;
     if (lang == cur_lang)
         return;
     cur_lang = lang;

@@ -1,9 +1,9 @@
-Monis OS — Written Offer for Complete Corresponding Source (GPL / LGPL)
-=======================================================================
+Monis — Written Offer for Complete Corresponding Source (GPL / LGPL)
+====================================================================
 
 In accordance with the GNU General Public License (GPLv2 / GPLv3) and GNU
 Lesser General Public License (LGPLv2.1), Complete Corresponding Source (CCS)
-for all copyleft binaries distributed in Monis OS images is available for at
+for all copyleft binaries distributed in Monis images is available for at
 least three (3) years from the date of distribution.
 
 Bundled Third-Party Packages & Upstream Source Locations:

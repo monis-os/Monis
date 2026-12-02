@@ -13,7 +13,7 @@
 #include <monis/i18n.h>
 
 static int sel_lang = LANG_EN;
-static int sel_keymap = KEYMAP_TR;
+static int sel_keymap = KEYMAP_US;
 static bool installed_done = false;
 static char status_msg[96] = "";
 
