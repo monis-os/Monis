@@ -2727,8 +2727,11 @@ int nvidia_turing_init(void)
         if (!cmdline_has("nvgsp"))
             return -1;
 #endif
-        /* Never poke Turing Falcon/GSP registers on non-Turing or unknown NVIDIA GPUs unless explicitly opted in */
-        if ((!nv_gpu_info || nv_gpu_info->gen != NV_GEN_TURING) && !cmdline_has("nvgsp"))
+        /* Enable GSP-RM 535.113.01 across Turing (RTX 20 / GTX 16), Ampere (RTX 30), and Ada Lovelace (RTX 40);
+         * keep Blackwell (570+ FMC) and unknown NVIDIA GPUs opt-in via nvgsp */
+        if ((!nv_gpu_info || (nv_gpu_info->gen != NV_GEN_TURING &&
+                              nv_gpu_info->gen != NV_GEN_AMPERE &&
+                              nv_gpu_info->gen != NV_GEN_ADA)) && !cmdline_has("nvgsp"))
             return -1;
         nv_bar0_pa = pci_bar(&nv_pdev, 0);
         nv_bar0_sz = pci_bar_size(&nv_pdev, 0);
