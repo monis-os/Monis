@@ -1463,9 +1463,12 @@ static void nv_dump_gsp_logs(void)
         "GSP MBOX0=0x%08x MBOX1=0x%08x\n", mb0, mb1);
     if (nv_cmdq_va && pos + 200 < sizeof(out)) {
         const uint32_t *cw = (const uint32_t *)nv_cmdq_va;
+        const uint32_t *s0 = (const uint32_t *)(nv_cmdq_va + GSP_PAGE_SIZE);
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
-            "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n",
-            cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8]);
+            "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n"
+            "CMDQ_S0   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n",
+            cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8],
+            s0[8], s0[9], s0[10], s0[12], s0[13], s0[14], s0[15]);
     }
     if (nv_msgq_va && pos + 200 < sizeof(out)) {
         const uint32_t *mw = (const uint32_t *)nv_msgq_va;
@@ -1475,17 +1478,19 @@ static void nv_dump_gsp_logs(void)
     }
     const uint64_t pas[2] = { nv_logrm_pa, nv_loginit_pa };
     const char *tags[2] = { "LOGRM", "LOGINIT" };
+    const uint32_t pte_end[2] = { 65U, 17U };
+    const uint32_t max_q[2] = { 32768U, 8192U };
     for (int b = 0; b < 2; b++) {
         if (!pas[b] || pos + 128 >= sizeof(out)) continue;
         const uint64_t *q = (const uint64_t *)P2V(pas[b]);
         uint64_t put = q[0];
-        /* Find first non-zero qword after PTE array (index 17 = offset 136) */
-        uint32_t first = 17U;
-        while (first < 8192U && q[first] == 0ULL) first++;
+        /* Find first non-zero qword after PTE array */
+        uint32_t first = pte_end[b];
+        while (first < max_q[b] && q[first] == 0ULL) first++;
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
             "--- %s put=0x%lx first_off=0x%x ---\n", tags[b], (unsigned long)put, first * 8U);
         uint32_t nwords = (b == 0) ? 40U : 32U;
-        for (uint32_t i = 0; i < nwords && first + i < 8192U && pos + 24 < sizeof(out); i++) {
+        for (uint32_t i = 0; i < nwords && first + i < max_q[b] && pos + 24 < sizeof(out); i++) {
             pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "%016lx%s",
                 (unsigned long)q[first + i], ((i & 3U) == 3U || i + 1U == nwords) ? "\n" : " ");
         }
@@ -1708,7 +1713,7 @@ void nvidia_turing_post_payload_init(void)
     nv_msgq_pa      = nv_sharedq_pa ? (nv_cmdq_pa + (uint64_t)GSP_QUEUE_PAGES * GSP_PAGE_SIZE) : 0;
     nv_loginit_pa   = pmm_alloc_contig(16); /* 64 KiB LOGINIT */
     nv_logintr_pa   = pmm_alloc_contig(16); /* 64 KiB LOGINTR */
-    nv_logrm_pa     = pmm_alloc_contig(16); /* 64 KiB LOGRM */
+    nv_logrm_pa     = pmm_alloc_contig(64); /* 256 KiB LOGRM (matches .section_log_rm_buffer_instance 0x40000) */
     nv_fence_pa     = pmm_alloc_zero();
     if (nv_fence_pa)
         nv_fence_va = (volatile uint32_t *)P2V(nv_fence_pa);
@@ -1723,7 +1728,7 @@ void nvidia_turing_post_payload_init(void)
     }
     memset(P2V(nv_loginit_pa), 0, 65536);
     memset(P2V(nv_logintr_pa), 0, 65536);
-    memset(P2V(nv_logrm_pa), 0, 65536);
+    memset(P2V(nv_logrm_pa), 0, 262144);
 
     const struct nvfw_bin_hdr *bl_bh = (const struct nvfw_bin_hdr *)bl;
     if (bl_bh->bin_magic != NVFW_BIN_MAGIC || bl_bh->header_offset + 60U > bl_sz ||
@@ -1816,10 +1821,10 @@ void nvidia_turing_post_payload_init(void)
 
     nv_libos_va[2].id8  = nv_libos_id8("LOGRM");
     nv_libos_va[2].pa   = nv_logrm_pa;
-    nv_libos_va[2].size = 65536ULL;
+    nv_libos_va[2].size = 262144ULL;
     nv_libos_va[2].kind = LIBOS_MEMORY_REGION_CONTIGUOUS;
     nv_libos_va[2].loc  = LIBOS_MEMORY_REGION_LOC_SYSMEM;
-    nv_create_pte_array((uint64_t *)((uint8_t *)P2V(nv_logrm_pa) + 8), nv_logrm_pa, 65536U);
+    nv_create_pte_array((uint64_t *)((uint8_t *)P2V(nv_logrm_pa) + 8), nv_logrm_pa, 262144U);
 
     uint64_t rmargs_pa = pmm_alloc_zero();
     if (rmargs_pa) {
