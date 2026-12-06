@@ -1722,7 +1722,7 @@ struct cinnamon_app_def {
 
 static const struct cinnamon_app_def cinnamon_apps[] = {
     { N_("Firefox"),               N_("Web Browser"),             ICON_BROWSER,  APP_FIREFOX,   NULL },
-    { N_("Minecraft"),             N_("3D Block Sandbox Game"),   ICON_TILES2048, APP_MINECRAFT, NULL },
+    { N_("Minecraft"),             "",                            ICON_TILES2048, APP_MINECRAFT, NULL },
     { N_("Terminal"),              N_("Command Shell"),          ICON_TERMINAL, APP_TERMINAL,  NULL },
     { N_("Text Editor"),           N_("Notes and documents"),     ICON_EDITOR,   APP_NOTES,     NULL },
     { N_("Calculator"),            N_("Basic & scientific math"), ICON_CALC,     APP_CALC,      NULL },

@@ -1356,13 +1356,13 @@ static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t pay
 
     struct gsp_msg_header *mh = (struct gsp_msg_header *)slot;
     struct gsp_rpc_header *rh = (struct gsp_rpc_header *)(slot + sizeof(*mh));
-    mh->sequence = nv_rpc_seq;
+    mh->sequence = nv_rpc_seq++;
     mh->elem_count = elem_cnt;
     rh->header_version = (3U << 24);
     rh->signature = GSP_MSG_HDR_MAGIC;
     rh->length = (uint32_t)(sizeof(*rh) + payload_len);
     rh->function = function;
-    rh->sequence = nv_rpc_seq++;
+    rh->sequence = 0U;
     if (payload && payload_len)
         memcpy(slot + sizeof(*mh) + sizeof(*rh), payload, payload_len);
 
@@ -1860,8 +1860,8 @@ void nvidia_turing_post_payload_init(void)
             break;
         }
     }
-    si.chipset_id_info.vendor_id = nv_pdev.vendor;
-    si.chipset_id_info.device_id = nv_pdev.device;
+    si.b_gpu_behind_bridge = (nv_pdev.bus != 0) ? 1U : 0U;
+    si.chipset_id_info = si.fhb_bus_info;
     nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
 
     /* Pack Nouveau's 3 required GSP-RM 535.113.01 registry DWORDs (including RMDevidCheckIgnore=1!) */
