@@ -5264,35 +5264,8 @@ int gui_app_present(int id, const struct win_blit *b)
                                    (struct rect){ 0, 0, cw_lim, ch_lim });
     if (rect_empty(r))
         return 0;
-    /* Wave 6: Direct 1-copy Write-Combining blit from wl_shm straight to VRAM (bypassing
-     * w->content.px + kcompositor wakeup) when this window is the unobstructed top fullscreen
-     * pointer-locked surface (e.g. Minecraft F11 fullscreen) and no overlays/menus are active. */
-    if (w->fullscreen && w->pointer_locked && w->presented && shown(w) && !w->anim && !w->closing &&
-        nz > 0 && zorder[nz - 1] == id - 1 && !damaged && !fb_direct_busy &&
-        !ws_sliding && drag_mode == DRAG_NONE && !status_open && !status_closing &&
-        !cmdbar_open && !cmdbar_closing && !kmenu.open && !alttab_open &&
-        !shutdown_dialog_active && !osd_on) {
-        bool any_toast = false;
-        for (int ti = 0; ti < MAX_TOASTS; ti++)
-            if (toasts[ti].used) { any_toast = true; break; }
-        if (!any_toast) {
-            struct rect dst_r = { w->x + r.x, w->y + r.y, r.w, r.h };
-            fb_direct_busy = 1;
-            w->present_busy++;
-            uint32_t d = bkl_drop();
-            if (sf > 1)
-                fb_blit_src_scaled(b->pixels, b->stride, r.x, r.y, r.w, r.h, w->x + r.x * sf, w->y + r.y * sf, sf);
-            else
-                fb_blit_src(b->pixels, b->stride, r.x, r.y, dst_r);
-            bkl_retake(d);
-            w->present_busy--;
-            fb_direct_busy = 0;
-            if (!w->present_busy)
-                wakeup_exact(&w->present_busy);
-            last_frame = timer_ticks();
-            return 0;
-        }
-    }
+    /* Always update w->content.px so toggling pointer_locked (e.g. pressing Esc in Minecraft)
+     * never exposes a stale/black backing buffer for a frame. */
     uint32_t *dst = w->content.px;
     int dstride = w->content.stride;
     int dw = w->content.w, dh = w->content.h;
