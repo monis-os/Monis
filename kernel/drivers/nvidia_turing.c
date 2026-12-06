@@ -87,7 +87,7 @@ static uint32_t nv_sec2_mbox0, nv_sec2_mbox1;
 static uint32_t nv_wpr2_lo, nv_wpr2_hi;
 static uint64_t nv_wpr2_verified;
 static bool nv_msi_cap_found;
-static uint32_t nv_rpc_seq = 1;
+static uint32_t nv_rpc_seq = 0;
 static uint32_t nv_h_client    = 0xC1000001U;
 static uint32_t nv_h_device    = 0xD0000001U;
 static uint32_t nv_h_subdevice = 0x50000001U;
