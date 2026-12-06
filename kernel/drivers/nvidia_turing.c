@@ -2411,7 +2411,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             memcpy(&prep, (const void *)arg, sizeof(prep));
             struct nv_bo *pbo = nv_bo_find(prep.handle);
             if (!nv_sim_mode && nv_rm_objects_ready && !(prep.flags & 4U)) {
-                for (int w = 0; w < 50 && nv_rd32(0x00400700U) != 0; w++)
+                for (int w = 0; w < 2 && nv_rd32(0x00400700U) != 0; w++)
                     nv_delay_ms(1);
             }
             nv_bo_sync_from_vram(prep.handle);
@@ -2559,8 +2559,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
             if (nv_exported_cnt > 0) {
                 if (!nv_sim_mode && nv_rm_objects_ready && userd) {
-                    /* Wait (bounded 50ms) for GPGet == GPPut and PGRAPH IDLE before reading VRAM -> shm */
-                    for (int w = 0; w < 50; w++) {
+                    /* Bounded 2ms poll so a stalled channel can never freeze the desktop */
+                    for (int w = 0; w < 2; w++) {
                         if (userd[0x88 >> 2] == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
                             break;
                         nv_delay_ms(1);
