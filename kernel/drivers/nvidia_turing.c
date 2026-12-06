@@ -48,6 +48,7 @@ struct nv_channel {
     uint64_t gpfifo_vram_off;
     uint32_t gpfifo_put;
     uint32_t gpfifo_entries;
+    uint32_t work_submit_token;
 };
 
 static bool nv_present;
@@ -2552,7 +2553,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             }
             if (nv_rm_objects_ready) {
                 __asm__ volatile("sfence" ::: "memory");
-                nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+                nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->work_submit_token);
             }
             nv_fence_seq++;
             nv_exec_submits++;
@@ -2598,6 +2599,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_channels[i].gpfifo_vram_off = gpfifo;
                 nv_channels[i].gpfifo_put = 0;
                 nv_channels[i].gpfifo_entries = NV_GPFIFO_ENTS;
+                nv_channels[i].work_submit_token = nv_channels[i].id;
                 if (nv_bar1_va && gpfifo + 4096ULL <= nv_bar1_map_sz) {
                     for (uint64_t off = 0; off < 4096ULL; off += 4) {
                         *(volatile uint32_t *)(nv_bar1_va + userd + off) = 0;
@@ -2623,6 +2625,12 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                                     nv_3d_class, NULL, 0);
                     nv_gsp_rm_alloc(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
                                     nv_copy_class, NULL, 0);
+                    /* Enable channel scheduling (NVA06F_CTRL_CMD_GPFIFO_SCHEDULE = 0xa06f0103) */
+                    struct { uint8_t bEnable; uint8_t bSkipSubmit; uint8_t bSkipEnable; uint8_t pad; } sched = { 1, 0, 0, 0 };
+                    nv_gsp_rm_control(nv_h_client, nv_channels[i].h_channel, 0xa06f0103U, &sched, sizeof(sched));
+                    /* Request doorbell token (NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN = 0xc36f0108) */
+                    struct { uint32_t token; } tok = { 0 };
+                    nv_gsp_rm_control(nv_h_client, nv_channels[i].h_channel, 0xc36f0108U, &tok, sizeof(tok));
                 }
                 ch.channel = nv_channels[i].id;
                 ch.pushbuf_domains = 6; /* VRAM | GART */
