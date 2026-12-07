@@ -358,7 +358,8 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "  --accessToken '%s' \\\n"
         "  --userType %s\n",
         mc_root, mc_root, mc_root, mc_root,
-        "export LIBGL_ALWAYS_SOFTWARE=1\nexport GALLIUM_DRIVER=llvmpipe\n",
+        nv_hw_ready ? "export GALLIUM_DRIVER=nouveau\nexport MESA_LOADER_DRIVER_OVERRIDE=nouveau\n"
+                    : "export LIBGL_ALWAYS_SOFTWARE=1\nexport GALLIUM_DRIVER=llvmpipe\n",
         lp_threads, xmx,
         acc_signed_in ? "" :
             "  -Dminecraft.api.auth.host=http://127.0.0.1:1 \\\n"
@@ -403,7 +404,8 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
                 "  -Dorg.lwjgl.opengl.libname=/linux/usr/lib/x86_64-linux-gnu/libGL.so.1 -Dorg.lwjgl.util.NoChecks=true \\\n"
                 "  %s @/tmp/mc.args %s --version 1.18 --gameDir /home/minecraft --assetsDir %s/assets --assetIndex 1.18 --username '%s' --uuid '%s' --accessToken '%s' --userType msa\n",
                 mc_root, mc_root, mc_root, mc_root,
-                "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe",
+                nv_hw_ready ? "GALLIUM_DRIVER=nouveau MESA_LOADER_DRIVER_OVERRIDE=nouveau"
+                            : "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe",
                 lp_threads, xmx,
                 use_fabric ? "-Dfabric.gameJarPath=/linux/opt/minecraft/versions/1.18/1.18.jar -Dfabric.addMods=/linux/opt/minecraft/mods -Dfabric.skipMcProvider=false" : "",
                 use_fabric ? "net.fabricmc.loader.impl.launch.knot.KnotClient" : "net.minecraft.client.main.Main",

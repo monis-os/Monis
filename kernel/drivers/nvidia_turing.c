@@ -1423,6 +1423,41 @@ static int nv_gsp_rm_control(uint32_t h_client, uint32_t h_object, uint32_t cmd,
     return 0;
 }
 
+static int nv_gsp_rm_control_sync(uint32_t h_client, uint32_t h_object, uint32_t cmd,
+                                  void *params, uint32_t params_sz)
+{
+    if (!nv_gsp_init_done || !nv_msgq_va || !nv_cmdq_va)
+        return -1;
+    nv_gsp_rm_control(h_client, h_object, cmd, params, params_sz);
+    if (nv_sim_mode)
+        return 0;
+    for (int i = 0; i < 100; i++) {
+        struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
+        struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 32);
+        __asm__ volatile("lfence" ::: "memory");
+        uint32_t wp = gsp_tx->write_ptr % (GSP_QUEUE_PAGES - 1U);
+        uint32_t rp = cpu_rx->read_ptr % (GSP_QUEUE_PAGES - 1U);
+        if (wp != rp) {
+            uint8_t *slot = nv_msgq_va + (1U + rp) * GSP_PAGE_SIZE;
+            struct gsp_msg_header *mh = (struct gsp_msg_header *)slot;
+            struct gsp_rpc_header *rh = (struct gsp_rpc_header *)(slot + sizeof(*mh));
+            if (rh->signature == GSP_MSG_HDR_MAGIC &&
+                rh->function == NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL &&
+                params && params_sz &&
+                rh->length >= sizeof(*rh) + sizeof(struct gsp_rm_ctrl_req) + params_sz) {
+                memcpy(params, slot + sizeof(*mh) + sizeof(*rh) + sizeof(struct gsp_rm_ctrl_req), params_sz);
+                uint32_t step = mh->elem_count ? mh->elem_count : 1U;
+                __asm__ volatile("sfence" ::: "memory");
+                cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+                return 0;
+            }
+            nv_gsp_poll_msgq();
+        }
+        nv_delay_ms(1);
+    }
+    return -110;
+}
+
 static void nv_poll_irq_ack(void)
 {
     if (nv_sim_mode || !nv_bar0)
@@ -2335,7 +2370,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     }
                     if (nv_rm_objects_ready) {
                         __asm__ volatile("sfence" ::: "memory");
-                        nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->id);
+                        nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->work_submit_token);
                     }
                 }
                 nv_fence_seq++;
@@ -2630,7 +2665,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     nv_gsp_rm_control(nv_h_client, nv_channels[i].h_channel, 0xa06f0103U, &sched, sizeof(sched));
                     /* Request doorbell token (NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN = 0xc36f0108) */
                     struct { uint32_t token; } tok = { 0 };
-                    nv_gsp_rm_control(nv_h_client, nv_channels[i].h_channel, 0xc36f0108U, &tok, sizeof(tok));
+                    if (nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel, 0xc36f0108U, &tok, sizeof(tok)) == 0 && tok.token)
+                        nv_channels[i].work_submit_token = tok.token;
                 }
                 ch.channel = nv_channels[i].id;
                 ch.pushbuf_domains = 6; /* VRAM | GART */
