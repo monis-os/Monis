@@ -100,6 +100,9 @@ static uint64_t nv_exec_submits;
 static uint64_t nv_fence_pa;
 static volatile uint32_t *nv_fence_va;
 static uint32_t nv_fence_seq;
+static uint32_t nv_last_work_token;
+static uint32_t nv_last_gp_get;
+static uint32_t nv_last_gp_put;
 static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
@@ -286,7 +289,7 @@ static void nv_publish_proc(void)
         "Thermal  : %u C  PGRAPH=%s\n"
         "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
-        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu\n"
+        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
         nv_pdev.bus, nv_pdev.slot, nv_pdev.func,
@@ -305,7 +308,7 @@ static void nv_publish_proc(void)
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
-        nv_fence_seq, (unsigned long)nv_irq_count,
+        nv_fence_seq, (unsigned long)nv_irq_count, nv_last_work_token, nv_last_gp_get, nv_last_gp_put,
         nv_status_msg);
     vfs_write_file("/proc/nv", buf, (size_t)len);
 }
@@ -2577,11 +2580,14 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 userd = (volatile uint32_t *)P2V(ch->userd_vram_off);
                 __asm__ volatile("sfence" ::: "memory");
                 userd[0x8C >> 2] = ch->gpfifo_put;
+                nv_last_gp_put = ch->gpfifo_put;
             }
             if (nv_rm_objects_ready) {
                 __asm__ volatile("sfence" ::: "memory");
                 nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->work_submit_token);
             }
+            if (userd)
+                nv_last_gp_get = userd[0x88 >> 2];
             nv_fence_seq++;
             nv_exec_submits++;
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
@@ -2628,9 +2634,14 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_channels[i].gpfifo_entries = NV_GPFIFO_ENTS;
                 nv_channels[i].work_submit_token = nv_channels[i].id;
                 if (nv_rm_objects_ready) {
+                    uint64_t gpfifo_gva = 0x0E000000ULL + (uint64_t)i * 0x10000ULL;
+                    if (nv_vmm_pd3_pa) {
+                        nv_vmm_map_4k(gpfifo_gva, gpfifo, true);
+                        nv_vmm_flush_tlb();
+                    }
                     struct gsp_channel_alloc_params cp;
                     memset(&cp, 0, sizeof(cp));
-                    cp.gp_fifo_offset = gpfifo;
+                    cp.gp_fifo_offset = gpfifo_gva;
                     cp.gp_fifo_entries = NV_GPFIFO_ENTS;
                     cp.h_va_space = nv_h_vaspace;
                     cp.userd_offset[0] = userd;
@@ -2653,6 +2664,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     struct { uint32_t token; } tok = { 0 };
                     if (nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel, 0xc36f0108U, &tok, sizeof(tok)) == 0 && tok.token)
                         nv_channels[i].work_submit_token = tok.token;
+                    nv_last_work_token = nv_channels[i].work_submit_token;
+                    nv_publish_proc();
                 }
                 ch.channel = nv_channels[i].id;
                 ch.pushbuf_domains = 6; /* VRAM | GART */

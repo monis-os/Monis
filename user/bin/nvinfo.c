@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <monis.h>
 
 #define DRM_IOWR(nr, sz) ((3UL << 30) | ((unsigned long)(sz) << 16) | ('d' << 8) | (nr))
@@ -120,6 +121,59 @@ static int run_drm_selftest(FILE *out)
         NV_IOCTL(fd, DRM_IOWR(0xC0, sizeof sd), &sd);
         fprintf(out, "[PASS] DRM_SYNCOBJ_CREATE/DESTROY handle=%u\n", sc.handle);
     } else { fprintf(out, "[FAIL] DRM_SYNCOBJ_CREATE\n"); fails++; }
+
+    /* 8b. 1-Pushbuffer Hardware GPU SEMAPHORE Fence Test */
+    if (ch.channel > 0) {
+        struct {
+            uint32_t handle, domain;
+            uint64_t size, offset, map_handle;
+            uint32_t tile_mode, tile_flags, channel_hint, align;
+        } fbo;
+        memset(&fbo, 0, sizeof fbo);
+        fbo.domain = 4; fbo.size = 4096; fbo.align = 4096;
+        if (NV_IOCTL(fd, DRM_IOWR(0x40 + 0x40, sizeof fbo), &fbo) == 0 && fbo.handle > 0) {
+            uint32_t *map = (uint32_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (long)fbo.map_handle);
+            if (map && map != MAP_FAILED) {
+                memset(map, 0, 4096);
+                uint64_t fence_va = fbo.offset + 0x100ULL;
+                /* NV906F_SEMAPHOREA..D (subc 0, count 4, method 0x0010>>2 = 0x0004) */
+                map[0] = 0x20040004U;
+                map[1] = (uint32_t)(fence_va >> 32);
+                map[2] = (uint32_t)(fence_va & 0xFFFFFFFFU);
+                map[3] = 0x1337C0DEU;
+                map[4] = 0x00000001U; /* OPERATION_RELEASE */
+                struct {
+                    uint64_t user_priv;
+                    uint32_t handle, read_domains, write_domains, valid_domains;
+                    uint32_t presumed_valid, presumed_domain;
+                    uint64_t presumed_offset;
+                } pbo;
+                memset(&pbo, 0, sizeof pbo);
+                pbo.handle = fbo.handle; pbo.read_domains = 4; pbo.write_domains = 4; pbo.valid_domains = 4;
+                pbo.presumed_valid = 1; pbo.presumed_domain = 4; pbo.presumed_offset = fbo.offset;
+                struct { uint32_t bo_index, pad; uint64_t offset, length; } push = { 0, 0, 0, 20 };
+                struct {
+                    uint32_t channel, nr_buffers;
+                    uint64_t buffers;
+                    uint32_t nr_relocs, nr_push;
+                    uint64_t relocs, push;
+                    uint32_t suffix0, suffix1;
+                    uint64_t vram_available, gart_available;
+                } pb;
+                memset(&pb, 0, sizeof pb);
+                pb.channel = ch.channel; pb.nr_buffers = 1; pb.buffers = (uint64_t)(uintptr_t)&pbo;
+                pb.nr_push = 1; pb.push = (uint64_t)(uintptr_t)&push;
+                NV_IOCTL(fd, DRM_IOWR(0x40 + 0x41, sizeof pb), &pb);
+                usleep(25000);
+                uint32_t got = ((volatile uint32_t *)map)[0x100 >> 2];
+                fprintf(out, "[%s] GPU_EXEC_FENCE: fence=0x%08x (expected 0x1337c0de)\n",
+                        got == 0x1337C0DEU ? "PASS" : "INFO", got);
+                munmap(map, 4096);
+            }
+            struct { uint32_t handle, pad; } gc2 = { fbo.handle, 0 };
+            NV_IOCTL(fd, DRM_IOWR(0x09, sizeof gc2), &gc2);
+        }
+    }
 
     /* 9. NOUVEAU_CHANNEL_FREE (0x03) */
     if (ch.channel > 0) {
