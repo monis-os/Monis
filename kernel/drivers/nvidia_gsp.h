@@ -125,12 +125,56 @@ struct gsp_rm_ctrl_req {
     uint32_t flags;
 } __attribute__((packed));
 
+/* Exact 535.113.01 RM object allocation parameter structs (cl0000.h, cl0080.h, cl2080.h, nvos.h) */
+struct gsp_root_alloc_params {
+    uint32_t h_client;
+    uint32_t process_id;
+    char     process_name[100];
+};
+_Static_assert(sizeof(struct gsp_root_alloc_params) == 108, "NV0000_ALLOC_PARAMETERS must be 108 bytes");
+
+struct gsp_device_alloc_params {
+    uint32_t device_id;
+    uint32_t h_client_share;
+    uint32_t h_target_client;
+    uint32_t h_target_device;
+    uint32_t flags;
+    uint32_t pad0;
+    uint64_t va_space_size;
+    uint64_t va_start_internal;
+    uint64_t va_limit_internal;
+    uint32_t va_mode;
+    uint32_t pad1;
+};
+_Static_assert(sizeof(struct gsp_device_alloc_params) == 56, "NV0080_ALLOC_PARAMETERS must be 56 bytes");
+
+struct gsp_subdevice_alloc_params {
+    uint32_t subdevice_id;
+};
+_Static_assert(sizeof(struct gsp_subdevice_alloc_params) == 4, "NV2080_ALLOC_PARAMETERS must be 4 bytes");
+
+struct gsp_vaspace_alloc_params {
+    uint32_t index;
+    uint32_t flags;
+    uint64_t va_size;
+    uint64_t va_start_internal;
+    uint64_t va_limit_internal;
+    uint32_t big_page_size;
+    uint32_t pad0;
+    uint64_t va_base;
+};
+_Static_assert(sizeof(struct gsp_vaspace_alloc_params) == 48, "NV_VASPACE_ALLOCATION_PARAMETERS must be 48 bytes");
+
+#define NVA06F_CTRL_CMD_GPFIFO_SCHEDULE                0xA06F0103U
+#define NVA06F_CTRL_CMD_BIND                           0xA06F0104U
+#define NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN   0xC36F0108U
+
 /* Exact 535.113.01 NV_MEMORY_DESC_PARAMS & NV_CHANNEL_ALLOC_PARAMS (alloc_channel.h) */
 struct gsp_mem_desc_params {
     uint64_t base;
     uint64_t size;
-    uint32_t address_space; /* 2 = ADDR_FBMEM */
-    uint32_t cache_attrib;  /* 1 = UNCACHED */
+    uint32_t address_space; /* 1 = ADDR_SYSMEM, 2 = ADDR_FBMEM */
+    uint32_t cache_attrib;  /* 0 = CACHED, 1 = UNCACHED */
 };
 
 struct gsp_channel_alloc_params {
