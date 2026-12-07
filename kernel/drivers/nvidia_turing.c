@@ -1677,9 +1677,9 @@ void nvidia_turing_post_payload_init(void);
 int nvidia_turing_kthread(void *arg)
 {
     (void)arg;
-    /* Let the entire boot splash + lock screen + desktop settle smoothly before streaming 23.75 MiB GSP firmware from USB */
+    /* Let the boot splash settle briefly, then bring GSP-RM online before the user opens Minecraft */
     if (!nv_sim_mode)
-        sleep_ms(10000);
+        sleep_ms(1500);
     nv_in_kthread = true;
     nvidia_turing_post_payload_init();
     nv_in_kthread = false;
