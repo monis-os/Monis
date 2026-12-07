@@ -76,7 +76,7 @@ static uint32_t nv_3d_class     = TURING_A_3D;
 static uint32_t nv_copy_class   = TURING_DMA_COPY_A;
 static uint64_t nv_vram_bytes = 256ULL << 20;
 static uint64_t nv_vram_usable_top = 256ULL << 20;
-static uint64_t nv_vram_cursor = 0x100000ULL;
+static uint64_t nv_vram_cursor = 0x02000000ULL; /* Start at 32 MiB, safely above live UEFI GOP framebuffer */
 static uint64_t nv_gpu_va_cursor = 0x10000000ULL;
 
 /* GSP-RM 535.113.01 runtime state */
@@ -2341,9 +2341,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         for (int i = 0; i < NV_MAX_CHANNELS; i++) {
             if (nv_channels[i].used && nv_channels[i].id == ex.channel) {
                 struct nv_channel *ch = &nv_channels[i];
-                if (ch->gpfifo_entries && nv_bar1_va &&
-                    ch->gpfifo_vram_off + (uint64_t)ch->gpfifo_entries * 8ULL <= nv_bar1_map_sz) {
-                    volatile uint64_t *gp = (volatile uint64_t *)(nv_bar1_va + ch->gpfifo_vram_off);
+                if (ch->gpfifo_entries && ch->gpfifo_vram_off) {
+                    volatile uint64_t *gp = (volatile uint64_t *)P2V(ch->gpfifo_vram_off);
                     uint32_t np = ex.push_count > 64 ? 64 : ex.push_count;
                     for (uint32_t k = 0; k < np; k++) {
                         uint64_t gva = 0, len_dw = 0;
@@ -2351,20 +2350,13 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                             memcpy(&ep, (const void *)(ex.push_ptr + (uint64_t)k * sizeof(ep)), sizeof(ep));
                             gva = ep.va;
                             len_dw = ep.va_len >> 2;
-                            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
-                                if (nv_bos[bi].used && gva >= nv_bos[bi].gpu_va &&
-                                    gva < nv_bos[bi].gpu_va + nv_bos[bi].size) {
-                                    nv_bo_sync_to_vram(nv_bos[bi].handle);
-                                    break;
-                                }
-                            }
                         }
                         uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                         gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
                         ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
                     }
-                    if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
-                        volatile uint32_t *userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
+                    if (ch->userd_vram_off) {
+                        volatile uint32_t *userd = (volatile uint32_t *)P2V(ch->userd_vram_off);
                         __asm__ volatile("sfence" ::: "memory");
                         userd[0x8C >> 2] = ch->gpfifo_put;
                     }
@@ -2395,7 +2387,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             if (!nv_bos[i].used) { slot = i; break; }
         }
         if (slot < 0) return -28;
-        bool is_gart = (req.domain == 4U); /* NOUVEAU_GEM_DOMAIN_GART: zero-copy coherent sysmem DMA */
+        /* Use zero-copy coherent GART sysmem DMA mapped into GPU VMM (avoids unmapped BAR1 MMU faults) */
+        bool is_gart = true;
         uint64_t off = is_gart ? 0ULL : nv_vram_alloc(sz, req.align ? req.align : 4096);
         if (!is_gart && !off) {
             if (req.domain & 4U) is_gart = true; /* Graceful GART fallback if VRAM is full */
@@ -2558,10 +2551,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 }
             }
         }
-        if (ch && ch->gpfifo_entries && nv_bar1_va &&
-            ch->gpfifo_vram_off + (uint64_t)ch->gpfifo_entries * 8ULL <= nv_bar1_map_sz) {
+        if (ch && ch->gpfifo_entries && ch->gpfifo_vram_off) {
             struct { uint32_t bo_index, pad; uint64_t offset, length; } push_ent;
-            volatile uint64_t *gp = (volatile uint64_t *)(nv_bar1_va + ch->gpfifo_vram_off);
+            volatile uint64_t *gp = (volatile uint64_t *)P2V(ch->gpfifo_vram_off);
             uint32_t npush = pb.nr_push > 32 ? 32 : pb.nr_push;
             for (uint32_t k = 0; k < npush; k++) {
                 uint64_t gva = 0, len_dw = 0;
@@ -2581,8 +2573,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
             volatile uint32_t *userd = NULL;
-            if (ch->userd_vram_off + 0x100ULL <= nv_bar1_map_sz) {
-                userd = (volatile uint32_t *)(nv_bar1_va + ch->userd_vram_off);
+            if (ch->userd_vram_off) {
+                userd = (volatile uint32_t *)P2V(ch->userd_vram_off);
                 __asm__ volatile("sfence" ::: "memory");
                 userd[0x8C >> 2] = ch->gpfifo_put;
             }
@@ -2622,8 +2614,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         memcpy(&ch, (const void *)arg, sizeof(ch));
         for (int i = 0; i < NV_MAX_CHANNELS; i++) {
             if (!nv_channels[i].used) {
-                uint64_t userd = nv_vram_alloc(4096, 4096);
-                uint64_t gpfifo = nv_vram_alloc(NV_GPFIFO_ENTS * 8ULL, 4096);
+                uint64_t userd = pmm_alloc_zero();
+                uint64_t gpfifo = pmm_alloc_zero();
                 if (!userd || !gpfifo) return -12;
                 nv_channels[i].used = true;
                 nv_channels[i].id = nv_next_chan++;
@@ -2635,12 +2627,6 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_channels[i].gpfifo_put = 0;
                 nv_channels[i].gpfifo_entries = NV_GPFIFO_ENTS;
                 nv_channels[i].work_submit_token = nv_channels[i].id;
-                if (nv_bar1_va && gpfifo + 4096ULL <= nv_bar1_map_sz) {
-                    for (uint64_t off = 0; off < 4096ULL; off += 4) {
-                        *(volatile uint32_t *)(nv_bar1_va + userd + off) = 0;
-                        *(volatile uint32_t *)(nv_bar1_va + gpfifo + off) = 0;
-                    }
-                }
                 if (nv_rm_objects_ready) {
                     struct gsp_channel_alloc_params cp;
                     memset(&cp, 0, sizeof(cp));
@@ -2652,8 +2638,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     cp.subdevice_id = 1U;
                     cp.userd_mem.base = userd;
                     cp.userd_mem.size = 4096ULL;
-                    cp.userd_mem.address_space = 2U; /* FBMEM */
-                    cp.userd_mem.cache_attrib = 1U;  /* UNCACHED */
+                    cp.userd_mem.address_space = 1U; /* ADDR_SYSMEM (coherent, no BAR1 MMU fault) */
+                    cp.userd_mem.cache_attrib = 0U;  /* CACHED */
                     nv_gsp_rm_alloc(nv_h_client, nv_h_device, nv_channels[i].h_channel,
                                     nv_gpfifo_class, &cp, sizeof(cp));
                     nv_gsp_rm_alloc(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
