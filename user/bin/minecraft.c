@@ -356,7 +356,7 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "  --username '%s' \\\n"
         "%s"
         "  --accessToken '%s' \\\n"
-        "  --userType %s\n",
+        "  --userType %s 2>/home/minecraft/logs/stderr.log\n",
         mc_root, mc_root, mc_root, mc_root,
         nv_hw_ready ? "export GALLIUM_DRIVER=nouveau\nexport MESA_LOADER_DRIVER_OVERRIDE=nouveau\n"
                     : "export LIBGL_ALWAYS_SOFTWARE=1\nexport GALLIUM_DRIVER=llvmpipe\n",

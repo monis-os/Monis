@@ -2425,7 +2425,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_bos[slot].vram_off = off;
         nv_bos[slot].gpu_va = gva;
         nv_bos[slot].map_handle = (uint64_t)gem_h << 12;
-        nv_bos[slot].domain = is_gart ? 4U : 2U; /* Resolved single placement domain (VRAM=2 or GART=4) */
+        nv_bos[slot].domain = (req.domain & 2U) ? 2U : 4U; /* Report requested placement domain while backing with coherent sysmem */
         req.handle = nv_bos[slot].handle;
         req.domain = nv_bos[slot].domain;
         req.size = nv_bos[slot].size;
