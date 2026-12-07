@@ -103,6 +103,7 @@ static uint32_t nv_fence_seq;
 static uint32_t nv_last_work_token;
 static uint32_t nv_last_gp_get;
 static uint32_t nv_last_gp_put;
+static uint32_t nv_hw_fence_val;
 static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
@@ -289,7 +290,7 @@ static void nv_publish_proc(void)
         "Thermal  : %u C  PGRAPH=%s\n"
         "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
-        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u\n"
+        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u  hw_fence=0x%08x\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
         nv_pdev.bus, nv_pdev.slot, nv_pdev.func,
@@ -308,7 +309,7 @@ static void nv_publish_proc(void)
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
-        nv_fence_seq, (unsigned long)nv_irq_count, nv_last_work_token, nv_last_gp_get, nv_last_gp_put,
+        nv_fence_seq, (unsigned long)nv_irq_count, nv_last_work_token, nv_last_gp_get, nv_last_gp_put, nv_hw_fence_val,
         nv_status_msg);
     vfs_write_file("/proc/nv", buf, (size_t)len);
 }
@@ -2003,6 +2004,61 @@ void nvidia_turing_post_payload_init(void)
         nv_gsp_init_rm_hierarchy();
         if (nv_fence_pa)
             nv_vmm_map_4k(0x0F000000ULL, nv_fence_pa, true);
+        /* Boot-time 1-pushbuffer Turing GPU SEMAPHORE fence test (verifies real PGRAPH/GPFIFO execution) */
+        if (nv_rm_objects_ready && !nv_sim_mode && nv_vmm_pd3_pa && nv_fence_pa) {
+            uint64_t userd = pmm_alloc_zero();
+            uint64_t gpfifo = pmm_alloc_zero();
+            uint64_t pb_pa = pmm_alloc_zero();
+            if (userd && gpfifo && pb_pa) {
+                uint64_t gpfifo_gva = 0x0DF00000ULL;
+                uint64_t pb_gva     = 0x0DF10000ULL;
+                nv_vmm_map_4k(gpfifo_gva, gpfifo, true);
+                nv_vmm_map_4k(pb_gva, pb_pa, true);
+                nv_vmm_flush_tlb();
+                uint32_t h_ch = nv_next_obj_h++;
+                uint32_t h_3d = nv_next_obj_h++;
+                struct gsp_channel_alloc_params cp;
+                memset(&cp, 0, sizeof(cp));
+                cp.gp_fifo_offset = gpfifo_gva;
+                cp.gp_fifo_entries = NV_GPFIFO_ENTS;
+                cp.h_va_space = nv_h_vaspace;
+                cp.userd_offset[0] = userd;
+                cp.engine_type = 1U;
+                cp.subdevice_id = 1U;
+                cp.userd_mem.base = userd;
+                cp.userd_mem.size = 4096ULL;
+                cp.userd_mem.address_space = 1U;
+                cp.userd_mem.cache_attrib = 0U;
+                nv_gsp_rm_alloc(nv_h_client, nv_h_device, h_ch, nv_gpfifo_class, &cp, sizeof(cp));
+                nv_gsp_rm_alloc(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
+                struct { uint8_t bEnable, bSkipSubmit, bSkipEnable, pad; } sched = { 1, 0, 0, 0 };
+                nv_gsp_rm_control(nv_h_client, h_ch, 0xa06f0103U, &sched, sizeof(sched));
+                struct { uint32_t token; } tok = { 0 };
+                if (nv_gsp_rm_control_sync(nv_h_client, h_ch, 0xc36f0108U, &tok, sizeof(tok)) == 0 && tok.token)
+                    nv_last_work_token = tok.token;
+                uint32_t *pb = (uint32_t *)P2V(pb_pa);
+                uint64_t fva = 0x0F000000ULL;
+                *nv_fence_va = 0U;
+                pb[0] = 0x20040004U; /* NV906F_SEMAPHOREA..D */
+                pb[1] = (uint32_t)(fva >> 32);
+                pb[2] = (uint32_t)(fva & 0xFFFFFFFFU);
+                pb[3] = 0x1337C0DEU;
+                pb[4] = 0x00000001U; /* OPERATION_RELEASE */
+                volatile uint64_t *gp = (volatile uint64_t *)P2V(gpfifo);
+                gp[0] = (pb_gva & ~3ULL) | (5ULL << 42) | 0x200ULL;
+                volatile uint32_t *ud = (volatile uint32_t *)P2V(userd);
+                __asm__ volatile("sfence" ::: "memory");
+                ud[0x8C >> 2] = 1U;
+                nv_last_gp_put = 1U;
+                __asm__ volatile("sfence" ::: "memory");
+                nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL,
+                        nv_last_work_token ? nv_last_work_token : 1U);
+                for (int w = 0; w < 25 && *nv_fence_va != 0x1337C0DEU; w++)
+                    nv_delay_ms(1);
+                nv_last_gp_get = ud[0x88 >> 2];
+                nv_hw_fence_val = *nv_fence_va;
+            }
+        }
     }
 
     ksnprintf(nv_status_msg, sizeof(nv_status_msg),
