@@ -217,6 +217,8 @@ int main(int argc, char **argv)
     if (save) {
         fprintf(out, "\n=== Live DRM/Nouveau Self-Test ===\n");
         run_drm_selftest(out);
+        fprintf(out, "\n=== Post-Test NVIDIA Telemetry (/proc/nv) ===\n");
+        dump_file("/proc/nv", out);
         fclose(out);
         printf("Saved full NVIDIA diagnostic + self-test report to /home/nvdiag.txt\n");
     }
