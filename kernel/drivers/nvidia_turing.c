@@ -335,12 +335,19 @@ static void nv_publish_proc(void)
 }
 
 static void nv_dump_gsp_logs(void);
+static void nv_pramin_read(uint64_t vram_addr, void *dst_buf, size_t len);
 
 void nvidia_proc_refresh(void)
 {
     if (!nv_present)
         return;
     if (!nv_sim_mode && nv_bar0 && nv_rm_objects_ready) {
+        if (nv_channels[0].used && nv_channels[0].userd_vram_off) {
+            uint32_t gget = 0;
+            nv_pramin_read(nv_channels[0].userd_vram_off + 0x88U, &gget, 4U);
+            nv_last_gp_get = gget;
+            nv_last_gp_put = nv_channels[0].gpfifo_put;
+        }
         nv_diag_pgraph_st  = nv_rd32(0x400700U);
         nv_diag_fe_esr     = nv_rd32(0x404000U);
         nv_diag_fault_addr = ((uint64_t)nv_rd32(0x100E64U) << 32) | nv_rd32(0x100E60U);
@@ -3048,11 +3055,12 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, 65536ULL);
         nv_gpu_va_cursor = gva + sz;
         if (nv_vmm_pd3_pa) {
+            uint64_t pte_kind = ((uint64_t)((req.tile_flags >> 8) & 0xFFU)) << 56;
             if (is_gart) {
                 uint64_t np = sz >> 12;
                 for (uint64_t pg = 0; pg < np; pg++) {
                     uint64_t pa = drm_gem_page_pa(gem_h, pg);
-                    if (pa) nv_vmm_map_4k(gva + pg * 4096ULL, pa, true);
+                    if (pa) nv_vmm_map_4k_flags(gva + pg * 4096ULL, pa, true, pte_kind);
                 }
                 nv_vmm_flush_tlb();
                 nv_vm_bindings++;
@@ -3217,7 +3225,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     }
                 }
                 uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
-                gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42);
+                uint64_t sync_bit = (push_ent.length & 0x00800000U) ? (1ULL << 63) : 0ULL;
+                gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | sync_bit;
                 __asm__ volatile("clflush (%0)" :: "r"((void *)&gp[put]) : "memory");
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }

@@ -72,6 +72,8 @@ static void persist_write_logs(void)
         vfs_write_file("/home/logs/dmesg.log", buf, dn);
 
     /* Auto-save NVIDIA GSP-RM telemetry (/proc/nv + /proc/nvlog) to /home/logs/nvdiag.log */
+    extern void nvidia_proc_refresh(void);
+    nvidia_proc_refresh();
     int nverr = 0;
     size_t nvpos = 0;
     struct file *nf = vfs_open("/proc/nv", O_RDONLY, &nverr);
