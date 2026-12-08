@@ -71,6 +71,25 @@ static void persist_write_logs(void)
     if (dn > 0)
         vfs_write_file("/home/logs/dmesg.log", buf, dn);
 
+    /* Auto-save NVIDIA GSP-RM telemetry (/proc/nv + /proc/nvlog) to /home/logs/nvdiag.log */
+    int nverr = 0;
+    size_t nvpos = 0;
+    struct file *nf = vfs_open("/proc/nv", O_RDONLY, &nverr);
+    if (nf) {
+        ssize_t r = vfs_read(nf, buf, 16384);
+        if (r > 0) nvpos += (size_t)r;
+        file_close(nf);
+    }
+    struct file *nlf = vfs_open("/proc/nvlog", O_RDONLY, &nverr);
+    if (nlf) {
+        if (nvpos + 2 < 32768) buf[nvpos++] = '\n';
+        ssize_t r = vfs_read(nlf, buf + nvpos, 32768 - nvpos);
+        if (r > 0) nvpos += (size_t)r;
+        file_close(nlf);
+    }
+    if (nvpos > 0)
+        vfs_write_file("/home/logs/nvdiag.log", buf, nvpos);
+
     kfree(buf);
 }
 

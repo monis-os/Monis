@@ -47,7 +47,7 @@ with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
         if not m.isfile():
             continue
         clean = m.name.lstrip("./")
-        if any(clean.endswith(s) for s in ("nvdiag.txt", "dmesg.log", "firefox.log", "latest.log", "stderr.log", "launcher.cfg")):
+        if any(clean.endswith(s) for s in ("nvdiag.txt", "nvdiag.log", "dmesg.log", "firefox.log", "latest.log", "stderr.log", "launcher.cfg")) or ("/shot-" in clean and clean.endswith((".bmp", ".png"))) or ("/screenshots/" in clean and clean.endswith((".bmp", ".png"))):
             data = tf.extractfile(m).read()
             out_p = os.path.join(OUT_DIR, clean.replace("/", "_"))
             open(out_p, "wb").write(data)

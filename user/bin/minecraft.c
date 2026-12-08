@@ -26,11 +26,13 @@ static int  cfg_ram_gb = 3;
 static int  cfg_render_dist = 8;
 static int  cfg_perf_mode = 0; /* 0 = 1080p Native, 1 = 720p, 2 = 540p */
 static bool nv_hw_ready = false;
+static bool nv_fence_verified = false;
 static char nv_gpu_label[64] = "";
 
 static void detect_nvidia_hw(void)
 {
     nv_hw_ready = false;
+    nv_fence_verified = false;
     nv_gpu_label[0] = 0;
     FILE *f = fopen("/proc/nv", "r");
     if (!f)
@@ -45,6 +47,8 @@ static void detect_nvidia_hw(void)
             if (par && par > name) par[-1] = 0;
         } else if (strncmp(line, "Thermal  : ", 11) == 0) {
             temp_c = atoi(line + 11);
+        } else if (strstr(line, "hw_fence=0x1337c0de")) {
+            nv_fence_verified = true;
         } else if (strstr(line, "GSP-RM 535.113.01 ONLINE")) {
             nv_hw_ready = true;
         }
@@ -358,7 +362,9 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
         "  --accessToken '%s' \\\n"
         "  --userType %s 2>/home/minecraft/logs/stderr.log\n",
         mc_root, mc_root, mc_root, mc_root,
-        "export LIBGL_ALWAYS_SOFTWARE=1\nexport GALLIUM_DRIVER=llvmpipe\n",
+        nv_fence_verified
+            ? "export GALLIUM_DRIVER=nouveau\nexport mesa_glthread=false\n"
+            : "export LIBGL_ALWAYS_SOFTWARE=1\nexport GALLIUM_DRIVER=llvmpipe\n",
         lp_threads, xmx,
         acc_signed_in ? "" :
             "  -Dminecraft.api.auth.host=http://127.0.0.1:1 \\\n"
@@ -403,7 +409,9 @@ static int launch_minecraft(const char *user, int ram_gb, int render_dist)
                 "  -Dorg.lwjgl.opengl.libname=/linux/usr/lib/x86_64-linux-gnu/libGL.so.1 -Dorg.lwjgl.util.NoChecks=true \\\n"
                 "  %s @/tmp/mc.args %s --version 1.18 --gameDir /home/minecraft --assetsDir %s/assets --assetIndex 1.18 --username '%s' --uuid '%s' --accessToken '%s' --userType msa\n",
                 mc_root, mc_root, mc_root, mc_root,
-                "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe",
+                nv_fence_verified
+                    ? "GALLIUM_DRIVER=nouveau mesa_glthread=false"
+                    : "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe",
                 lp_threads, xmx,
                 use_fabric ? "-Dfabric.gameJarPath=/linux/opt/minecraft/versions/1.18/1.18.jar -Dfabric.addMods=/linux/opt/minecraft/mods -Dfabric.skipMcProvider=false" : "",
                 use_fabric ? "net.fabricmc.loader.impl.launch.knot.KnotClient" : "net.minecraft.client.main.Main",
