@@ -39,6 +39,7 @@ static void detect_nvidia_hw(void)
         return;
     char line[256], name[48] = "";
     int temp_c = 0;
+    bool fence_ok = false, gr_ok = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (strncmp(line, "GPU      : ", 11) == 0) {
@@ -47,12 +48,15 @@ static void detect_nvidia_hw(void)
             if (par && par > name) par[-1] = 0;
         } else if (strncmp(line, "Thermal  : ", 11) == 0) {
             temp_c = atoi(line + 11);
+        } else if (strstr(line, "gr=0x0 ")) {
+            gr_ok = true;
         } else if (strstr(line, "hw_fence=0x1337c0de")) {
-            nv_fence_verified = true;
+            fence_ok = true;
         } else if (strstr(line, "GSP-RM 535.113.01 ONLINE")) {
             nv_hw_ready = true;
         }
     }
+    nv_fence_verified = (fence_ok && gr_ok);
     fclose(f);
     if (nv_hw_ready) {
         if (name[0] && temp_c > 0)

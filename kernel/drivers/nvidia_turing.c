@@ -621,10 +621,10 @@ static void nv_vmm_flush_tlb(void)
     if (nv_sim_mode || !nv_bar0 || !nv_vmm_pd3_pa)
         return;
     __asm__ volatile("sfence" ::: "memory");
-    /* Turing+ NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE_* (tu102_vmm_flush) */
-    nv_wr32(0xB830A0U, (uint32_t)(nv_vmm_pd3_pa >> 8));
+    /* Turing+ NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE_* (tu102_vmm_flush): bit1=SYS_MEM, ALL_PDB|PAGE_ALL */
+    nv_wr32(0xB830A0U, (uint32_t)(nv_vmm_pd3_pa >> 8) | 0x00000002U);
     nv_wr32(0xB830A4U, 0x00000000U);
-    nv_wr32(0xB830B0U, 0x80000001U); /* TRIGGER | PAGE_ALL */
+    nv_wr32(0xB830B0U, 0x80000003U); /* TRIGGER | ALL_PDB | PAGE_ALL */
     for (int i = 0; i < 2000; i++) {
         if (!(nv_rd32(0xB830B0U) & 0x80000000U))
             break;
@@ -1513,7 +1513,7 @@ static uint32_t nv_gsp_rm_alloc_sync(uint32_t h_root, uint32_t h_parent, uint32_
         return 0xFFFFFFFEU;
     if (nv_sim_mode)
         return 0U;
-    for (int i = 0; i < 1000; i++) {
+    for (int i = 0; i < 4000; i++) {
         struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
         struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 32);
         __asm__ volatile("lfence" ::: "memory");
@@ -1731,7 +1731,10 @@ static void nv_dump_gsp_logs(void)
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
             "MSGQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n",
             mw[0], mw[1], mw[2], mw[3], mw[4], mw[5], mw[6], mw[7], mw[8]);
-        for (uint32_t s = 0; s < 6U && pos + 80 < sizeof(out); s++) {
+        /* Dump the latest 10 MSGQ slots so we always see the final replies & async events (MMU fault / Xid) */
+        uint32_t mwp = mw[4] % (GSP_QUEUE_PAGES - 1U);
+        uint32_t start_s = (mwp > 10U) ? (mwp - 10U) : 0U;
+        for (uint32_t s = start_s; s < mwp && pos + 80 < sizeof(out); s++) {
             const uint32_t *ms = (const uint32_t *)(nv_msgq_va + (1U + s) * GSP_PAGE_SIZE);
             if (ms[13] == GSP_MSG_HDR_MAGIC) {
                 pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
@@ -2429,8 +2432,8 @@ void nvidia_turing_post_payload_init(void)
                 cp.internal_flags = 1U | (1U << 2) | (1U << 4); /* ADMIN | ERR_NONE | ECC_NONE */
                 nv_rm_st_ch = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, h_ch, nv_gpfifo_class, &cp, sizeof(cp));
                 if (nv_rm_st_ch == 0U) {
-                    nv_rm_st_prom = nv_gr_promote_channel(h_ch, true);
-                    nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
+                    /* Exact fifo_r535.c order: BIND + SCHEDULE + TOKEN -> verify real GPFIFO hardware fence first,
+                     * then promote GR context buffers + allocate TURING_A_3D (0xC597) for PGRAPH 3D! */
                     struct { uint32_t engine_type; } bind_p = { 1U };
                     nv_rm_st_bind = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_BIND, &bind_p, sizeof(bind_p));
                     struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
@@ -2439,30 +2442,33 @@ void nvidia_turing_post_payload_init(void)
                     nv_rm_st_tok = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok));
                     if (nv_rm_st_tok == 0U)
                         nv_last_work_token = tok.token;
+                    uint32_t *pb = (uint32_t *)P2V(pb_pa);
+                    uint64_t fva = 0x0F000000ULL;
+                    *nv_fence_va = 0U;
+                    pb[0] = 0x20040004U; /* NV906F_SEMAPHOREA..D */
+                    pb[1] = (uint32_t)(fva >> 32);
+                    pb[2] = (uint32_t)(fva & 0xFFFFFFFFU);
+                    pb[3] = 0x1337C0DEU;
+                    pb[4] = 0x00000001U; /* OPERATION_RELEASE */
+                    __asm__ volatile("clflush (%0)" :: "r"(pb) : "memory");
+                    volatile uint64_t *gp = (volatile uint64_t *)P2V(gpfifo);
+                    gp[0] = (pb_gva & ~3ULL) | (5ULL << 42) | 0x200ULL;
+                    __asm__ volatile("clflush (%0)" :: "r"((void *)gp) : "memory");
+                    uint32_t gp_put_val = 1U;
+                    nv_pramin_write(userd_vram + 0x8CU, &gp_put_val, 4U);
+                    nv_last_gp_put = 1U;
+                    __asm__ volatile("sfence" ::: "memory");
+                    nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, nv_last_work_token);
+                    for (int w = 0; w < 100 && *nv_fence_va != 0x1337C0DEU; w++)
+                        nv_delay_ms(1);
+                    uint32_t gp_get_val = 0U;
+                    nv_pramin_read(userd_vram + 0x88U, &gp_get_val, 4U);
+                    nv_last_gp_get = gp_get_val;
+                    nv_hw_fence_val = *nv_fence_va;
+                    /* Now promote GR ctx buffers and allocate TURING_A_3D (0xC597) */
+                    nv_rm_st_prom = nv_gr_promote_channel(h_ch, true);
+                    nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
                 }
-                uint32_t *pb = (uint32_t *)P2V(pb_pa);
-                uint64_t fva = 0x0F000000ULL;
-                *nv_fence_va = 0U;
-                pb[0] = 0x20040004U; /* NV906F_SEMAPHOREA..D */
-                pb[1] = (uint32_t)(fva >> 32);
-                pb[2] = (uint32_t)(fva & 0xFFFFFFFFU);
-                pb[3] = 0x1337C0DEU;
-                pb[4] = 0x00000001U; /* OPERATION_RELEASE */
-                __asm__ volatile("clflush (%0)" :: "r"(pb) : "memory");
-                volatile uint64_t *gp = (volatile uint64_t *)P2V(gpfifo);
-                gp[0] = (pb_gva & ~3ULL) | (5ULL << 42) | 0x200ULL;
-                __asm__ volatile("clflush (%0)" :: "r"((void *)gp) : "memory");
-                uint32_t gp_put_val = 1U;
-                nv_pramin_write(userd_vram + 0x8CU, &gp_put_val, 4U);
-                nv_last_gp_put = 1U;
-                __asm__ volatile("sfence" ::: "memory");
-                nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, nv_last_work_token);
-                for (int w = 0; w < 50 && *nv_fence_va != 0x1337C0DEU; w++)
-                    nv_delay_ms(1);
-                uint32_t gp_get_val = 0U;
-                nv_pramin_read(userd_vram + 0x88U, &gp_get_val, 4U);
-                nv_last_gp_get = gp_get_val;
-                nv_hw_fence_val = *nv_fence_va;
             }
             nv_bar1_restore_physical();
             nv_dump_gsp_logs();
