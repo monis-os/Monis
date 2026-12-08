@@ -165,9 +165,28 @@ struct gsp_vaspace_alloc_params {
 };
 _Static_assert(sizeof(struct gsp_vaspace_alloc_params) == 48, "NV_VASPACE_ALLOCATION_PARAMETERS must be 48 bytes");
 
-#define NVA06F_CTRL_CMD_GPFIFO_SCHEDULE                0xA06F0103U
-#define NVA06F_CTRL_CMD_BIND                           0xA06F0104U
-#define NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN   0xC36F0108U
+#define NV90F1_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES 0x90F10106U
+#define NVA06F_CTRL_CMD_GPFIFO_SCHEDULE                   0xA06F0103U
+#define NVA06F_CTRL_CMD_BIND                              0xA06F0104U
+#define NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN      0xC36F0108U
+
+struct gsp_vaspace_copy_pdes_params {
+    uint32_t h_subdevice;
+    uint32_t subdevice_id;
+    uint64_t page_size;
+    uint64_t virt_addr_lo;
+    uint64_t virt_addr_hi;
+    uint32_t num_levels_to_copy;
+    uint32_t pad0;
+    struct {
+        uint64_t phys_address;
+        uint64_t size;
+        uint32_t aperture;   /* 1 = VIDEO (VRAM), 2 = SYS_COH */
+        uint8_t  page_shift;
+        uint8_t  pad[3];
+    } levels[6];
+};
+_Static_assert(sizeof(struct gsp_vaspace_copy_pdes_params) == 184, "NV90F1_CTRL_VASPACE_COPY_SERVER_RESERVED_PDES_PARAMS must be 184 bytes");
 
 /* Exact 535.113.01 NV_MEMORY_DESC_PARAMS & NV_CHANNEL_ALLOC_PARAMS (alloc_channel.h) */
 struct gsp_mem_desc_params {

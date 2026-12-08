@@ -77,7 +77,7 @@ static uint32_t nv_copy_class   = TURING_DMA_COPY_A;
 static uint64_t nv_vram_bytes = 256ULL << 20;
 static uint64_t nv_vram_usable_top = 256ULL << 20;
 static uint64_t nv_vram_cursor = 0x02000000ULL; /* Start at 32 MiB, safely above live UEFI GOP framebuffer */
-static uint64_t nv_gpu_va_cursor = 0x10000000ULL;
+static uint64_t nv_gpu_va_cursor = 0x40000000ULL; /* Above GSP-RM reserved 0x20000000..0x3FFFFFFF PDE range */
 
 /* GSP-RM 535.113.01 runtime state */
 static bool nv_gsp_fw_loaded;
@@ -94,7 +94,7 @@ static uint32_t nv_h_device    = 0xD0000001U;
 static uint32_t nv_h_subdevice = 0x50000001U;
 static uint32_t nv_h_vaspace   = 0xA0000001U;
 static uint32_t nv_next_obj_h  = 0xE0000001U;
-static uint64_t nv_vmm_pd3_pa;
+static uint64_t nv_vmm_pd3_pa, nv_vmm_pd2_pa, nv_vmm_pd1_pa;
 static uint64_t nv_vm_bindings;
 static uint64_t nv_exec_submits;
 static uint64_t nv_fence_pa;
@@ -105,7 +105,7 @@ static uint32_t nv_last_gp_get;
 static uint32_t nv_last_gp_put;
 static uint32_t nv_hw_fence_val;
 static uint32_t nv_rm_st_cli = 0xFFFFFFFFU, nv_rm_st_dev = 0xFFFFFFFFU, nv_rm_st_sub = 0xFFFFFFFFU;
-static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_ch = 0xFFFFFFFFU, nv_rm_st_gr = 0xFFFFFFFFU;
+static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_pdes = 0xFFFFFFFFU, nv_rm_st_ch = 0xFFFFFFFFU, nv_rm_st_gr = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_bind = 0xFFFFFFFFU, nv_rm_st_sched = 0xFFFFFFFFU, nv_rm_st_tok = 0xFFFFFFFFU;
 static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0, nv_seq_timeouts = 0;
 static uint32_t nv_bar1_blk_pre = 0, nv_bar1_blk_post = 0, nv_bar1_blk_now = 0;
@@ -295,7 +295,7 @@ static void nv_publish_proc(void)
         "Thermal  : %u C  PGRAPH=%s\n"
         "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d(res=0x%x seq=%u op=%u mb0=0x%x to=%u)  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
-        "RMStatus : cli=0x%x dev=0x%x sub=0x%x vas=0x%x ch=0x%x gr=0x%x bind=0x%x sched=0x%x tok=0x%x\n"
+        "RMStatus : cli=0x%x dev=0x%x sub=0x%x vas=0x%x pdes=0x%x ch=0x%x gr=0x%x bind=0x%x sched=0x%x tok=0x%x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u  hw_fence=0x%08x\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
@@ -316,7 +316,7 @@ static void nv_publish_proc(void)
         nv_init_done_res, nv_seq_cmds, nv_seq_last_op, nv_seq_sec2_mb0, nv_seq_timeouts,
         nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
-        nv_rm_st_cli, nv_rm_st_dev, nv_rm_st_sub, nv_rm_st_vas,
+        nv_rm_st_cli, nv_rm_st_dev, nv_rm_st_sub, nv_rm_st_vas, nv_rm_st_pdes,
         nv_rm_st_ch, nv_rm_st_gr, nv_rm_st_bind, nv_rm_st_sched, nv_rm_st_tok,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
         nv_fence_seq, (unsigned long)nv_irq_count, nv_last_work_token, nv_last_gp_get, nv_last_gp_put, nv_hw_fence_val,
@@ -497,7 +497,17 @@ static bool nv_vmm_init(void)
     if (nv_vmm_pd3_pa)
         return true;
     nv_vmm_pd3_pa = pmm_alloc_zero();
-    return nv_vmm_pd3_pa != 0;
+    nv_vmm_pd2_pa = pmm_alloc_zero();
+    nv_vmm_pd1_pa = pmm_alloc_zero();
+    if (!nv_vmm_pd3_pa || !nv_vmm_pd2_pa || !nv_vmm_pd1_pa)
+        return false;
+    const uint64_t pde_flags = NV_VMM_PTE_APERTURE_SYS_COH | NV_VMM_PTE_VOLATILE;
+    uint64_t *pd3 = (uint64_t *)P2V(nv_vmm_pd3_pa);
+    uint64_t *pd2 = (uint64_t *)P2V(nv_vmm_pd2_pa);
+    pd3[0] = (nv_vmm_pd2_pa >> 4) | pde_flags;
+    pd2[0] = (nv_vmm_pd1_pa >> 4) | pde_flags;
+    __asm__ volatile("clflush (%0); clflush (%1); sfence" :: "r"(pd3), "r"(pd2) : "memory");
+    return true;
 }
 
 /* Map a 4 KiB page into Turing/Ampere/Ada/Blackwell 5-level VMM v2 page tables (exact gp100_vmm ABI):
@@ -1649,17 +1659,34 @@ static void nv_gsp_init_rm_hierarchy(void)
     nv_rm_st_sub = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, nv_h_subdevice,
                                         NV20_SUBDEVICE_0, &sub_p, sizeof(sub_p));
 
+    /* Exact r535_mmu_promote_vmm(): FERMI_VASPACE_A (index=0, flags=0) + COPY_SERVER_RESERVED_PDES */
     struct gsp_vaspace_alloc_params vas_p;
     memset(&vas_p, 0, sizeof(vas_p));
-    vas_p.index = 0U;
-    vas_p.flags = 0x00000400U; /* NV_VASPACE_ALLOCATION_FLAGS_IS_EXTERNALLY_OWNED */
-    vas_p.va_size = 0x100000000000ULL;
+    vas_p.index = 0U; /* NV_VASPACE_ALLOCATION_INDEX_GPU_NEW */
     nv_rm_st_vas = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, nv_h_vaspace,
                                         FERMI_VASPACE_A, &vas_p, sizeof(vas_p));
-    if (nv_rm_st_vas != 0U) {
-        vas_p.flags = 0U;
-        nv_rm_st_vas = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, nv_h_vaspace,
-                                            FERMI_VASPACE_A, &vas_p, sizeof(vas_p));
+    if (nv_rm_st_vas == 0U && nv_vmm_pd3_pa && nv_vmm_pd2_pa && nv_vmm_pd1_pa) {
+        struct gsp_vaspace_copy_pdes_params pdes;
+        memset(&pdes, 0, sizeof(pdes));
+        pdes.page_size = 0x20000000ULL;
+        pdes.virt_addr_lo = 0x20000000ULL;
+        pdes.virt_addr_hi = 0x3FFFFFFFULL;
+        pdes.num_levels_to_copy = 3U;
+        pdes.levels[0].phys_address = nv_vmm_pd3_pa;
+        pdes.levels[0].size = 0x20ULL;
+        pdes.levels[0].aperture = 2U; /* GMMU_APERTURE_SYS_COH */
+        pdes.levels[0].page_shift = 0x2FU;
+        pdes.levels[1].phys_address = nv_vmm_pd2_pa;
+        pdes.levels[1].size = 0x1000ULL;
+        pdes.levels[1].aperture = 2U;
+        pdes.levels[1].page_shift = 0x26U;
+        pdes.levels[2].phys_address = nv_vmm_pd1_pa;
+        pdes.levels[2].size = 0x1000ULL;
+        pdes.levels[2].aperture = 2U;
+        pdes.levels[2].page_shift = 0x1DU;
+        nv_rm_st_pdes = nv_gsp_rm_control_sync(nv_h_client, nv_h_vaspace,
+                                               NV90F1_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES,
+                                               &pdes, sizeof(pdes));
     }
     nv_poll_irq_ack();
     nv_rm_objects_ready = true;
@@ -2670,9 +2697,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
                     }
                     if (ch->userd_vram_off) {
-                        volatile uint32_t *userd = (volatile uint32_t *)P2V(ch->userd_vram_off);
-                        __asm__ volatile("sfence" ::: "memory");
-                        userd[0x8C >> 2] = ch->gpfifo_put;
+                        uint32_t gput = ch->gpfifo_put;
+                        nv_pramin_write(ch->userd_vram_off + 0x8CU, &gput, 4U);
                     }
                     if (nv_rm_objects_ready) {
                         __asm__ volatile("sfence" ::: "memory");
@@ -2886,27 +2912,30 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
-            volatile uint32_t *userd = NULL;
             if (ch->userd_vram_off) {
-                userd = (volatile uint32_t *)P2V(ch->userd_vram_off);
-                __asm__ volatile("sfence" ::: "memory");
-                userd[0x8C >> 2] = ch->gpfifo_put;
+                uint32_t gput = ch->gpfifo_put;
+                nv_pramin_write(ch->userd_vram_off + 0x8CU, &gput, 4U);
                 nv_last_gp_put = ch->gpfifo_put;
             }
             if (nv_rm_objects_ready) {
                 __asm__ volatile("sfence" ::: "memory");
                 nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->work_submit_token);
             }
-            if (userd)
-                nv_last_gp_get = userd[0x88 >> 2];
+            if (ch->userd_vram_off) {
+                uint32_t gget = 0;
+                nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
+                nv_last_gp_get = gget;
+            }
             nv_fence_seq++;
             nv_exec_submits++;
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
             if (nv_exported_cnt > 0) {
-                if (!nv_sim_mode && nv_rm_objects_ready && userd) {
+                if (!nv_sim_mode && nv_rm_objects_ready && ch->userd_vram_off) {
                     /* Bounded 2ms poll so a stalled channel can never freeze the desktop */
                     for (int w = 0; w < 2; w++) {
-                        if (userd[0x88 >> 2] == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
+                        uint32_t gget = 0;
+                        nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
+                        if (gget == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
                             break;
                         nv_delay_ms(1);
                     }
@@ -2931,7 +2960,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         memcpy(&ch, (const void *)arg, sizeof(ch));
         for (int i = 0; i < NV_MAX_CHANNELS; i++) {
             if (!nv_channels[i].used) {
-                uint64_t userd = pmm_alloc_zero();
+                uint64_t userd = nv_vram_alloc(4096ULL, 4096ULL);
                 uint64_t gpfifo = pmm_alloc_zero();
                 if (!userd || !gpfifo) return -12;
                 nv_channels[i].used = true;
@@ -2945,9 +2974,16 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_channels[i].gpfifo_entries = NV_GPFIFO_ENTS;
                 nv_channels[i].work_submit_token = nv_channels[i].id;
                 if (nv_rm_objects_ready) {
-                    uint64_t inst_pa = pmm_alloc_zero();
-                    uint64_t mthdbuf = pmm_alloc_contig(5);
-                    if (inst_pa) nv_vmm_join_inst(inst_pa);
+                    uint64_t inst_vram = nv_vram_alloc(4096ULL, 4096ULL);
+                    uint64_t inst_tmp  = pmm_alloc_zero();
+                    uint64_t mthdbuf   = pmm_alloc_contig(5);
+                    if (inst_vram && inst_tmp) {
+                        nv_vmm_join_inst(inst_tmp);
+                        nv_pramin_write(inst_vram, P2V(inst_tmp), 4096U);
+                        memset(P2V(inst_tmp), 0, 4096U);
+                        nv_pramin_write(userd, P2V(inst_tmp), 4096U);
+                        pmm_free(inst_tmp);
+                    }
                     if (mthdbuf) memset(P2V(mthdbuf), 0, 5U * 4096U);
                     uint64_t gpfifo_gva = 0x0E000000ULL + (uint64_t)i * 0x10000ULL;
                     if (nv_vmm_pd3_pa) {
@@ -2961,19 +2997,19 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     cp.flags = (1U << 21); /* USERD_INDEX_PAGE_FIXED */
                     cp.h_va_space = nv_h_vaspace;
                     cp.engine_type = 1U;  /* NV2080_ENGINE_TYPE_GRAPHICS */
-                    cp.subdevice_id = 1U;
-                    cp.instance_mem.base = inst_pa;
+                    cp.subdevice_id = 0U;
+                    cp.instance_mem.base = inst_vram;
                     cp.instance_mem.size = 4096ULL;
-                    cp.instance_mem.address_space = 1U;
-                    cp.instance_mem.cache_attrib = 0U;
+                    cp.instance_mem.address_space = 2U; /* ADDR_FBMEM */
+                    cp.instance_mem.cache_attrib = 1U;  /* UNCACHED */
                     cp.userd_mem.base = userd;
                     cp.userd_mem.size = 0x200ULL;
-                    cp.userd_mem.address_space = 1U;
-                    cp.userd_mem.cache_attrib = 0U;
-                    cp.ramfc_mem.base = inst_pa;
+                    cp.userd_mem.address_space = 2U;
+                    cp.userd_mem.cache_attrib = 1U;
+                    cp.ramfc_mem.base = inst_vram;
                     cp.ramfc_mem.size = 0x200ULL;
-                    cp.ramfc_mem.address_space = 1U;
-                    cp.ramfc_mem.cache_attrib = 0U;
+                    cp.ramfc_mem.address_space = 2U;
+                    cp.ramfc_mem.cache_attrib = 1U;
                     cp.mthdbuf_mem.base = mthdbuf;
                     cp.mthdbuf_mem.size = 5ULL * 4096ULL;
                     cp.mthdbuf_mem.address_space = 1U;
