@@ -1513,7 +1513,7 @@ static uint32_t nv_gsp_rm_alloc_sync(uint32_t h_root, uint32_t h_parent, uint32_
         return 0xFFFFFFFEU;
     if (nv_sim_mode)
         return 0U;
-    for (int i = 0; i < 4000; i++) {
+    for (int i = 0; i < 8000; i++) {
         struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
         struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 32);
         __asm__ volatile("lfence" ::: "memory");
@@ -2437,8 +2437,10 @@ void nvidia_turing_post_payload_init(void)
                 cp.internal_flags = 1U | (1U << 2) | (1U << 4); /* ADMIN | ERR_NONE | ECC_NONE */
                 nv_rm_st_ch = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, h_ch, nv_gpfifo_class, &cp, sizeof(cp));
                 if (nv_rm_st_ch == 0U) {
-                    /* Exact fifo_r535.c order: BIND + SCHEDULE + TOKEN -> verify real GPFIFO hardware fence first,
-                     * then promote GR context buffers + allocate TURING_A_3D (0xC597) for PGRAPH 3D! */
+                    /* 1. Promote GR ctx buffers and allocate TURING_A_3D (0xC597) first (golden ctx init ~4s) */
+                    nv_rm_st_prom = nv_gr_promote_channel(h_ch, true);
+                    nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
+                    /* 2. BIND + SCHEDULE + GET_WORK_SUBMIT_TOKEN */
                     struct { uint32_t engine_type; } bind_p = { 1U };
                     nv_rm_st_bind = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_BIND, &bind_p, sizeof(bind_p));
                     struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
@@ -2447,7 +2449,7 @@ void nvidia_turing_post_payload_init(void)
                     nv_rm_st_tok = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok));
                     if (nv_rm_st_tok == 0U)
                         nv_last_work_token = tok.token;
-                    /* Exact tu102_fifo_init_pbdmas(): enable Turing usermode doorbell (0xB65000 bit 31) */
+                    /* 3. Enable Turing doorbell (0xB65000 bit 31) and submit NVC46F SEMAPHORE RELEASE */
                     if (nv_gen == NV_GEN_TURING)
                         nv_wr32(0xB65000U, nv_rd32(0xB65000U) | 0x80000000U);
                     uint32_t *pb = (uint32_t *)P2V(pb_pa);
@@ -2460,22 +2462,26 @@ void nvidia_turing_post_payload_init(void)
                     pb[4] = 0x01100002U; /* OPERATION_RELEASE(2) | RELEASE_WFI_DIS(1<<20) | RELEASE_SIZE_4BYTE(1<<24) */
                     __asm__ volatile("clflush (%0)" :: "r"(pb) : "memory");
                     volatile uint64_t *gp = (volatile uint64_t *)P2V(gpfifo);
-                    gp[0] = (pb_gva & ~3ULL) | (5ULL << 42); /* Exact NV906F_GP_ENTRY: VA[39:2] | len_dw<<42 */
+                    gp[0] = (pb_gva & ~3ULL) | (5ULL << 42);
                     __asm__ volatile("clflush (%0)" :: "r"((void *)gp) : "memory");
                     uint32_t gp_put_val = 1U;
                     nv_pramin_write(userd_vram + 0x8CU, &gp_put_val, 4U);
+                    (void)nv_rd32(NV_PBUS_BAR0_WINDOW);
                     nv_last_gp_put = 1U;
                     __asm__ volatile("sfence" ::: "memory");
                     nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, nv_last_work_token);
-                    for (int w = 0; w < 100 && *nv_fence_va != 0x1337C0DEU; w++)
+                    for (int w = 0; w < 250; w++) {
+                        __asm__ volatile("lfence" ::: "memory");
+                        if (*nv_fence_va == 0x1337C0DEU)
+                            break;
+                        if (w == 100 && nv_gen == NV_GEN_TURING)
+                            nv_wr32(0xB82200U, nv_last_work_token); /* NV_VIRTUAL_FUNCTION_PRIV_DOORBELL fallback */
                         nv_delay_ms(1);
+                    }
                     uint32_t gp_get_val = 0U;
                     nv_pramin_read(userd_vram + 0x88U, &gp_get_val, 4U);
                     nv_last_gp_get = gp_get_val;
                     nv_hw_fence_val = *nv_fence_va;
-                    /* Now promote GR ctx buffers and allocate TURING_A_3D (0xC597) */
-                    nv_rm_st_prom = nv_gr_promote_channel(h_ch, true);
-                    nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
                 }
             }
             nv_bar1_restore_physical();
