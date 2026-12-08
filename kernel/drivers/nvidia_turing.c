@@ -109,6 +109,8 @@ static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_pdes = 0xFFFFFFFFU, nv_rm_s
 static uint32_t nv_rm_st_bind = 0xFFFFFFFFU, nv_rm_st_sched = 0xFFFFFFFFU, nv_rm_st_tok = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_gch = 0xFFFFFFFFU, nv_rm_st_gprom = 0xFFFFFFFFU, nv_rm_st_g3d = 0xFFFFFFFFU;
 static uint32_t nv_diag_userd_put_rb = 0, nv_diag_pgraph_st = 0, nv_diag_fe_esr = 0, nv_diag_db_en = 0;
+static uint64_t nv_diag_inst_pdb = 0, nv_diag_fault_addr = 0;
+static uint32_t nv_diag_fault_info = 0, nv_diag_fault_st = 0;
 static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0, nv_seq_timeouts = 0;
 static uint32_t nv_bar1_blk_pre = 0, nv_bar1_blk_post = 0, nv_bar1_blk_now = 0;
 static uint64_t nv_irq_count;
@@ -1760,6 +1762,7 @@ static void nv_dump_gsp_logs(void)
             "GSP REGS  : qhead=0x%08x qtail=0x%08x irqstat=0x%08x riscv_act=0x%08x\n"
             "BAR1_BLK  : pre=0x%08x post=0x%08x now=0x%08x\n"
             "GOLDEN/HW : gch=0x%x gprom=0x%x g3d=0x%x | gr_st=0x%08x fe_esr=0x%08x db_en=0x%08x uput_rb=%u\n"
+            "MMU/INST  : inst_pdb=0x%llx fault_va=0x%llx fault_info=0x%08x fault_st=0x%08x\n"
             "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n"
             "CMDQ_S0   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n"
             "CMDQ_S2   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n",
@@ -1767,6 +1770,8 @@ static void nv_dump_gsp_logs(void)
             nv_bar1_blk_pre, nv_bar1_blk_post, nv_bar1_blk_now,
             nv_rm_st_gch, nv_rm_st_gprom, nv_rm_st_g3d,
             nv_diag_pgraph_st, nv_diag_fe_esr, nv_diag_db_en, nv_diag_userd_put_rb,
+            (unsigned long long)nv_diag_inst_pdb, (unsigned long long)nv_diag_fault_addr,
+            nv_diag_fault_info, nv_diag_fault_st,
             cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8],
             s0[8], s0[9], s0[10], s0[12], s0[13], s0[14], s0[15],
             s2[8], s2[9], s2[10], s2[12], s2[13], s2[14], s2[15]);
@@ -1789,6 +1794,10 @@ static void nv_dump_gsp_logs(void)
                     const char *xstr = (const char *)(nv_msgq_va + (1U + s) * GSP_PAGE_SIZE + 88U);
                     pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
                         "  XID(%u) : %.100s\n", ms[20], xstr);
+                } else if (ms[15] == 0x1004U && pos + 96 < sizeof(out)) {
+                    pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+                        "  RC_EV   : w0=0x%x w1=0x%x chid=%u type=%u lvl=%u\n",
+                        ms[20], ms[21], ms[22], ms[23], ms[24]);
                 }
             }
         }
@@ -2044,10 +2053,12 @@ static uint32_t nv_gr_promote_channel(uint32_t h_ch, bool golden)
         bool is_global    = (nv_gr_ctx_flags[i] & 1U) != 0;
         bool is_init      = (nv_gr_ctx_flags[i] & 2U) != 0;
         bool is_ro        = (nv_gr_ctx_flags[i] & 4U) != 0;
-        bool is_nonmapped = (nv_gr_ctx_flags[i] & 8U) != 0;
         if (!golden && nv_gr_ctx_id[i] == 11U)
             continue;
-        bool do_alloc = golden || !is_global || !nv_gr_global_vram[i];
+        bool do_alloc     = golden || !is_global || !nv_gr_global_vram[i];
+        /* Exact r535_gr_promote_ctx(): PRIV_ACCESS_MAP (10) is bNonmapped ONLY when alloc==true (golden)!
+         * On non-golden channels it MUST be mapped (PRIV|RO) with bNonmapped=0 and valid gpuVirtAddr! */
+        bool is_nonmapped = (nv_gr_ctx_id[i] == 10U) && do_alloc;
         uint32_t sz = nv_gr_ctx_sz[i];
         uint64_t align = (sz >= (1U << 21)) ? (1ULL << 21) : ((sz >= (1U << 16)) ? (1ULL << 16) : 0x1000ULL);
         if (nv_gr_ctx_id[i] == 5U) { /* ATTRIBUTE_CB requires power-of-2 alignment >= size */
@@ -2078,6 +2089,15 @@ static uint32_t nv_gr_promote_channel(uint32_t h_ch, bool golden)
         } else {
             vram = nv_gr_global_vram[i];
             gva  = nv_gr_global_gva[i];
+            if (!is_nonmapped && !gva && vram) {
+                gva = ALIGN_UP(nv_gr_gva_cursor, align);
+                nv_gr_gva_cursor = gva + ALIGN_UP(sz, 0x1000ULL);
+                uint64_t pte_fl = (1ULL << 5) | (is_ro ? (1ULL << 6) : 0ULL);
+                uint64_t np = (sz + 4095ULL) / 4096ULL;
+                for (uint64_t pg = 0; pg < np; pg++)
+                    nv_vmm_map_4k_flags(gva + pg * 4096ULL, vram + pg * 4096ULL, false, pte_fl);
+                nv_gr_global_gva[i] = gva;
+            }
         }
         struct gsp_promote_ctx_entry *e = &pc.entries[pc.entry_count++];
         e->buffer_id    = nv_gr_ctx_id[i];
@@ -2575,10 +2595,14 @@ void nvidia_turing_post_payload_init(void)
                     }
                     uint32_t gp_get_val = 0U;
                     nv_pramin_read(userd_vram + 0x88U, &gp_get_val, 4U);
+                    nv_pramin_read(inst_vram + 0x200U, &nv_diag_inst_pdb, 8U);
                     nv_last_gp_get = gp_get_val;
                     nv_hw_fence_val = *nv_fence_va;
-                    nv_diag_pgraph_st = nv_rd32(0x400700U);
-                    nv_diag_fe_esr    = nv_rd32(0x404000U);
+                    nv_diag_pgraph_st  = nv_rd32(0x400700U);
+                    nv_diag_fe_esr     = nv_rd32(0x404000U);
+                    nv_diag_fault_addr = ((uint64_t)nv_rd32(0x100E64U) << 32) | nv_rd32(0x100E60U);
+                    nv_diag_fault_info = nv_rd32(0x100E70U);
+                    nv_diag_fault_st   = nv_rd32(0x100E74U);
                 }
             }
             nv_bar1_restore_physical();
