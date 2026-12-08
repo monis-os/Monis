@@ -36,6 +36,8 @@ struct nv_bo {
     uint64_t gpu_va;
     uint64_t map_handle;
     uint32_t domain;
+    uint32_t tile_mode;
+    uint32_t tile_flags;
 };
 
 struct nv_channel {
@@ -44,6 +46,9 @@ struct nv_channel {
     uint32_t h_channel;
     uint32_t h_3d;
     uint32_t h_copy;
+    uint32_t h_2d;
+    uint32_t h_i2m;
+    uint32_t h_compute;
     uint64_t userd_vram_off;
     uint64_t gpfifo_vram_off;
     uint32_t gpfifo_put;
@@ -3072,6 +3077,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_bos[slot].gpu_va = gva;
         nv_bos[slot].map_handle = (uint64_t)gem_h << 12;
         nv_bos[slot].domain = (req.domain & 2U) ? 2U : 4U; /* Report requested placement domain while backing with coherent sysmem */
+        nv_bos[slot].tile_mode = req.tile_mode;
+        nv_bos[slot].tile_flags = req.tile_flags;
         req.handle = nv_bos[slot].handle;
         req.domain = nv_bos[slot].domain;
         req.size = nv_bos[slot].size;
@@ -3119,8 +3126,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             info.size = ibo->size;
             info.offset = ibo->gpu_va;
             info.map_handle = ibo->map_handle;
-            info.tile_mode = 0;
-            info.tile_flags = 0;
+            info.tile_mode = ibo->tile_mode;
+            info.tile_flags = ibo->tile_flags;
             memcpy((void *)arg, &info, sizeof(info));
             return 0;
         }
@@ -3236,6 +3243,15 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             }
             nv_fence_seq++;
             nv_exec_submits++;
+            if (nv_exec_submits == 10ULL || nv_exec_submits == 200ULL) {
+                nv_diag_pgraph_st  = nv_rd32(0x400700U);
+                nv_diag_fe_esr     = nv_rd32(0x404000U);
+                nv_diag_fault_addr = ((uint64_t)nv_rd32(0x100E64U) << 32) | nv_rd32(0x100E60U);
+                nv_diag_fault_info = nv_rd32(0x100E70U);
+                nv_diag_fault_st   = nv_rd32(0x100E74U);
+                nv_publish_proc();
+                nv_dump_gsp_logs();
+            }
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
             if (nv_exported_cnt > 0) {
                 if (!nv_sim_mode && nv_rm_objects_ready && ch->userd_vram_off) {
@@ -3276,6 +3292,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_channels[i].h_channel = nv_next_obj_h++;
                 nv_channels[i].h_3d      = nv_next_obj_h++;
                 nv_channels[i].h_copy    = nv_next_obj_h++;
+                nv_channels[i].h_2d      = nv_next_obj_h++;
+                nv_channels[i].h_i2m     = nv_next_obj_h++;
+                nv_channels[i].h_compute = nv_next_obj_h++;
                 nv_channels[i].userd_vram_off = userd;
                 nv_channels[i].gpfifo_vram_off = gpfifo;
                 nv_channels[i].gpfifo_put = 0;
@@ -3338,6 +3357,12 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                                                    nv_3d_class, NULL, 0);
                         (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
                                                    nv_copy_class, NULL, 0);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_2d,
+                                                   0x902DU /* FERMI_TWOD_A */, NULL, 0);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_i2m,
+                                                   0xA140U /* KEPLER_INLINE_TO_MEMORY_B */, NULL, 0);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_compute,
+                                                   0xC5C0U /* TURING_COMPUTE_A */, NULL, 0);
                         nv_vmm_join_inst_vram(inst_vram);
                         nv_vmm_flush_tlb();
                     }
@@ -3363,6 +3388,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             for (int i = 0; i < NV_MAX_CHANNELS; i++) {
                 if (nv_channels[i].used && nv_channels[i].id == cid) {
                     if (nv_rm_objects_ready) {
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_compute);
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_i2m);
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_2d);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_copy);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_3d);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_channel);
