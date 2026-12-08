@@ -165,10 +165,48 @@ struct gsp_vaspace_alloc_params {
 };
 _Static_assert(sizeof(struct gsp_vaspace_alloc_params) == 48, "NV_VASPACE_ALLOCATION_PARAMETERS must be 48 bytes");
 
-#define NV90F1_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES 0x90F10106U
-#define NVA06F_CTRL_CMD_GPFIFO_SCHEDULE                   0xA06F0103U
-#define NVA06F_CTRL_CMD_BIND                              0xA06F0104U
-#define NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN      0xC36F0108U
+#define NV90F1_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES              0x90F10106U
+#define NV2080_CTRL_CMD_GPU_PROMOTE_CTX                                0x2080012BU
+#define NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO   0x20800A32U
+#define NVA06F_CTRL_CMD_GPFIFO_SCHEDULE                                0xA06F0103U
+#define NVA06F_CTRL_CMD_BIND                                           0xA06F0104U
+#define NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN                   0xC36F0108U
+
+struct gsp_gr_ctx_buf_info_params {
+    struct {
+        struct {
+            uint32_t size;
+            uint32_t alignment;
+        } engine[25];
+    } engine_ctx_bufs[8];
+};
+_Static_assert(sizeof(struct gsp_gr_ctx_buf_info_params) == 1600, "KGR_GET_CONTEXT_BUFFERS_INFO must be 1600 bytes");
+
+struct gsp_promote_ctx_entry {
+    uint64_t gpu_phys_addr;
+    uint64_t gpu_virt_addr;
+    uint64_t size;
+    uint32_t phys_attr;
+    uint16_t buffer_id;
+    uint8_t  b_initialize;
+    uint8_t  b_nonmapped;
+};
+_Static_assert(sizeof(struct gsp_promote_ctx_entry) == 32, "PROMOTE_CTX_BUFFER_ENTRY must be 32 bytes");
+
+struct gsp_promote_ctx_params {
+    uint32_t engine_type;
+    uint32_t h_client;
+    uint32_t chid;
+    uint32_t h_chan_client;
+    uint32_t h_object;
+    uint32_t h_virt_memory;
+    uint64_t virt_address;
+    uint64_t size;
+    uint32_t entry_count;
+    uint32_t pad0;
+    struct gsp_promote_ctx_entry entries[16];
+};
+_Static_assert(sizeof(struct gsp_promote_ctx_params) == 560, "NV2080_CTRL_GPU_PROMOTE_CTX_PARAMS must be 560 bytes");
 
 struct gsp_vaspace_copy_pdes_params {
     uint32_t h_subdevice;

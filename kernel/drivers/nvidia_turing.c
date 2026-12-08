@@ -105,7 +105,7 @@ static uint32_t nv_last_gp_get;
 static uint32_t nv_last_gp_put;
 static uint32_t nv_hw_fence_val;
 static uint32_t nv_rm_st_cli = 0xFFFFFFFFU, nv_rm_st_dev = 0xFFFFFFFFU, nv_rm_st_sub = 0xFFFFFFFFU;
-static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_pdes = 0xFFFFFFFFU, nv_rm_st_ch = 0xFFFFFFFFU, nv_rm_st_gr = 0xFFFFFFFFU;
+static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_pdes = 0xFFFFFFFFU, nv_rm_st_prom = 0xFFFFFFFFU, nv_rm_st_ch = 0xFFFFFFFFU, nv_rm_st_gr = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_bind = 0xFFFFFFFFU, nv_rm_st_sched = 0xFFFFFFFFU, nv_rm_st_tok = 0xFFFFFFFFU;
 static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0, nv_seq_timeouts = 0;
 static uint32_t nv_bar1_blk_pre = 0, nv_bar1_blk_post = 0, nv_bar1_blk_now = 0;
@@ -295,7 +295,7 @@ static void nv_publish_proc(void)
         "Thermal  : %u C  PGRAPH=%s\n"
         "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d(res=0x%x seq=%u op=%u mb0=0x%x to=%u)  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
-        "RMStatus : cli=0x%x dev=0x%x sub=0x%x vas=0x%x pdes=0x%x ch=0x%x gr=0x%x bind=0x%x sched=0x%x tok=0x%x\n"
+        "RMStatus : cli=0x%x dev=0x%x sub=0x%x vas=0x%x pdes=0x%x prom=0x%x ch=0x%x gr=0x%x bind=0x%x sched=0x%x tok=0x%x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u  hw_fence=0x%08x\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
@@ -316,7 +316,7 @@ static void nv_publish_proc(void)
         nv_init_done_res, nv_seq_cmds, nv_seq_last_op, nv_seq_sec2_mb0, nv_seq_timeouts,
         nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
-        nv_rm_st_cli, nv_rm_st_dev, nv_rm_st_sub, nv_rm_st_vas, nv_rm_st_pdes,
+        nv_rm_st_cli, nv_rm_st_dev, nv_rm_st_sub, nv_rm_st_vas, nv_rm_st_pdes, nv_rm_st_prom,
         nv_rm_st_ch, nv_rm_st_gr, nv_rm_st_bind, nv_rm_st_sched, nv_rm_st_tok,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
         nv_fence_seq, (unsigned long)nv_irq_count, nv_last_work_token, nv_last_gp_get, nv_last_gp_put, nv_hw_fence_val,
@@ -514,7 +514,7 @@ static bool nv_vmm_init(void)
  * - PDEs (PD3, PD2, PD1, PD0) have IS_PTE=0 (bit 0 MUST be 0!), aperture=2 (SYS_COH), VOL=1, addr>>4
  * - PD0 has 256 x 16-byte entries: [2*idx + 0] = LPT (64K), [2*idx + 1] = SPT (4K)
  * - SPT has 512 x 8-byte PTEs: IS_PTE=1 (bit 0), aperture, VOL, addr>>4 */
-static bool nv_vmm_map_4k(uint64_t gpu_va, uint64_t phys_addr, bool is_sysmem)
+static bool nv_vmm_map_4k_flags(uint64_t gpu_va, uint64_t phys_addr, bool is_sysmem, uint64_t extra_flags)
 {
     if (!nv_vmm_pd3_pa && !nv_vmm_init())
         return false;
@@ -554,9 +554,14 @@ static bool nv_vmm_map_4k(uint64_t gpu_va, uint64_t phys_addr, bool is_sysmem)
     uint64_t *spt = (uint64_t *)P2V(spt_pa);
     uint64_t ap = is_sysmem ? (NV_VMM_PTE_APERTURE_SYS_COH | NV_VMM_PTE_VOLATILE)
                             : NV_VMM_PTE_APERTURE_VRAM;
-    spt[idx[4]] = (phys_addr >> 4) | ap | NV_VMM_PTE_VALID;
+    spt[idx[4]] = (phys_addr >> 4) | ap | extra_flags | NV_VMM_PTE_VALID;
     __asm__ volatile("clflush (%0)" :: "r"(&spt[idx[4]]) : "memory");
     return true;
+}
+
+static bool nv_vmm_map_4k(uint64_t gpu_va, uint64_t phys_addr, bool is_sysmem)
+{
+    return nv_vmm_map_4k_flags(gpu_va, phys_addr, is_sysmem, 0ULL);
 }
 
 static void nv_vmm_unmap_4k(uint64_t gpu_va)
@@ -1484,7 +1489,7 @@ static int nv_gsp_rm_control(uint32_t h_client, uint32_t h_object, uint32_t cmd,
 {
     if (!nv_gsp_init_done)
         return -1;
-    uint8_t buf[512];
+    static uint8_t buf[2048];
     if (sizeof(struct gsp_rm_ctrl_req) + params_sz > sizeof(buf))
         return -22;
     struct gsp_rm_ctrl_req *req = (struct gsp_rm_ctrl_req *)buf;
@@ -1508,7 +1513,7 @@ static uint32_t nv_gsp_rm_alloc_sync(uint32_t h_root, uint32_t h_parent, uint32_
         return 0xFFFFFFFEU;
     if (nv_sim_mode)
         return 0U;
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 1000; i++) {
         struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
         struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 32);
         __asm__ volatile("lfence" ::: "memory");
@@ -1559,7 +1564,7 @@ static uint32_t nv_gsp_rm_control_sync(uint32_t h_client, uint32_t h_object, uin
         return 0xFFFFFFFEU;
     if (nv_sim_mode)
         return 0U;
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 1000; i++) {
         struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
         struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 32);
         __asm__ volatile("lfence" ::: "memory");
@@ -1918,6 +1923,124 @@ static void nv_irq_handler(struct regs *r)
 {
     (void)r;
     nv_poll_irq_ack();
+}
+
+/* Exact r535_gr_oneinit() + r535_gr_promote_ctx(): query PGRAPH context buffer sizes,
+ * allocate VRAM + map privileged GPU VA, and promote to GSP-RM before allocating 3D class (0xC597). */
+static uint32_t nv_gr_ctx_sz[9];
+static uint16_t nv_gr_ctx_id[9];
+static uint8_t  nv_gr_ctx_flags[9]; /* bit0=global, bit1=init, bit2=ro, bit3=nonmapped */
+static uint64_t nv_gr_global_vram[9];
+static uint64_t nv_gr_global_gva[9];
+static int      nv_gr_ctx_nr;
+static uint64_t nv_gr_gva_cursor = 0x10000000ULL; /* Privileged GR ctx VA range (0x10000000..0x1FFFFFFF) */
+
+static void nv_gr_init_ctx_info(void)
+{
+    if (nv_gr_ctx_nr > 0 || nv_sim_mode)
+        return;
+    static struct gsp_gr_ctx_buf_info_params info;
+    memset(&info, 0, sizeof(info));
+    if (nv_gsp_rm_control_sync(nv_h_client, nv_h_subdevice,
+                               NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO,
+                               &info, sizeof(info)) != 0U)
+        return;
+    static const struct { uint8_t id0; uint16_t id1; uint8_t fl; } map[8] = {
+        { 0x00,  0, 0x02 }, /* GRAPHICS -> MAIN (init) */
+        { 0x10,  2, 0x02 }, /* PATCH -> PATCH (init) */
+        { 0x11,  3, 0x01 }, /* BUNDLE_CB -> BUFFER_BUNDLE_CB (global) */
+        { 0x0D,  4, 0x01 }, /* PAGEPOOL -> PAGEPOOL (global) */
+        { 0x13,  5, 0x01 }, /* ATTRIBUTE_CB -> ATTRIBUTE_CB (global) */
+        { 0x14,  6, 0x01 }, /* RTV_CB_GLOBAL -> RTV_CB_GLOBAL (global) */
+        { 0x17,  9, 0x03 }, /* FECS_EVENT -> FECS_EVENT (global|init) */
+        { 0x18, 10, 0x0F }, /* PRIV_ACCESS_MAP -> PRIV_ACCESS_MAP (global|init|ro|nonmapped) */
+    };
+    for (int m = 0; m < 8 && nv_gr_ctx_nr < 9; m++) {
+        uint32_t sz = info.engine_ctx_bufs[0].engine[map[m].id0].size;
+        if (!sz)
+            continue;
+        if (map[m].id1 == 0U)
+            sz = ALIGN_UP(sz, 0x1000U) + 64U * 0x1000U; /* per-subctx headers */
+        else
+            sz = ALIGN_UP(sz, 0x1000U);
+        nv_gr_ctx_id[nv_gr_ctx_nr]    = map[m].id1;
+        nv_gr_ctx_sz[nv_gr_ctx_nr]    = sz;
+        nv_gr_ctx_flags[nv_gr_ctx_nr] = map[m].fl;
+        nv_gr_ctx_nr++;
+        if (map[m].id1 == 10U && nv_gr_ctx_nr < 9) {
+            nv_gr_ctx_id[nv_gr_ctx_nr]    = 11U; /* UNRESTRICTED_PRIV_ACCESS_MAP */
+            nv_gr_ctx_sz[nv_gr_ctx_nr]    = sz;
+            nv_gr_ctx_flags[nv_gr_ctx_nr] = 0x07; /* global|init|ro (mapped!) */
+            nv_gr_ctx_nr++;
+        }
+    }
+}
+
+static uint32_t nv_gr_promote_channel(uint32_t h_ch, bool golden)
+{
+    nv_gr_init_ctx_info();
+    if (nv_gr_ctx_nr <= 0)
+        return 0xFFFFFFFDU;
+    static struct gsp_promote_ctx_params pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.engine_type   = 1U; /* NV2080_ENGINE_TYPE_GRAPHICS */
+    pc.h_chan_client = nv_h_client;
+    pc.h_object      = h_ch;
+    static uint8_t zpg[4096];
+    for (int i = 0; i < nv_gr_ctx_nr && pc.entry_count < 16U; i++) {
+        bool is_global    = (nv_gr_ctx_flags[i] & 1U) != 0;
+        bool is_init      = (nv_gr_ctx_flags[i] & 2U) != 0;
+        bool is_ro        = (nv_gr_ctx_flags[i] & 4U) != 0;
+        bool is_nonmapped = (nv_gr_ctx_flags[i] & 8U) != 0;
+        if (!golden && nv_gr_ctx_id[i] == 11U)
+            continue;
+        bool do_alloc = golden || !is_global || !nv_gr_global_vram[i];
+        uint32_t sz = nv_gr_ctx_sz[i];
+        uint64_t align = (sz >= (1U << 21)) ? (1ULL << 21) : ((sz >= (1U << 16)) ? (1ULL << 16) : 0x1000ULL);
+        if (nv_gr_ctx_id[i] == 5U) { /* ATTRIBUTE_CB requires power-of-2 alignment >= size */
+            align = 0x1000ULL;
+            while (align < (uint64_t)sz) align <<= 1;
+        }
+        uint64_t vram = 0, gva = 0;
+        if (do_alloc) {
+            vram = nv_vram_alloc(sz, align);
+            if (!vram)
+                return 0xFFFFFFFBU;
+            if (is_init) {
+                for (uint32_t off = 0; off < sz; off += 4096U)
+                    nv_pramin_write(vram + off, zpg, (sz - off) < 4096U ? (sz - off) : 4096U);
+            }
+            if (!is_nonmapped) {
+                gva = ALIGN_UP(nv_gr_gva_cursor, align);
+                nv_gr_gva_cursor = gva + ALIGN_UP(sz, 0x1000ULL);
+                uint64_t pte_fl = (1ULL << 5) | (is_ro ? (1ULL << 6) : 0ULL); /* PRIV | optional RO */
+                uint64_t np = (sz + 4095ULL) / 4096ULL;
+                for (uint64_t pg = 0; pg < np; pg++)
+                    nv_vmm_map_4k_flags(gva + pg * 4096ULL, vram + pg * 4096ULL, false, pte_fl);
+            }
+            if (is_global) {
+                nv_gr_global_vram[i] = vram;
+                nv_gr_global_gva[i]  = gva;
+            }
+        } else {
+            vram = nv_gr_global_vram[i];
+            gva  = nv_gr_global_gva[i];
+        }
+        struct gsp_promote_ctx_entry *e = &pc.entries[pc.entry_count++];
+        e->buffer_id    = nv_gr_ctx_id[i];
+        e->b_initialize = (is_init && do_alloc) ? 1U : 0U;
+        e->b_nonmapped  = is_nonmapped ? 1U : 0U;
+        if (!is_nonmapped)
+            e->gpu_virt_addr = gva;
+        if (e->b_initialize) {
+            e->gpu_phys_addr = vram;
+            e->size          = sz;
+            e->phys_attr     = 4U; /* VRAM */
+        }
+    }
+    nv_vmm_flush_tlb();
+    return nv_gsp_rm_control_sync(nv_h_client, nv_h_subdevice,
+                                  NV2080_CTRL_CMD_GPU_PROMOTE_CTX, &pc, sizeof(pc));
 }
 
 void nvidia_turing_post_payload_init(void);
@@ -2305,15 +2428,18 @@ void nvidia_turing_post_payload_init(void)
                 cp.mthdbuf_mem.cache_attrib = 0U;   /* CACHED */
                 cp.internal_flags = 1U | (1U << 2) | (1U << 4); /* ADMIN | ERR_NONE | ECC_NONE */
                 nv_rm_st_ch = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, h_ch, nv_gpfifo_class, &cp, sizeof(cp));
-                nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
-                struct { uint32_t engine_type; } bind_p = { 1U };
-                nv_rm_st_bind = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_BIND, &bind_p, sizeof(bind_p));
-                struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
-                nv_rm_st_sched = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &sched, sizeof(sched));
-                struct { uint32_t token; } tok = { 0 };
-                nv_rm_st_tok = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok));
-                if (nv_rm_st_tok == 0U)
-                    nv_last_work_token = tok.token;
+                if (nv_rm_st_ch == 0U) {
+                    nv_rm_st_prom = nv_gr_promote_channel(h_ch, true);
+                    nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
+                    struct { uint32_t engine_type; } bind_p = { 1U };
+                    nv_rm_st_bind = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_BIND, &bind_p, sizeof(bind_p));
+                    struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
+                    nv_rm_st_sched = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &sched, sizeof(sched));
+                    struct { uint32_t token; } tok = { 0 };
+                    nv_rm_st_tok = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok));
+                    if (nv_rm_st_tok == 0U)
+                        nv_last_work_token = tok.token;
+                }
                 uint32_t *pb = (uint32_t *)P2V(pb_pa);
                 uint64_t fva = 0x0F000000ULL;
                 *nv_fence_va = 0U;
@@ -3015,18 +3141,20 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     cp.mthdbuf_mem.address_space = 1U;
                     cp.mthdbuf_mem.cache_attrib = 0U;
                     cp.internal_flags = (1U << 2) | (1U << 4); /* USER | ERR_NONE | ECC_NONE */
-                    (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, nv_channels[i].h_channel,
-                                               nv_gpfifo_class, &cp, sizeof(cp));
-                    (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
-                                               nv_3d_class, NULL, 0);
-                    (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
-                                               nv_copy_class, NULL, 0);
-                    struct { uint32_t engine_type; } bind_p = { 1U };
-                    (void)nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
-                                                 NVA06F_CTRL_CMD_BIND, &bind_p, sizeof(bind_p));
-                    struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
-                    (void)nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
-                                                 NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &sched, sizeof(sched));
+                    if (nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, nv_channels[i].h_channel,
+                                             nv_gpfifo_class, &cp, sizeof(cp)) == 0U) {
+                        (void)nv_gr_promote_channel(nv_channels[i].h_channel, false);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
+                                                   nv_3d_class, NULL, 0);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
+                                                   nv_copy_class, NULL, 0);
+                        struct { uint32_t engine_type; } bind_p = { 1U };
+                        (void)nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
+                                                     NVA06F_CTRL_CMD_BIND, &bind_p, sizeof(bind_p));
+                        struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
+                        (void)nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
+                                                     NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &sched, sizeof(sched));
+                    }
                     struct { uint32_t token; } tok = { 0 };
                     if (nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
                                                NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok)) == 0U)
