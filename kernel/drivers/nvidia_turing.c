@@ -1740,6 +1740,11 @@ static void nv_dump_gsp_logs(void)
                 pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
                     "MSGQ_S%u   : seq=%u ec=%u fn=0x%x len=%u res=0x%x resp=0x%x\n",
                     s, ms[9], ms[10], ms[15], ms[14], ms[16], ms[17]);
+                if (ms[15] == 0x1006U && ms[14] > 44U && pos + 140 < sizeof(out)) {
+                    const char *xstr = (const char *)(nv_msgq_va + (1U + s) * GSP_PAGE_SIZE + 88U);
+                    pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+                        "  XID(%u) : %.100s\n", ms[20], xstr);
+                }
             }
         }
     }
@@ -2448,11 +2453,11 @@ void nvidia_turing_post_payload_init(void)
                     uint32_t *pb = (uint32_t *)P2V(pb_pa);
                     uint64_t fva = 0x0F000000ULL;
                     *nv_fence_va = 0U;
-                    pb[0] = 0x20040004U; /* NV906F_SEMAPHOREA..D */
+                    pb[0] = 0x20040004U; /* NVC46F_SEMAPHOREA..D (0x0010..0x001C) */
                     pb[1] = (uint32_t)(fva >> 32);
                     pb[2] = (uint32_t)(fva & 0xFFFFFFFFU);
                     pb[3] = 0x1337C0DEU;
-                    pb[4] = 0x00000001U; /* OPERATION_RELEASE */
+                    pb[4] = 0x01100002U; /* OPERATION_RELEASE(2) | RELEASE_WFI_DIS(1<<20) | RELEASE_SIZE_4BYTE(1<<24) */
                     __asm__ volatile("clflush (%0)" :: "r"(pb) : "memory");
                     volatile uint64_t *gp = (volatile uint64_t *)P2V(gpfifo);
                     gp[0] = (pb_gva & ~3ULL) | (5ULL << 42); /* Exact NV906F_GP_ENTRY: VA[39:2] | len_dw<<42 */
