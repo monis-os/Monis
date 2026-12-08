@@ -2541,6 +2541,9 @@ void nvidia_turing_post_payload_init(void)
                 gcp.internal_flags = 1U | (1U << 2) | (1U << 4);
                 nv_rm_st_gch = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, h_gch, nv_gpfifo_class, &gcp, sizeof(gcp));
                 if (nv_rm_st_gch == 0U) {
+                    /* Restore our client PDB into golden_inst BEFORE promote + 3D so FECS sees our GR ctx buffers! */
+                    nv_vmm_join_inst_vram(golden_inst);
+                    nv_vmm_flush_tlb();
                     nv_rm_st_gprom = nv_gr_promote_channel(h_gch, true);
                     nv_rm_st_g3d = nv_gsp_rm_alloc_sync(nv_h_client, h_gch, h_g3d, nv_3d_class, NULL, 0);
                     (void)nv_gsp_rm_free_sync(nv_h_client, h_g3d);
@@ -2609,16 +2612,22 @@ void nvidia_turing_post_payload_init(void)
                     nv_rm_st_bind = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_BIND, &bind_p, sizeof(bind_p));
                     struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
                     nv_rm_st_sched = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &sched, sizeof(sched));
-                    /* 2. Exact r535_gr_chan_new(): promote(golden=false) + allocate TURING_A_3D */
+                    /* 2. Restore client PDB BEFORE promote + 3D so FECS/PGRAPH use our VMM page tables! */
+                    nv_vmm_join_inst_vram(inst_vram);
+                    nv_vmm_flush_tlb();
                     nv_rm_st_prom = nv_gr_promote_channel(h_ch, false);
                     nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
                     struct { uint32_t token; } tok = { 0 };
                     nv_rm_st_tok = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok));
                     if (nv_rm_st_tok == 0U)
                         nv_last_work_token = tok.token;
-                    /* 2b. Re-apply our client PDB into inst_vram (GSP-RM overwrites inst+0x200 with its own empty PDB!) */
-                    nv_vmm_join_inst_vram(inst_vram);
-                    nv_vmm_flush_tlb();
+                    /* 2b. Ensure inst+0x200 still points to our client PDB after 3D alloc */
+                    uint64_t pdb_chk = 0;
+                    nv_pramin_read(inst_vram + 0x200U, &pdb_chk, 8U);
+                    if ((pdb_chk & ~0xFFFULL) != nv_vmm_pd3_pa) {
+                        nv_vmm_join_inst_vram(inst_vram);
+                        nv_vmm_flush_tlb();
+                    }
                     /* 3. Enable Turing doorbell (0xB65000 bit 31) and submit NVC46F SEMAPHORE RELEASE */
                     if (nv_gen == NV_GEN_TURING)
                         nv_wr32(0xB65000U, nv_rd32(0xB65000U) | 0x80000000U);
@@ -3347,13 +3356,19 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         struct { uint8_t bEnable; uint8_t bSkipSubmit; } sched = { 1, 0 };
                         (void)nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
                                                      NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &sched, sizeof(sched));
+                        nv_vmm_join_inst_vram(inst_vram);
+                        nv_vmm_flush_tlb();
                         (void)nv_gr_promote_channel(nv_channels[i].h_channel, false);
                         (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
                                                    nv_3d_class, NULL, 0);
                         (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
                                                    nv_copy_class, NULL, 0);
-                        nv_vmm_join_inst_vram(inst_vram);
-                        nv_vmm_flush_tlb();
+                        uint64_t pdb_chk = 0;
+                        nv_pramin_read(inst_vram + 0x200U, &pdb_chk, 8U);
+                        if ((pdb_chk & ~0xFFFULL) != nv_vmm_pd3_pa) {
+                            nv_vmm_join_inst_vram(inst_vram);
+                            nv_vmm_flush_tlb();
+                        }
                     }
                     struct { uint32_t token; } tok = { 0 };
                     if (nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
