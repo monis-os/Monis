@@ -193,11 +193,10 @@ static bool active;
 static struct surface *back;
 static uint32_t *wallpaper;
 static bool locked = true;                   /* lock screen shown until a key/click */
-/* WP-293: shell sounds.  Silent on the lock screen / boot sequence; audio_sound() rate limits, never blocks. */
+/* WP-293: shell click/menu/window sounds silenced per user preference (keeps boot/shutdown chimes). */
 static void ui_snd(int id)
 {
-    if (!locked)
-        audio_sound(id);
+    (void)id;
 }
 static bool show_desktop_icons;              /* Settings > Appearance > "Show desktop icons" (off by default) */
 static int W, H;

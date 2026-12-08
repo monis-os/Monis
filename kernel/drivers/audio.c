@@ -770,11 +770,11 @@ void audio_sound(int id)
     if (id < 0 || id >= SND_COUNT)
         return;
     snd_count(&snd_req[id]);
-    /* WP-322: Silence disturbing / scary sound effects (shutdown, win_close, menu_select, and routine window actions)
+    /* WP-322: Silence disturbing / sloppy UI sound effects (button clicks, ticks, shutdown, window/menu actions)
      * so routine desktop usage is calm, quiet, and professional. */
     if (id == SND_SHUTDOWN || id == SND_WIN_CLOSE || id == SND_WIN_OPEN ||
         id == SND_WIN_MIN || id == SND_WIN_RESTORE || id == SND_MENU_OPEN ||
-        id == SND_MENU_SELECT)
+        id == SND_MENU_SELECT || id == SND_CLICK || id == SND_TICK)
         return;
     if (!ops || !syssnd || muted || sndscheme == SNDSCHEME_OFF || sndvol == 0 || !bank[id].pcm)
         return;
