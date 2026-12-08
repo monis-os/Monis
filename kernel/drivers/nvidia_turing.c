@@ -620,6 +620,35 @@ static void nv_vmm_join_inst(uint64_t inst_pa)
     __asm__ volatile("sfence" ::: "memory");
 }
 
+/* Re-apply our client PDB + subcontext 0 table into a VRAM instance block AFTER GSP-RM channel alloc/bind/sched
+ * (preserving RAMFC at 0x000..0x1FF!), because GSP-RM overwrites inst+0x200 with its own empty server PDB! */
+static void nv_vmm_join_inst_vram(uint64_t inst_vram)
+{
+    if (!inst_vram || !nv_vmm_pd3_pa || nv_sim_mode)
+        return;
+    uint64_t base = nv_vmm_pd3_pa | (1ULL << 10) /* VER2 */ | (1ULL << 11) /* 64KiB */
+                                  | (2ULL << 0)  /* HOST */ | (1ULL << 2)  /* VOL */;
+    uint64_t limit = (1ULL << 49) - 1ULL;
+    uint64_t pdb[2] = { base, limit };
+    uint32_t zero = 0U;
+    uint32_t subctx[2 + 64 * 4];
+    memset(subctx, 0, sizeof(subctx));
+    subctx[0] = 1U; /* 0x298: subcontext valid mask bit 0 */
+    subctx[1] = 0U; /* 0x29C */
+    uint32_t lo = (uint32_t)(base & 0xFFFFFFFFULL);
+    uint32_t hi = (uint32_t)(base >> 32);
+    for (uint32_t i = 0; i < 64U; i++) {
+        subctx[2U + i * 4U + 0U] = (i == 0U) ? lo : 1U;
+        subctx[2U + i * 4U + 1U] = (i == 0U) ? hi : 1U;
+        subctx[2U + i * 4U + 2U] = 0U;
+        subctx[2U + i * 4U + 3U] = 0U;
+    }
+    nv_pramin_write(inst_vram + 0x200U, pdb, sizeof(pdb));
+    nv_pramin_write(inst_vram + 0x21CU, &zero, sizeof(zero));
+    nv_pramin_write(inst_vram + 0x298U, subctx, sizeof(subctx));
+    (void)nv_rd32(NV_PBUS_BAR0_WINDOW);
+}
+
 static void nv_vmm_flush_tlb(void)
 {
     if (nv_sim_mode || !nv_bar0 || !nv_vmm_pd3_pa)
@@ -2562,6 +2591,9 @@ void nvidia_turing_post_payload_init(void)
                     nv_rm_st_tok = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok));
                     if (nv_rm_st_tok == 0U)
                         nv_last_work_token = tok.token;
+                    /* 2b. Re-apply our client PDB into inst_vram (GSP-RM overwrites inst+0x200 with its own empty PDB!) */
+                    nv_vmm_join_inst_vram(inst_vram);
+                    nv_vmm_flush_tlb();
                     /* 3. Enable Turing doorbell (0xB65000 bit 31) and submit NVC46F SEMAPHORE RELEASE */
                     if (nv_gen == NV_GEN_TURING)
                         nv_wr32(0xB65000U, nv_rd32(0xB65000U) | 0x80000000U);
@@ -3295,6 +3327,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                                                    nv_3d_class, NULL, 0);
                         (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
                                                    nv_copy_class, NULL, 0);
+                        nv_vmm_join_inst_vram(inst_vram);
+                        nv_vmm_flush_tlb();
                     }
                     struct { uint32_t token; } tok = { 0 };
                     if (nv_gsp_rm_control_sync(nv_h_client, nv_channels[i].h_channel,
