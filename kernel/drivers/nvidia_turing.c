@@ -107,6 +107,7 @@ static uint32_t nv_hw_fence_val;
 static uint32_t nv_rm_st_cli = 0xFFFFFFFFU, nv_rm_st_dev = 0xFFFFFFFFU, nv_rm_st_sub = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_ch = 0xFFFFFFFFU, nv_rm_st_gr = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_bind = 0xFFFFFFFFU, nv_rm_st_sched = 0xFFFFFFFFU, nv_rm_st_tok = 0xFFFFFFFFU;
+static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0;
 static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
@@ -292,7 +293,7 @@ static void nv_publish_proc(void)
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "Thermal  : %u C  PGRAPH=%s\n"
         "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
-        "GSP-RM   : fw_loaded=%d  init_done=%d  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
+        "GSP-RM   : fw_loaded=%d  init_done=%d(res=0x%x seq=%u op=%u mb0=0x%x)  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "RMStatus : cli=0x%x dev=0x%x sub=0x%x vas=0x%x ch=0x%x gr=0x%x bind=0x%x sched=0x%x tok=0x%x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u  hw_fence=0x%08x\n"
         "Status   : %s\n",
@@ -310,7 +311,9 @@ static void nv_publish_proc(void)
         nv_fwsec_ok ? 1 : 0, nv_fwsec_step, nv_fwsec_src, nv_vbios_img0_sz, nv_vbios_e0_base,
         nv_fwsec_pmu, nv_fwsec_pt, nv_fwsec_desc, nv_fwsec_err,
         nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_ctl, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
-        nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0, nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
+        nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0,
+        nv_init_done_res, nv_seq_cmds, nv_seq_last_op, nv_seq_sec2_mb0,
+        nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         nv_rm_st_cli, nv_rm_st_dev, nv_rm_st_sub, nv_rm_st_vas,
         nv_rm_st_ch, nv_rm_st_gr, nv_rm_st_bind, nv_rm_st_sched, nv_rm_st_tok,
@@ -1706,10 +1709,19 @@ static void nv_dump_gsp_logs(void)
         while (first < max_q[b] && q[first] == 0ULL) first++;
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
             "--- %s put=0x%lx first_off=0x%x ---\n", tags[b], (unsigned long)put, first * 8U);
-        uint32_t nwords = (b == 0) ? 40U : 32U;
+        uint32_t nwords = (b == 0) ? 24U : 16U;
         for (uint32_t i = 0; i < nwords && first + i < max_q[b] && pos + 24 < sizeof(out); i++) {
             pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "%016lx%s",
                 (unsigned long)q[first + i], ((i & 3U) == 3U || i + 1U == nwords) ? "\n" : " ");
+        }
+        /* Also dump tail of LOGRM right before put so we see the final error record */
+        if (b == 0 && put > 24U && pte_end[0] + put <= max_q[0] && pos + 64 < sizeof(out)) {
+            uint32_t tail_start = pte_end[0] + (uint32_t)put - 24U;
+            pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "--- LOGRM_TAIL off=0x%x ---\n", tail_start * 8U);
+            for (uint32_t i = 0; i < 24U && tail_start + i < max_q[0] && pos + 24 < sizeof(out); i++) {
+                pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "%016lx%s",
+                    (unsigned long)q[tail_start + i], ((i & 3U) == 3U || i + 1U == 24U) ? "\n" : " ");
+            }
         }
     }
     out[pos] = '\0';
@@ -1736,11 +1748,13 @@ static void nv_create_pte_array(uint64_t *ptes, uint64_t pa, size_t size)
 /* Execute GSP-RM 535.113.01 CPU sequencer opcodes (NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER = 0x1002) */
 static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
 {
-    if (!seq || seq->cmd_index == 0 || seq->cmd_index > 512U)
+    if (!seq || seq->cmd_index == 0 || seq->cmd_index > 1024U)
         return;
+    nv_seq_cmds = seq->cmd_index;
     uint32_t ptr = 0;
     while (ptr < seq->cmd_index) {
         uint32_t op = seq->command_buffer[ptr++];
+        nv_seq_last_op = op;
         switch (op) {
         case GSP_SEQ_BUF_OPCODE_REG_WRITE:
             if (ptr + 2U > seq->cmd_index) return;
@@ -1811,6 +1825,7 @@ static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
                 if (nv_rd32(0x1180F8U) & 0x04000000U) break;
                 nv_delay_ms(1);
             }
+            nv_seq_sec2_mb0 = nv_rd32(NV_PSEC_BASE + NV_FLCN_MAILBOX0);
             nv_wr32(NV_PGSP_BASE + 0x080U, nv_bl_app_version);
             break;
         default:
@@ -1836,6 +1851,8 @@ static uint32_t nv_gsp_poll_msgq(void)
     struct gsp_msg_header *mh = (struct gsp_msg_header *)slot;
     struct gsp_rpc_header *rh = (struct gsp_rpc_header *)(slot + sizeof(*mh));
     uint32_t fn = (rh->signature == GSP_MSG_HDR_MAGIC) ? rh->function : 0xFFFFFFFFU;
+    if (fn == NV_VGPU_MSG_EVENT_GSP_INIT_DONE)
+        nv_init_done_res = rh->rpc_result;
     if (fn == NV_VGPU_MSG_EVENT_GSP_RUN_CPU_SEQUENCER) {
         struct gsp_run_cpu_seq_req *seq = (struct gsp_run_cpu_seq_req *)(slot + sizeof(*mh) + sizeof(*rh));
         nv_gsp_run_cpu_sequencer(seq);
@@ -2070,34 +2087,26 @@ void nvidia_turing_post_payload_init(void)
     si.gpu_phys_fb_addr = nv_bar1_pa;
     si.gpu_phys_inst_addr = nv_bar2_pa;
     si.nv_domain_bus_device_func = ((uint64_t)nv_pdev.bus << 8) | ((uint64_t)nv_pdev.slot << 3) | nv_pdev.func;
-    si.max_user_va = 0x100000000000ULL;
+    si.max_user_va = 0x00007FFFFFFFF000ULL; /* Exact Linux x86-64 TASK_SIZE */
     si.pci_config_mirror_base = 0x88000U;
     si.pci_config_mirror_size = 0x1000U;
-    si.fhb_bus_info.vendor_id = 0x8086;
-    si.fhb_bus_info.device_id = 0x9B54;
-    for (int i = 0; i < pci_count(); i++) {
-        const struct pci_info *p = pci_info_at(i);
-        if (p && p->dev.bus == 0 && p->dev.slot == 0 && p->dev.func == 0) {
-            si.fhb_bus_info.vendor_id = p->dev.vendor;
-            si.fhb_bus_info.device_id = p->dev.device;
-            break;
-        }
-    }
-    si.b_gpu_behind_bridge = (nv_pdev.bus != 0) ? 1U : 0U;
-    si.chipset_id_info = si.fhb_bus_info;
+    si.acpi_method_data.b_valid = 1U;
+    si.acpi_method_data.dod_method_data.status = 0xFFFFU;
+    si.acpi_method_data.jt_method_data.status = 0xFFFFU;
+    si.acpi_method_data.caps_method_data.status = 0xFFFFU;
     nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO, &si, sizeof(si));
 
-    /* Pack Nouveau's 3 required GSP-RM 535.113.01 registry DWORDs (including RMDevidCheckIgnore=1!) */
-    static const char *const reg_names[3] = {
-        "RMSecBusResetEnable", "RMForcePcieConfigSave", "RMDevidCheckIgnore"
+    /* Exact Nouveau r535_registry_entries (gsp/r535.c) */
+    static const char *const reg_names[2] = {
+        "RMSecBusResetEnable", "RMForcePcieConfigSave"
     };
     uint8_t reg_buf[256];
     memset(reg_buf, 0, sizeof(reg_buf));
     struct gsp_packed_registry_table *rt = (struct gsp_packed_registry_table *)reg_buf;
     struct gsp_packed_registry_entry *re = (struct gsp_packed_registry_entry *)(reg_buf + sizeof(*rt));
-    uint32_t str_off = (uint32_t)(sizeof(*rt) + 3U * sizeof(*re));
-    rt->num_entries = 3U;
-    for (uint32_t i = 0; i < 3U; i++) {
+    uint32_t str_off = (uint32_t)(sizeof(*rt) + 2U * sizeof(*re));
+    rt->num_entries = 2U;
+    for (uint32_t i = 0; i < 2U; i++) {
         uint32_t nlen = (uint32_t)strlen(reg_names[i]) + 1U;
         re[i].name_offset = str_off;
         re[i].type = 1U; /* REGISTRY_TABLE_ENTRY_TYPE_DWORD */
