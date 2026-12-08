@@ -334,10 +334,21 @@ static void nv_publish_proc(void)
     vfs_write_file("/proc/nv", buf, (size_t)len);
 }
 
+static void nv_dump_gsp_logs(void);
+
 void nvidia_proc_refresh(void)
 {
-    if (nv_present)
-        nv_publish_proc();
+    if (!nv_present)
+        return;
+    if (!nv_sim_mode && nv_bar0 && nv_rm_objects_ready) {
+        nv_diag_pgraph_st  = nv_rd32(0x400700U);
+        nv_diag_fe_esr     = nv_rd32(0x404000U);
+        nv_diag_fault_addr = ((uint64_t)nv_rd32(0x100E64U) << 32) | nv_rd32(0x100E60U);
+        nv_diag_fault_info = nv_rd32(0x100E70U);
+        nv_diag_fault_st   = nv_rd32(0x100E74U);
+        nv_dump_gsp_logs();
+    }
+    nv_publish_proc();
 }
 
 /* ---- Milestone 1: PCIe Power State D0 Wake ---- */
@@ -2840,24 +2851,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             return 0;
         }
         case 0x02: { /* NVIF_IOCTL_V0_NEW */
-            struct {
-                uint8_t  version, pad[6], route;
-                uint64_t token, object;
-                uint32_t handle;
-                int32_t  oclass;
-            } nw;
-            if (lx_ok(pay, sizeof(nw), false)) {
-                memcpy(&nw, (const void *)pay, sizeof(nw));
-                if (nv_sim_mode)
-                    kprintf("[nv-sim] nvif NEW oclass=0x%x obj=0x%llx handle=0x%x\n",
-                            (unsigned)nw.oclass, (unsigned long long)nw.object, nw.handle);
-                if (nv_rm_objects_ready && nv_channels[0].used &&
-                    (nw.oclass == 0x902D || nw.oclass == 0xA140 || nw.oclass == 0xC5C0 ||
-                     nw.oclass == (int32_t)nv_3d_class || nw.oclass == (int32_t)nv_copy_class)) {
-                    uint32_t h = nw.handle ? nw.handle : nv_next_obj_h++;
-                    nv_gsp_rm_alloc(nv_h_client, nv_channels[0].h_channel, h, (uint32_t)nw.oclass, NULL, 0);
-                }
-            }
+            /* Engine classes are already allocated on the channel in NOUVEAU_CHANNEL_ALLOC;
+             * do not send unawaited async RPCs here that can race or stall CMDQ/MSGQ. */
             return 0;
         }
         case 0x03: /* NVIF_IOCTL_V0_DEL */
@@ -2949,7 +2944,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         if (!arg || !lx_ok(arg, sizeof(req), false)) return -14;
         memcpy(&req, (const void *)arg, sizeof(req));
         nv_vmm_init();
-        uint32_t n = req.op_count > 64 ? 64 : req.op_count;
+        uint32_t n = req.op_count > 512 ? 512 : req.op_count;
         for (uint32_t k = 0; k < n; k++) {
             if (!req.op_ptr || !lx_ok(req.op_ptr + (uint64_t)k * sizeof(op), sizeof(op), false))
                 break;
@@ -2993,7 +2988,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 struct nv_channel *ch = &nv_channels[i];
                 if (ch->gpfifo_entries && ch->gpfifo_vram_off) {
                     volatile uint64_t *gp = (volatile uint64_t *)P2V(ch->gpfifo_vram_off);
-                    uint32_t np = ex.push_count > 64 ? 64 : ex.push_count;
+                    uint32_t np = ex.push_count > 512 ? 512 : ex.push_count;
                     for (uint32_t k = 0; k < np; k++) {
                         uint64_t gva = 0, len_dw = 0;
                         if (ex.push_ptr && lx_ok(ex.push_ptr + (uint64_t)k * sizeof(ep), sizeof(ep), false)) {
@@ -3160,7 +3155,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         /* Apply pushbuf relocs (NOUVEAU_GEM_RELOC_LOW / HIGH / OR) before BAR1 sync */
         if (pb.nr_relocs && pb.relocs && pb.buffers) {
             struct { uint32_t reloc_bo_index, reloc_bo_offset, bo_index, flags, data, vor, tor; } rl;
-            uint32_t nrel = pb.nr_relocs > 512 ? 512 : pb.nr_relocs;
+            uint32_t nrel = pb.nr_relocs > 4096 ? 4096 : pb.nr_relocs;
             for (uint32_t r = 0; r < nrel; r++) {
                 uint64_t rp = pb.relocs + (uint64_t)r * sizeof(rl);
                 if (!lx_ok(rp, sizeof(rl), false)) break;
@@ -3186,7 +3181,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             }
         }
         /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs (O(1) lookup) */
-        uint32_t nbufs = pb.nr_buffers > 512 ? 512 : pb.nr_buffers;
+        uint32_t nbufs = pb.nr_buffers > 1024 ? 1024 : pb.nr_buffers;
         for (uint32_t b = 0; b < nbufs; b++) {
             uint64_t bp = pb.buffers + (uint64_t)b * sizeof(bo_ent);
             if (!pb.buffers || !lx_ok(bp, sizeof(bo_ent), true))
@@ -3207,7 +3202,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         if (ch && ch->gpfifo_entries && ch->gpfifo_vram_off) {
             struct { uint32_t bo_index, pad; uint64_t offset, length; } push_ent;
             volatile uint64_t *gp = (volatile uint64_t *)P2V(ch->gpfifo_vram_off);
-            uint32_t npush = pb.nr_push > 32 ? 32 : pb.nr_push;
+            uint32_t npush = pb.nr_push > 512 ? 512 : pb.nr_push;
             for (uint32_t k = 0; k < npush; k++) {
                 uint64_t gva = 0, len_dw = 0;
                 if (pb.push && lx_ok(pb.push + (uint64_t)k * sizeof(push_ent), sizeof(push_ent), false)) {
@@ -3243,20 +3238,11 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             }
             nv_fence_seq++;
             nv_exec_submits++;
-            if (nv_exec_submits == 10ULL || nv_exec_submits == 200ULL) {
-                nv_diag_pgraph_st  = nv_rd32(0x400700U);
-                nv_diag_fe_esr     = nv_rd32(0x404000U);
-                nv_diag_fault_addr = ((uint64_t)nv_rd32(0x100E64U) << 32) | nv_rd32(0x100E60U);
-                nv_diag_fault_info = nv_rd32(0x100E70U);
-                nv_diag_fault_st   = nv_rd32(0x100E74U);
-                nv_publish_proc();
-                nv_dump_gsp_logs();
-            }
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
             if (nv_exported_cnt > 0) {
                 if (!nv_sim_mode && nv_rm_objects_ready && ch->userd_vram_off) {
-                    /* Bounded 8ms poll so RTX 2060 finishes rasterizing into Wayland SHM pages before composite */
-                    for (int w = 0; w < 8; w++) {
+                    /* Bounded 2ms poll so a stalled channel can never freeze the desktop */
+                    for (int w = 0; w < 2; w++) {
                         uint32_t gget = 0;
                         nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
                         if (gget == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
@@ -3357,12 +3343,6 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                                                    nv_3d_class, NULL, 0);
                         (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
                                                    nv_copy_class, NULL, 0);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_2d,
-                                                   0x902DU /* FERMI_TWOD_A */, NULL, 0);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_i2m,
-                                                   0xA140U /* KEPLER_INLINE_TO_MEMORY_B */, NULL, 0);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_compute,
-                                                   0xC5C0U /* TURING_COMPUTE_A */, NULL, 0);
                         nv_vmm_join_inst_vram(inst_vram);
                         nv_vmm_flush_tlb();
                     }
@@ -3388,9 +3368,6 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             for (int i = 0; i < NV_MAX_CHANNELS; i++) {
                 if (nv_channels[i].used && nv_channels[i].id == cid) {
                     if (nv_rm_objects_ready) {
-                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_compute);
-                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_i2m);
-                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_2d);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_copy);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_3d);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_channel);
