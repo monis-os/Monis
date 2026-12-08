@@ -75,10 +75,10 @@
 #define NV_PRISCV_RISCV_BCR_CTRL         (NV_PGSP_BASE + 0x1668U)
 #define NV_PRISCV_RISCV_BR_RETCODE       (NV_PGSP_BASE + 0x165CU)
 
-/* Usermode channel doorbell & PTIMER */
+/* Usermode channel doorbell & PTIMER (Turing vfn 0xB80000 + user 0x030000 + 0x90 = 0xBB0090; Ampere+ = 0xB90090) */
 #define NV_PTIMER_TIME_0                 0x009400U
 #define NV_PTIMER_TIME_1                 0x009410U
-#define NV_USERMODE_NOTIFY_CHANNEL       0x810090U
+#define NV_USERMODE_NOTIFY_CHANNEL       0xBB0090U
 
 /* NVIDIA GPU Engine Object Classes (Turing -> Ampere -> Ada -> Blackwell) */
 #define NV01_ROOT_CLIENT                 0x00000000U

@@ -2442,6 +2442,9 @@ void nvidia_turing_post_payload_init(void)
                     nv_rm_st_tok = nv_gsp_rm_control_sync(nv_h_client, h_ch, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN, &tok, sizeof(tok));
                     if (nv_rm_st_tok == 0U)
                         nv_last_work_token = tok.token;
+                    /* Exact tu102_fifo_init_pbdmas(): enable Turing usermode doorbell (0xB65000 bit 31) */
+                    if (nv_gen == NV_GEN_TURING)
+                        nv_wr32(0xB65000U, nv_rd32(0xB65000U) | 0x80000000U);
                     uint32_t *pb = (uint32_t *)P2V(pb_pa);
                     uint64_t fva = 0x0F000000ULL;
                     *nv_fence_va = 0U;
@@ -2452,7 +2455,7 @@ void nvidia_turing_post_payload_init(void)
                     pb[4] = 0x00000001U; /* OPERATION_RELEASE */
                     __asm__ volatile("clflush (%0)" :: "r"(pb) : "memory");
                     volatile uint64_t *gp = (volatile uint64_t *)P2V(gpfifo);
-                    gp[0] = (pb_gva & ~3ULL) | (5ULL << 42) | 0x200ULL;
+                    gp[0] = (pb_gva & ~3ULL) | (5ULL << 42); /* Exact NV906F_GP_ENTRY: VA[39:2] | len_dw<<42 */
                     __asm__ volatile("clflush (%0)" :: "r"((void *)gp) : "memory");
                     uint32_t gp_put_val = 1U;
                     nv_pramin_write(userd_vram + 0x8CU, &gp_put_val, 4U);
@@ -2825,7 +2828,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                             len_dw = ep.va_len >> 2;
                         }
                         uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
-                        gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
+                        gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42);
                         ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
                     }
                     if (ch->userd_vram_off) {
@@ -3041,7 +3044,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     }
                 }
                 uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
-                gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | 0x200ULL;
+                gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42);
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
             if (ch->userd_vram_off) {
