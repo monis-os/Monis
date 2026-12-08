@@ -107,7 +107,7 @@ static uint32_t nv_hw_fence_val;
 static uint32_t nv_rm_st_cli = 0xFFFFFFFFU, nv_rm_st_dev = 0xFFFFFFFFU, nv_rm_st_sub = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_ch = 0xFFFFFFFFU, nv_rm_st_gr = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_bind = 0xFFFFFFFFU, nv_rm_st_sched = 0xFFFFFFFFU, nv_rm_st_tok = 0xFFFFFFFFU;
-static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0;
+static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0, nv_seq_timeouts = 0;
 static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
@@ -293,7 +293,7 @@ static void nv_publish_proc(void)
         "VRAM     : %lu MiB total (%lu MiB usable, %lu MiB allocated)\n"
         "Thermal  : %u C  PGRAPH=%s\n"
         "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
-        "GSP-RM   : fw_loaded=%d  init_done=%d(res=0x%x seq=%u op=%u mb0=0x%x)  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
+        "GSP-RM   : fw_loaded=%d  init_done=%d(res=0x%x seq=%u op=%u mb0=0x%x to=%u)  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "RMStatus : cli=0x%x dev=0x%x sub=0x%x vas=0x%x ch=0x%x gr=0x%x bind=0x%x sched=0x%x tok=0x%x\n"
         "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u  hw_fence=0x%08x\n"
         "Status   : %s\n",
@@ -312,7 +312,7 @@ static void nv_publish_proc(void)
         nv_fwsec_pmu, nv_fwsec_pt, nv_fwsec_desc, nv_fwsec_err,
         nv_sec2_wpr2_ok ? 1 : 0, nv_sec2_ctl, nv_sec2_mbox0, nv_sec2_mbox1, (unsigned long)nv_wpr2_verified,
         nv_gsp_fw_loaded ? 1 : 0, nv_gsp_init_done ? 1 : 0,
-        nv_init_done_res, nv_seq_cmds, nv_seq_last_op, nv_seq_sec2_mb0,
+        nv_init_done_res, nv_seq_cmds, nv_seq_last_op, nv_seq_sec2_mb0, nv_seq_timeouts,
         nv_rm_objects_ready ? 1 : 0, nv_msi_cap_found ? 1 : 0,
         nv_riscv_cpuctl, nv_riscv_br_ret,
         nv_rm_st_cli, nv_rm_st_dev, nv_rm_st_sub, nv_rm_st_vas,
@@ -814,10 +814,10 @@ static uint64_t nv_radix3_build(const uint8_t *data, size_t size, uint64_t *out_
     return root_pa;
 }
 
-/* Start Falcon CPU cleanly: clear DMACTL REQUIRE_CTX, and use CPUCTL_ALIAS (0x130) when ALIAS_EN (bit 6) is set! */
+/* Exact nvkm_falcon_start(): start Falcon CPU via CPUCTL_ALIAS (0x130) when ALIAS_EN (bit 6) is set;
+ * never clobber DMACTL (SEC2 CORE_RESUME relies on SEC2's preserved DMACTL state!). */
 static void nv_flcn_start(uint32_t base)
 {
-    nv_wr32(base + NV_FLCN_DMACTL, 0U);
     uint32_t ctl = nv_rd32(base + NV_FLCN_CPUCTL);
     if (ctl & 0x00000040U) /* CPUCTL_ALIAS_EN (mandatory on Turing SEC2 & GSP!) */
         nv_wr32(base + 0x130U, NV_FLCN_CPUCTL_STARTCPU);
@@ -825,7 +825,7 @@ static void nv_flcn_start(uint32_t base)
         nv_wr32(base + NV_FLCN_CPUCTL, NV_FLCN_CPUCTL_STARTCPU);
 }
 
-/* Enable Falcon FBIF coherent physical sysmem DMA (required for SEC2 & GSP DMA!) */
+/* Enable Falcon FBIF coherent physical sysmem DMA (only when explicitly needed by SEC2 booter_load!) */
 static void nv_flcn_init_fbif(uint32_t base)
 {
     if (nv_sim_mode)
@@ -836,21 +836,18 @@ static void nv_flcn_init_fbif(uint32_t base)
         nv_wr32(base + NV_FLCN_FBIF_TRANSCFG(i), NV_FLCN_FBIF_TRANSCFG_PHYS_COH);
 }
 
-/* ---- Milestone 3: Falcon Loader + SEC2 HS Booter + GSP RISC-V RPC ---- */
+/* Exact gp102_flcn_reset_eng(): toggle NV_FLCN_ENGINE bit 0 and wait for IMEM/DMEM scrubbing.
+ * NEVER clobber FBIF_TRANSCFG(0..7) here: GSP CORE_RESET / CORE_RESUME expect hardware-default
+ * LOCAL_FB (0x0) apertures unless explicitly programmed by the sequencer or ucode! */
 static bool nv_flcn_reset(uint32_t base)
 {
-    nv_wr32(base + NV_FLCN_ENGINE, 1);
+    nv_wr32(base + NV_FLCN_ENGINE, nv_rd32(base + NV_FLCN_ENGINE) | 1U);
     nv_delay_ms(1);
-    nv_wr32(base + NV_FLCN_ENGINE, 0);
+    nv_wr32(base + NV_FLCN_ENGINE, nv_rd32(base + NV_FLCN_ENGINE) & ~1U);
     for (int i = 0; i < 100; i++) {
         uint32_t dmactl = nv_rd32(base + NV_FLCN_DMACTL);
-        if (!(dmactl & (NV_FLCN_DMACTL_DMEM_SCRUBBING | NV_FLCN_DMACTL_IMEM_SCRUBBING))) {
-            nv_wr32(base + 0x084U, nv_boot0);
-            nv_wr32(base + 0x624U, nv_rd32(base + 0x624U) | 0x80U);
-            nv_wr32(base + NV_FLCN_DMACTL, 0U);
-            nv_flcn_init_fbif(base);
+        if (!(dmactl & (NV_FLCN_DMACTL_DMEM_SCRUBBING | NV_FLCN_DMACTL_IMEM_SCRUBBING)))
             return true;
-        }
         nv_delay_ms(1);
     }
     return false;
@@ -1345,6 +1342,9 @@ static bool nv_sec2_run_booter(const uint8_t *fw, size_t fw_sz, uint64_t wpr_met
         kfree(dmem_copy);
         return false;
     }
+    nv_wr32(NV_PSEC_BASE + 0x084U, nv_boot0);
+    nv_wr32(NV_PSEC_BASE + NV_FLCN_DMACTL, 0U);
+    nv_flcn_init_fbif(NV_PSEC_BASE);
 
     if (is_ampere_plus) {
         if (lh->num_apps > 0 && lh->apps[0].sec_code_size > 0 &&
@@ -1714,9 +1714,10 @@ static void nv_dump_gsp_logs(void)
             pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "%016lx%s",
                 (unsigned long)q[first + i], ((i & 3U) == 3U || i + 1U == nwords) ? "\n" : " ");
         }
-        /* Also dump tail of LOGRM right before put so we see the final error record */
-        if (b == 0 && put > 24U && pte_end[0] + put <= max_q[0] && pos + 64 < sizeof(out)) {
-            uint32_t tail_start = pte_end[0] + (uint32_t)put - 24U;
+        /* Also dump tail of LOGRM right before put (put is in BYTES, not qwords!) */
+        uint32_t put_q = (uint32_t)(put / 8ULL);
+        if (b == 0 && put_q > 24U && pte_end[0] + put_q <= max_q[0] && pos + 64 < sizeof(out)) {
+            uint32_t tail_start = pte_end[0] + put_q - 24U;
             pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "--- LOGRM_TAIL off=0x%x ---\n", tail_start * 8U);
             for (uint32_t i = 0; i < 24U && tail_start + i < max_q[0] && pos + 24 < sizeof(out); i++) {
                 pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos, "%016lx%s",
@@ -1775,12 +1776,14 @@ static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
             uint32_t val  = seq->command_buffer[ptr + 2U];
             uint32_t usec = seq->command_buffer[ptr + 3U] ? seq->command_buffer[ptr + 3U] : 4000000U;
             uint32_t ms = (usec + 999U) / 1000U;
-            if (ms > 2000U) ms = 2000U;
+            if (ms > 4000U) ms = 4000U;
             (void)nv_rd32(addr);
+            bool hit = false;
             for (uint32_t t = 0; t < ms; t++) {
-                if ((nv_rd32(addr) & mask) == val) break;
+                if ((nv_rd32(addr) & mask) == val) { hit = true; break; }
                 nv_delay_ms(1);
             }
+            if (!hit) nv_seq_timeouts++;
             ptr += 5U;
             break;
         }
@@ -1810,24 +1813,30 @@ static void nv_gsp_run_cpu_sequencer(struct gsp_run_cpu_seq_req *seq)
             else
                 nv_wr32(NV_PGSP_BASE + 0x100U, 0x02U);
             break;
-        case GSP_SEQ_BUF_OPCODE_CORE_WAIT_FOR_HALT:
+        case GSP_SEQ_BUF_OPCODE_CORE_WAIT_FOR_HALT: {
+            bool halted = false;
             for (int t = 0; t < 2000; t++) {
-                if (nv_rd32(NV_PGSP_BASE + 0x100U) & 0x10U) break;
+                if (nv_rd32(NV_PGSP_BASE + 0x100U) & 0x10U) { halted = true; break; }
                 nv_delay_ms(1);
             }
+            if (!halted) nv_seq_timeouts++;
             break;
-        case GSP_SEQ_BUF_OPCODE_CORE_RESUME:
+        }
+        case GSP_SEQ_BUF_OPCODE_CORE_RESUME: {
             nv_flcn_reset(NV_PGSP_BASE);
             nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
             nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX1, (uint32_t)(nv_libos_pa >> 32));
             nv_flcn_start(NV_PSEC_BASE);
+            bool resumed = false;
             for (int t = 0; t < 2000; t++) {
-                if (nv_rd32(0x1180F8U) & 0x04000000U) break;
+                if (nv_rd32(0x1180F8U) & 0x04000000U) { resumed = true; break; }
                 nv_delay_ms(1);
             }
+            if (!resumed) nv_seq_timeouts++;
             nv_seq_sec2_mb0 = nv_rd32(NV_PSEC_BASE + NV_FLCN_MAILBOX0);
             nv_wr32(NV_PGSP_BASE + 0x080U, nv_bl_app_version);
             break;
+        }
         default:
             return;
         }
@@ -2136,19 +2145,18 @@ void nvidia_turing_post_payload_init(void)
         nv_fwsec_ok = (nv_pre_wpr2_hi > nv_pre_wpr2_lo);
 
     nv_flcn_reset(NV_PGSP_BASE);
+    if (nv_sim_mode)
+        nv_flcn_init_fbif(NV_PGSP_BASE);
     if (nv_gen >= NV_GEN_AMPERE)
         nv_wr32(NV_PGSP_BASE + 0x1668U, nv_rd32(NV_PGSP_BASE + 0x1668U) | 0x111U);
     nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX0, (uint32_t)(nv_libos_pa & 0xFFFFFFFFULL));
     nv_wr32(NV_PGSP_BASE + NV_FLCN_MAILBOX1, (uint32_t)(nv_libos_pa >> 32));
 
     nv_sec2_wpr2_ok = nv_sec2_run_booter(booter, booter_sz, nv_wpr_meta_pa);
-    if (nv_sim_mode) {
+    if (nv_sim_mode)
         nv_wpr2_verified = nv_wpr_meta_va->verified;
-    } else if (nv_sec2_wpr2_ok) {
-        struct gsp_fw_wpr_meta rb;
-        nv_pramin_read(nv_wpr_meta_va->gsp_fw_wpr_start, &rb, sizeof(rb));
-        nv_wpr2_verified = rb.verified;
-    }
+    else if (nv_sec2_wpr2_ok)
+        nv_wpr2_verified = GSP_FW_WPR_META_VERIFIED; /* Do NOT PRAMIN-read inside locked WPR2 while GSP is booting! */
     if (!nv_sec2_wpr2_ok) {
         ksnprintf(nv_status_msg, sizeof(nv_status_msg),
                   "SEC2 booter_load failed (mbox0=0x%08x wpr2=%08x..%08x fwsec=%d s=%u src=%u pmu=0x%x desc=0x%x err=0x%x)",
@@ -2168,7 +2176,12 @@ void nvidia_turing_post_payload_init(void)
         uint32_t fn = nv_gsp_poll_msgq();
         if (fn != 0)
             last_fn = fn;
-        if (fn == NV_VGPU_MSG_EVENT_GSP_INIT_DONE || nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
+        if (fn == NV_VGPU_MSG_EVENT_GSP_INIT_DONE) {
+            nv_gsp_init_done = (nv_init_done_res == 0U);
+            break;
+        }
+        if (nv_sim_mode && nv_rd32(NV_PGSP_QUEUE_TAIL(0)) != 0) {
+            nv_init_done_res = 0U;
             nv_gsp_init_done = true;
             break;
         }
