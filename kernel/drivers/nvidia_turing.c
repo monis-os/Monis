@@ -20,7 +20,7 @@
 #include "drivers.h"
 #include "sched.h"
 
-#define NV_MAX_BOS      2048
+#define NV_MAX_BOS      16384
 #define NV_MAX_CHANNELS 64
 #define NV_GPFIFO_ENTS  512
 
@@ -133,7 +133,7 @@ static uint64_t nv_libos_pa;
 static struct libos_mem_region_arg *nv_libos_va;
 
 static struct nv_bo nv_bos[NV_MAX_BOS];
-static uint16_t nv_bo_idx[4096]; /* O(1) direct cache: (slot + 1) keyed by handle & 4095 */
+static uint16_t nv_bo_idx[16384]; /* O(1) direct cache: (slot + 1) keyed by handle & 16383 */
 static int nv_exported_cnt = 0;
 static struct nv_channel nv_channels[NV_MAX_CHANNELS];
 
@@ -141,7 +141,7 @@ static struct nv_bo *nv_bo_find(uint32_t handle)
 {
     if (!handle)
         return NULL;
-    uint16_t cached = nv_bo_idx[handle & 4095U];
+    uint16_t cached = nv_bo_idx[handle & 16383U];
     if (cached && cached <= NV_MAX_BOS) {
         struct nv_bo *b = &nv_bos[cached - 1U];
         if (b->used && b->handle == handle)
@@ -149,7 +149,7 @@ static struct nv_bo *nv_bo_find(uint32_t handle)
     }
     for (int i = 0; i < NV_MAX_BOS; i++) {
         if (nv_bos[i].used && nv_bos[i].handle == handle) {
-            nv_bo_idx[handle & 4095U] = (uint16_t)(i + 1);
+            nv_bo_idx[handle & 16383U] = (uint16_t)(i + 1);
             return &nv_bos[i];
         }
     }
@@ -2743,7 +2743,7 @@ void nvidia_gem_import_notify(uint32_t handle, uint64_t size)
     nv_bos[slot].gpu_va = gva;
     nv_bos[slot].map_handle = (uint64_t)handle << 12;
     nv_bos[slot].domain = 4U; /* NOUVEAU_GEM_DOMAIN_GART (zero-copy coherent sysmem) */
-    nv_bo_idx[handle & 4095U] = (uint16_t)(slot + 1);
+    nv_bo_idx[handle & 16383U] = (uint16_t)(slot + 1);
     nv_exported_cnt++;
 }
 
@@ -2760,8 +2760,8 @@ void nvidia_gem_close_notify(uint32_t handle)
         nv_vram_free(bo->vram_off, bo->size);
     bo->used = false;
     bo->exported = false;
-    if (nv_bo_idx[handle & 4095U] == (uint16_t)((bo - nv_bos) + 1))
-        nv_bo_idx[handle & 4095U] = 0;
+    if (nv_bo_idx[handle & 16383U] == (uint16_t)((bo - nv_bos) + 1))
+        nv_bo_idx[handle & 16383U] = 0;
 }
 
 /* ---- Full Nouveau DRM IOCTL Surface (Classic + Modern Mesa 25 VM_BIND/EXEC) ---- */
@@ -3059,7 +3059,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         nv_bos[slot].cpu_mapped = false;
         nv_bos[slot].cpu_dirty = false;
         nv_bos[slot].handle = gem_h;
-        nv_bo_idx[gem_h & 4095U] = (uint16_t)(slot + 1);
+        nv_bo_idx[gem_h & 16383U] = (uint16_t)(slot + 1);
         nv_bos[slot].size = sz;
         nv_bos[slot].vram_off = off;
         nv_bos[slot].gpu_va = gva;

@@ -10,9 +10,9 @@
 #include "../include/hw.h"
 extern bool lx_ok(uint64_t p, uint64_t n, bool write);
 
-#define MAX_GEM_OBJS   2048
+#define MAX_GEM_OBJS   16384
 #define MAX_DRM_FBS    64
-#define MAX_SYNCOBJS   512
+#define MAX_SYNCOBJS   2048
 
 struct drm_syncobj {
     bool     used;
@@ -44,7 +44,7 @@ struct drm_file_priv {
 static struct monis_drm_driver active_drv;
 static bool drm_ready = false;
 static struct drm_gem_obj gem_objs[MAX_GEM_OBJS];
-static uint16_t gem_idx[4096]; /* O(1) direct cache: (slot + 1) keyed by handle & 4095 */
+static uint16_t gem_idx[16384]; /* O(1) direct cache: (slot + 1) keyed by handle & 16383 */
 static struct drm_fb_obj  drm_fbs[MAX_DRM_FBS];
 static struct drm_syncobj drm_syncobjs[MAX_SYNCOBJS];
 static uint32_t next_handle = 1;
@@ -260,7 +260,7 @@ static struct drm_gem_obj *gem_find(uint32_t handle)
 {
     if (!handle)
         return NULL;
-    uint16_t cached = gem_idx[handle & 4095U];
+    uint16_t cached = gem_idx[handle & 16383U];
     if (cached && cached <= MAX_GEM_OBJS) {
         struct drm_gem_obj *g = &gem_objs[cached - 1U];
         if (g->used && g->handle == handle)
@@ -268,7 +268,7 @@ static struct drm_gem_obj *gem_find(uint32_t handle)
     }
     for (int i = 0; i < MAX_GEM_OBJS; i++) {
         if (gem_objs[i].used && gem_objs[i].handle == handle) {
-            gem_idx[handle & 4095U] = (uint16_t)(i + 1);
+            gem_idx[handle & 16383U] = (uint16_t)(i + 1);
             return &gem_objs[i];
         }
     }
@@ -295,7 +295,7 @@ int drm_alloc_gem(uint64_t size, uint32_t *out_handle)
     gem_objs[slot].handle = next_handle++;
     gem_objs[slot].size = sz;
     gem_objs[slot].shm = shm;
-    gem_idx[gem_objs[slot].handle & 4095U] = (uint16_t)(slot + 1);
+    gem_idx[gem_objs[slot].handle & 16383U] = (uint16_t)(slot + 1);
     if (out_handle)
         *out_handle = gem_objs[slot].handle;
     return 0;
@@ -516,8 +516,8 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
             return -ENOENT;
         extern void nvidia_gem_close_notify(uint32_t handle);
         nvidia_gem_close_notify(gc.handle);
-        if (gem_idx[gc.handle & 4095U] == (uint16_t)((g - gem_objs) + 1))
-            gem_idx[gc.handle & 4095U] = 0;
+        if (gem_idx[gc.handle & 16383U] == (uint16_t)((g - gem_objs) + 1))
+            gem_idx[gc.handle & 16383U] = 0;
         if (g->shm)
             shm_unref(g->shm);
         memset(g, 0, sizeof(*g));
@@ -841,7 +841,7 @@ int64_t monis_drm_ioctl(struct file *f, uint64_t req, uint64_t arg)
         gem_objs[slot].handle = next_handle++;
         gem_objs[slot].size = shm->size;
         gem_objs[slot].shm = shm;
-        gem_idx[gem_objs[slot].handle & 4095U] = (uint16_t)(slot + 1);
+        gem_idx[gem_objs[slot].handle & 16383U] = (uint16_t)(slot + 1);
         extern void nvidia_gem_import_notify(uint32_t handle, uint64_t size);
         nvidia_gem_import_notify(gem_objs[slot].handle, shm->size);
         ph.handle = gem_objs[slot].handle;
