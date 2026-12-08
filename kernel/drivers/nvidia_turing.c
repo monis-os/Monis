@@ -108,6 +108,7 @@ static uint32_t nv_rm_st_cli = 0xFFFFFFFFU, nv_rm_st_dev = 0xFFFFFFFFU, nv_rm_st
 static uint32_t nv_rm_st_vas = 0xFFFFFFFFU, nv_rm_st_ch = 0xFFFFFFFFU, nv_rm_st_gr = 0xFFFFFFFFU;
 static uint32_t nv_rm_st_bind = 0xFFFFFFFFU, nv_rm_st_sched = 0xFFFFFFFFU, nv_rm_st_tok = 0xFFFFFFFFU;
 static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0, nv_seq_timeouts = 0;
+static uint32_t nv_bar1_blk_pre = 0, nv_bar1_blk_post = 0, nv_bar1_blk_now = 0;
 static uint64_t nv_irq_count;
 static uint32_t nv_riscv_cpuctl, nv_riscv_bcr, nv_riscv_br_ret;
 static uint32_t nv_pre_wpr2_lo, nv_pre_wpr2_hi;
@@ -1605,22 +1606,31 @@ static void nv_poll_irq_ack(void)
     }
 }
 
+/* Restore Turing+ BAR1 (0xB80F40) to UEFI GOP physical linear VRAM mode so the live framebuffer at BAR1 never freezes */
+static void nv_bar1_restore_physical(void)
+{
+    if (nv_sim_mode || !nv_bar0)
+        return;
+    nv_bar1_blk_post = nv_rd32(0xB80F40U);
+    nv_wr32(0xB80F40U, nv_bar1_blk_pre & ~0x80000000U);
+    for (int t = 0; t < 200; t++) {
+        if (!(nv_rd32(0xB80F50U) & 0x3U))
+            break;
+        nv_delay_ms(1);
+    }
+    nv_bar1_blk_now = nv_rd32(0xB80F40U);
+    if (fb_width() > 0 && fb_height() > 0)
+        fb_blit((struct rect){0, 0, fb_width(), fb_height()});
+}
+
 static void nv_gsp_init_rm_hierarchy(void)
 {
     if (!nv_gsp_init_done)
         return;
     nv_vmm_init();
-    /* Exact r535_gsp_postinit() sequence: acknowledge SWGEN0 (0x110004) + GET_GSP_STATIC_INFO (65) */
-    if (!nv_sim_mode && nv_bar0) {
+    /* Acknowledge SWGEN0 (0x110004) after GSP_INIT_DONE */
+    if (!nv_sim_mode && nv_bar0)
         nv_wr32(NV_PGSP_BASE + NV_FLCN_IRQSCLR, 0x00000040U);
-        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GET_GSP_STATIC_INFO, NULL, 0);
-        for (int w = 0; w < 200; w++) {
-            uint32_t fn = nv_gsp_poll_msgq();
-            if (fn == NV_VGPU_MSG_FUNCTION_GET_GSP_STATIC_INFO)
-                break;
-            nv_delay_ms(1);
-        }
-    }
     struct gsp_root_alloc_params root_p;
     memset(&root_p, 0, sizeof(root_p));
     root_p.h_client = nv_h_client;
@@ -1674,10 +1684,12 @@ static void nv_dump_gsp_logs(void)
         uint32_t ra = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + 0x1240U);
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
             "GSP REGS  : qhead=0x%08x qtail=0x%08x irqstat=0x%08x riscv_act=0x%08x\n"
+            "BAR1_BLK  : pre=0x%08x post=0x%08x now=0x%08x\n"
             "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n"
             "CMDQ_S0   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n"
             "CMDQ_S2   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n",
             qh, qt, is, ra,
+            nv_bar1_blk_pre, nv_bar1_blk_post, nv_bar1_blk_now,
             cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8],
             s0[8], s0[9], s0[10], s0[12], s0[13], s0[14], s0[15],
             s2[8], s2[9], s2[10], s2[12], s2[13], s2[14], s2[15]);
@@ -2137,6 +2149,9 @@ void nvidia_turing_post_payload_init(void)
     }
     __asm__ volatile("sfence" ::: "memory");
 
+    if (!nv_sim_mode && nv_bar0)
+        nv_bar1_blk_pre = nv_rd32(0xB80F40U);
+
     nv_pre_wpr2_lo = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_LO);
     nv_pre_wpr2_hi = nv_rd32(NV_PFB_PRI_MMU_WPR2_ADDR_HI);
     if (!nv_sim_mode && nv_pre_wpr2_hi == 0)
@@ -2201,19 +2216,35 @@ void nvidia_turing_post_payload_init(void)
     nv_dump_gsp_logs();
 
     if (nv_gsp_init_done) {
+        /* Immediately restore BAR1 physical linear mapping so UEFI GOP framebuffer at BAR1 stays live! */
+        nv_bar1_restore_physical();
         nv_gsp_init_rm_hierarchy();
+        nv_bar1_restore_physical();
         if (nv_fence_pa)
             nv_vmm_map_4k(0x0F000000ULL, nv_fence_pa, true);
         /* Boot-time 1-pushbuffer Turing GPU SEMAPHORE fence test (verifies real PGRAPH/GPFIFO execution) */
         if (nv_rm_objects_ready && !nv_sim_mode && nv_vmm_pd3_pa && nv_fence_pa) {
-            uint64_t inst_pa   = pmm_alloc_zero();
-            uint64_t userd     = pmm_alloc_zero();
-            uint64_t gpfifo    = pmm_alloc_zero();
-            uint64_t mthdbuf   = pmm_alloc_contig(5); /* 20 KiB fault method buffer */
-            uint64_t pb_pa     = pmm_alloc_zero();
-            if (inst_pa && userd && gpfifo && mthdbuf && pb_pa) {
-                memset(P2V(mthdbuf), 0, 5U * 4096U);
-                nv_vmm_join_inst(inst_pa);
+            /* Query exact fault method buffer size from GSP-RM (NV2080_CTRL_CMD_CE_GET_FAULT_METHOD_BUFFER_SIZE) */
+            struct { uint32_t size; } fmbs = { 0 };
+            uint32_t mthdbuf_sz = 5U * 4096U;
+            if (nv_gsp_rm_control_sync(nv_h_client, nv_h_subdevice, 0x20802A08U, &fmbs, sizeof(fmbs)) == 0U &&
+                fmbs.size >= 4096U && fmbs.size <= (1U << 20))
+                mthdbuf_sz = fmbs.size;
+            uint32_t mthdbuf_pages = (mthdbuf_sz + 4095U) / 4096U;
+            /* Exact r535_chan_ramfc_write(): instanceMem, userdMem, ramfcMem MUST be in ADDR_FBMEM (VRAM)! */
+            uint64_t inst_vram  = nv_vram_alloc(4096ULL, 4096ULL);
+            uint64_t userd_vram = nv_vram_alloc(4096ULL, 4096ULL);
+            uint64_t inst_tmp   = pmm_alloc_zero();
+            uint64_t gpfifo     = pmm_alloc_zero();
+            uint64_t mthdbuf    = pmm_alloc_contig(mthdbuf_pages);
+            uint64_t pb_pa      = pmm_alloc_zero();
+            if (inst_vram && userd_vram && inst_tmp && gpfifo && mthdbuf && pb_pa) {
+                memset(P2V(mthdbuf), 0, (size_t)mthdbuf_pages * 4096U);
+                nv_vmm_join_inst(inst_tmp);
+                nv_pramin_write(inst_vram, P2V(inst_tmp), 4096U);
+                memset(P2V(inst_tmp), 0, 4096U);
+                nv_pramin_write(userd_vram, P2V(inst_tmp), 4096U);
+                pmm_free(inst_tmp);
                 uint64_t gpfifo_gva = 0x0DF00000ULL;
                 uint64_t pb_gva     = 0x0DF10000ULL;
                 nv_vmm_map_4k(gpfifo_gva, gpfifo, true);
@@ -2228,23 +2259,23 @@ void nvidia_turing_post_payload_init(void)
                 cp.flags = (1U << 21) | (1U << 5); /* USERD_INDEX_PAGE_FIXED | PRIVILEGED */
                 cp.h_va_space = nv_h_vaspace;
                 cp.engine_type = 1U;  /* NV2080_ENGINE_TYPE_GRAPHICS */
-                cp.subdevice_id = 1U;
-                cp.instance_mem.base = inst_pa;
+                cp.subdevice_id = 0U; /* Exact r535_chan_ramfc_write() */
+                cp.instance_mem.base = inst_vram;
                 cp.instance_mem.size = 4096ULL;
-                cp.instance_mem.address_space = 1U; /* ADDR_SYSMEM */
-                cp.instance_mem.cache_attrib = 0U;  /* CACHED */
-                cp.userd_mem.base = userd;
+                cp.instance_mem.address_space = 2U; /* ADDR_FBMEM */
+                cp.instance_mem.cache_attrib = 1U;  /* UNCACHED */
+                cp.userd_mem.base = userd_vram;
                 cp.userd_mem.size = 0x200ULL;
-                cp.userd_mem.address_space = 1U;
-                cp.userd_mem.cache_attrib = 0U;
-                cp.ramfc_mem.base = inst_pa;
+                cp.userd_mem.address_space = 2U;    /* ADDR_FBMEM */
+                cp.userd_mem.cache_attrib = 1U;     /* UNCACHED */
+                cp.ramfc_mem.base = inst_vram;
                 cp.ramfc_mem.size = 0x200ULL;
-                cp.ramfc_mem.address_space = 1U;
-                cp.ramfc_mem.cache_attrib = 0U;
+                cp.ramfc_mem.address_space = 2U;    /* ADDR_FBMEM */
+                cp.ramfc_mem.cache_attrib = 1U;     /* UNCACHED */
                 cp.mthdbuf_mem.base = mthdbuf;
-                cp.mthdbuf_mem.size = 5ULL * 4096ULL;
-                cp.mthdbuf_mem.address_space = 1U;
-                cp.mthdbuf_mem.cache_attrib = 0U;
+                cp.mthdbuf_mem.size = mthdbuf_sz;
+                cp.mthdbuf_mem.address_space = 1U;  /* ADDR_SYSMEM */
+                cp.mthdbuf_mem.cache_attrib = 0U;   /* CACHED */
                 cp.internal_flags = 1U | (1U << 2) | (1U << 4); /* ADMIN | ERR_NONE | ECC_NONE */
                 nv_rm_st_ch = nv_gsp_rm_alloc_sync(nv_h_client, nv_h_device, h_ch, nv_gpfifo_class, &cp, sizeof(cp));
                 nv_rm_st_gr = nv_gsp_rm_alloc_sync(nv_h_client, h_ch, h_3d, nv_3d_class, NULL, 0);
@@ -2268,17 +2299,19 @@ void nvidia_turing_post_payload_init(void)
                 volatile uint64_t *gp = (volatile uint64_t *)P2V(gpfifo);
                 gp[0] = (pb_gva & ~3ULL) | (5ULL << 42) | 0x200ULL;
                 __asm__ volatile("clflush (%0)" :: "r"((void *)gp) : "memory");
-                volatile uint32_t *ud = (volatile uint32_t *)P2V(userd);
-                __asm__ volatile("sfence" ::: "memory");
-                ud[0x8C >> 2] = 1U;
+                uint32_t gp_put_val = 1U;
+                nv_pramin_write(userd_vram + 0x8CU, &gp_put_val, 4U);
                 nv_last_gp_put = 1U;
                 __asm__ volatile("sfence" ::: "memory");
                 nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, nv_last_work_token);
                 for (int w = 0; w < 50 && *nv_fence_va != 0x1337C0DEU; w++)
                     nv_delay_ms(1);
-                nv_last_gp_get = ud[0x88 >> 2];
+                uint32_t gp_get_val = 0U;
+                nv_pramin_read(userd_vram + 0x88U, &gp_get_val, 4U);
+                nv_last_gp_get = gp_get_val;
                 nv_hw_fence_val = *nv_fence_va;
             }
+            nv_bar1_restore_physical();
             nv_dump_gsp_logs();
         }
     }
