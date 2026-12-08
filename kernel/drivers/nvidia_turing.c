@@ -1557,6 +1557,46 @@ static uint32_t nv_gsp_rm_alloc_sync(uint32_t h_root, uint32_t h_parent, uint32_
     return 0xFFFFFF92U; /* -110 timeout */
 }
 
+static uint32_t nv_gsp_rm_free_sync(uint32_t h_root, uint32_t h_obj)
+{
+    if (!nv_gsp_init_done || !nv_msgq_va || !nv_cmdq_va)
+        return 0xFFFFFFFFU;
+    /* Exact 16-byte rpc_free_v03_00 (NVOS00_PARAMETERS): hRoot, hObjectParent=0, hObjectOld, status */
+    uint32_t req[4] = { h_root, 0U, h_obj, 0U };
+    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, req, sizeof(req));
+    if (nv_sim_mode)
+        return 0U;
+    for (int i = 0; i < 2000; i++) {
+        struct gsp_queue_tx_hdr *gsp_tx = (struct gsp_queue_tx_hdr *)nv_msgq_va;
+        struct gsp_queue_rx_hdr *cpu_rx = (struct gsp_queue_rx_hdr *)(nv_cmdq_va + 32);
+        __asm__ volatile("lfence" ::: "memory");
+        uint32_t wp = gsp_tx->write_ptr % (GSP_QUEUE_PAGES - 1U);
+        uint32_t rp = cpu_rx->read_ptr % (GSP_QUEUE_PAGES - 1U);
+        if (wp != rp) {
+            uint8_t *slot = nv_msgq_va + (1U + rp) * GSP_PAGE_SIZE;
+            struct gsp_msg_header *mh = (struct gsp_msg_header *)slot;
+            struct gsp_rpc_header *rh = (struct gsp_rpc_header *)(slot + sizeof(*mh));
+            if (rh->signature == GSP_MSG_HDR_MAGIC && rh->function == NV_VGPU_MSG_FUNCTION_FREE) {
+                uint32_t st = rh->rpc_result;
+                if (rh->length >= sizeof(*rh) + 16U) {
+                    const uint32_t *rep = (const uint32_t *)(slot + sizeof(*mh) + sizeof(*rh));
+                    if (rep[3] != 0U)
+                        st = rep[3];
+                }
+                uint32_t step = mh->elem_count ? mh->elem_count : 1U;
+                __asm__ volatile("sfence" ::: "memory");
+                cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+                __asm__ volatile("clflush (%0); sfence" :: "r"(cpu_rx) : "memory");
+                return st;
+            }
+            nv_gsp_poll_msgq();
+            continue;
+        }
+        nv_delay_ms(1);
+    }
+    return 0xFFFFFF92U;
+}
+
 static uint32_t nv_gsp_rm_control_sync(uint32_t h_client, uint32_t h_object, uint32_t cmd,
                                        void *params, uint32_t params_sz)
 {
@@ -2430,13 +2470,8 @@ void nvidia_turing_post_payload_init(void)
                 if (nv_rm_st_gch == 0U) {
                     nv_rm_st_gprom = nv_gr_promote_channel(h_gch, true);
                     nv_rm_st_g3d = nv_gsp_rm_alloc_sync(nv_h_client, h_gch, h_g3d, nv_3d_class, NULL, 0);
-                    uint32_t f_req[3] = { nv_h_client, h_gch, h_g3d };
-                    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
-                    f_req[1] = nv_h_device; f_req[2] = h_gch;
-                    nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
-                    nv_delay_ms(50);
-                    for (int d = 0; d < 16 && nv_gsp_poll_msgq() != 0; d++)
-                        ;
+                    (void)nv_gsp_rm_free_sync(nv_h_client, h_g3d);
+                    (void)nv_gsp_rm_free_sync(nv_h_client, h_gch);
                 }
                 nv_vram_free(golden_inst, 0x12000ULL);
             }
@@ -3259,12 +3294,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             for (int i = 0; i < NV_MAX_CHANNELS; i++) {
                 if (nv_channels[i].used && nv_channels[i].id == cid) {
                     if (nv_rm_objects_ready) {
-                        uint32_t f_req[3] = { nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy };
-                        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
-                        f_req[2] = nv_channels[i].h_3d;
-                        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
-                        f_req[1] = nv_h_device; f_req[2] = nv_channels[i].h_channel;
-                        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_FREE, f_req, sizeof(f_req));
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_copy);
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_3d);
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_channel);
                     }
                     if (nv_channels[i].userd_vram_off)
                         nv_vram_free(nv_channels[i].userd_vram_off, 4096);
