@@ -1423,6 +1423,8 @@ static void nv_gsp_send_rpc(uint32_t function, const void *payload, uint32_t pay
     rh->signature = GSP_MSG_HDR_MAGIC;
     rh->length = (uint32_t)(sizeof(*rh) + payload_len);
     rh->function = function;
+    rh->rpc_result = 0xFFFFFFFFU;
+    rh->rpc_result_private = 0xFFFFFFFFU;
     rh->sequence = 0U;
     if (payload && payload_len)
         memcpy(slot + sizeof(*mh) + sizeof(*rh), payload, payload_len);
@@ -1511,9 +1513,20 @@ static uint32_t nv_gsp_rm_alloc_sync(uint32_t h_root, uint32_t h_parent, uint32_
                 uint32_t step = mh->elem_count ? mh->elem_count : 1U;
                 __asm__ volatile("sfence" ::: "memory");
                 cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+                __asm__ volatile("clflush (%0); sfence" :: "r"(cpu_rx) : "memory");
                 if (obj == h_new)
-                    return st;
+                    return st ? st : rh->rpc_result;
                 continue;
+            }
+            if (rh->signature == GSP_MSG_HDR_MAGIC &&
+                rh->function == NV_VGPU_MSG_FUNCTION_GSP_RM_ALLOC &&
+                rh->rpc_result != 0U) {
+                uint32_t rr = rh->rpc_result;
+                uint32_t step = mh->elem_count ? mh->elem_count : 1U;
+                __asm__ volatile("sfence" ::: "memory");
+                cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+                __asm__ volatile("clflush (%0); sfence" :: "r"(cpu_rx) : "memory");
+                return 0xEE000000U | (rr & 0xFFFFFFU);
             }
             nv_gsp_poll_msgq();
             continue;
@@ -1555,9 +1568,20 @@ static uint32_t nv_gsp_rm_control_sync(uint32_t h_client, uint32_t h_object, uin
                 uint32_t step = mh->elem_count ? mh->elem_count : 1U;
                 __asm__ volatile("sfence" ::: "memory");
                 cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+                __asm__ volatile("clflush (%0); sfence" :: "r"(cpu_rx) : "memory");
                 if (rcmd == cmd)
-                    return st;
+                    return st ? st : rh->rpc_result;
                 continue;
+            }
+            if (rh->signature == GSP_MSG_HDR_MAGIC &&
+                rh->function == NV_VGPU_MSG_FUNCTION_GSP_RM_CONTROL &&
+                rh->rpc_result != 0U) {
+                uint32_t rr = rh->rpc_result;
+                uint32_t step = mh->elem_count ? mh->elem_count : 1U;
+                __asm__ volatile("sfence" ::: "memory");
+                cpu_rx->read_ptr = (rp + step) % (GSP_QUEUE_PAGES - 1U);
+                __asm__ volatile("clflush (%0); sfence" :: "r"(cpu_rx) : "memory");
+                return 0xEE000000U | (rr & 0xFFFFFFU);
             }
             nv_gsp_poll_msgq();
             continue;
@@ -1583,6 +1607,17 @@ static void nv_gsp_init_rm_hierarchy(void)
     if (!nv_gsp_init_done)
         return;
     nv_vmm_init();
+    /* Exact r535_gsp_postinit() sequence: acknowledge SWGEN0 (0x110004) + GET_GSP_STATIC_INFO (65) */
+    if (!nv_sim_mode && nv_bar0) {
+        nv_wr32(NV_PGSP_BASE + NV_FLCN_IRQSCLR, 0x00000040U);
+        nv_gsp_send_rpc(NV_VGPU_MSG_FUNCTION_GET_GSP_STATIC_INFO, NULL, 0);
+        for (int w = 0; w < 200; w++) {
+            uint32_t fn = nv_gsp_poll_msgq();
+            if (fn == NV_VGPU_MSG_FUNCTION_GET_GSP_STATIC_INFO)
+                break;
+            nv_delay_ms(1);
+        }
+    }
     struct gsp_root_alloc_params root_p;
     memset(&root_p, 0, sizeof(root_p));
     root_p.h_client = nv_h_client;
@@ -1626,20 +1661,37 @@ static void nv_dump_gsp_logs(void)
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
     pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
         "GSP MBOX0=0x%08x MBOX1=0x%08x\n", mb0, mb1);
-    if (nv_cmdq_va && pos + 200 < sizeof(out)) {
+    if (nv_cmdq_va && pos + 256 < sizeof(out)) {
         const uint32_t *cw = (const uint32_t *)nv_cmdq_va;
         const uint32_t *s0 = (const uint32_t *)(nv_cmdq_va + GSP_PAGE_SIZE);
+        const uint32_t *s2 = (const uint32_t *)(nv_cmdq_va + 3U * GSP_PAGE_SIZE);
+        uint32_t qh = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_QUEUE_HEAD(0));
+        uint32_t qt = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_QUEUE_TAIL(0));
+        uint32_t is = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_IRQSTAT);
+        uint32_t ra = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + 0x1240U);
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+            "GSP REGS  : qhead=0x%08x qtail=0x%08x irqstat=0x%08x riscv_act=0x%08x\n"
             "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n"
-            "CMDQ_S0   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n",
+            "CMDQ_S0   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n"
+            "CMDQ_S2   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n",
+            qh, qt, is, ra,
             cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8],
-            s0[8], s0[9], s0[10], s0[12], s0[13], s0[14], s0[15]);
+            s0[8], s0[9], s0[10], s0[12], s0[13], s0[14], s0[15],
+            s2[8], s2[9], s2[10], s2[12], s2[13], s2[14], s2[15]);
     }
-    if (nv_msgq_va && pos + 200 < sizeof(out)) {
+    if (nv_msgq_va && pos + 320 < sizeof(out)) {
         const uint32_t *mw = (const uint32_t *)nv_msgq_va;
         pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
             "MSGQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n",
             mw[0], mw[1], mw[2], mw[3], mw[4], mw[5], mw[6], mw[7], mw[8]);
+        for (uint32_t s = 0; s < 6U && pos + 80 < sizeof(out); s++) {
+            const uint32_t *ms = (const uint32_t *)(nv_msgq_va + (1U + s) * GSP_PAGE_SIZE);
+            if (ms[13] == GSP_MSG_HDR_MAGIC) {
+                pos += (size_t)ksnprintf(out + pos, sizeof(out) - pos,
+                    "MSGQ_S%u   : seq=%u ec=%u fn=0x%x len=%u res=0x%x resp=0x%x\n",
+                    s, ms[9], ms[10], ms[15], ms[14], ms[16], ms[17]);
+            }
+        }
     }
     const uint64_t pas[2] = { nv_logrm_pa, nv_loginit_pa };
     const char *tags[2] = { "LOGRM", "LOGINIT" };
@@ -1792,6 +1844,7 @@ static uint32_t nv_gsp_poll_msgq(void)
     uint32_t nrp = (rp + step) % (GSP_QUEUE_PAGES - 1U);
     __asm__ volatile("sfence" ::: "memory");
     cpu_rx->read_ptr = nrp;
+    __asm__ volatile("clflush (%0); sfence" :: "r"(cpu_rx) : "memory");
     (void)msg_rx;
     return fn;
 }
