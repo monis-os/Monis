@@ -111,6 +111,7 @@ static uint32_t nv_rm_st_gch = 0xFFFFFFFFU, nv_rm_st_gprom = 0xFFFFFFFFU, nv_rm_
 static uint32_t nv_diag_userd_put_rb = 0, nv_diag_pgraph_st = 0, nv_diag_fe_esr = 0, nv_diag_db_en = 0;
 static uint64_t nv_diag_inst_pdb = 0, nv_diag_fault_addr = 0;
 static uint32_t nv_diag_fault_info = 0, nv_diag_fault_st = 0;
+static uint32_t nv_mthdbuf_sz = 5U * 4096U;
 static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0, nv_seq_timeouts = 0;
 static uint32_t nv_bar1_blk_pre = 0, nv_bar1_blk_post = 0, nv_bar1_blk_now = 0;
 static uint64_t nv_irq_count;
@@ -2531,6 +2532,7 @@ void nvidia_turing_post_payload_init(void)
             if (nv_gsp_rm_control_sync(nv_h_client, nv_h_subdevice, 0x20802A08U, &fmbs, sizeof(fmbs)) == 0U &&
                 fmbs.size >= 4096U && fmbs.size <= (1U << 20))
                 mthdbuf_sz = fmbs.size;
+            nv_mthdbuf_sz = mthdbuf_sz;
             uint32_t mthdbuf_pages = (mthdbuf_sz + 4095U) / 4096U;
             uint64_t inst_vram  = nv_vram_alloc(4096ULL, 4096ULL);
             uint64_t userd_vram = nv_vram_alloc(4096ULL, 4096ULL);
@@ -2635,6 +2637,9 @@ void nvidia_turing_post_payload_init(void)
                     nv_diag_fault_addr = ((uint64_t)nv_rd32(0x100E64U) << 32) | nv_rd32(0x100E60U);
                     nv_diag_fault_info = nv_rd32(0x100E70U);
                     nv_diag_fault_st   = nv_rd32(0x100E74U);
+                    /* Free boot fence channel so USERD page 0 is cleanly released before Mesa channels allocate */
+                    (void)nv_gsp_rm_free_sync(nv_h_client, h_3d);
+                    (void)nv_gsp_rm_free_sync(nv_h_client, h_ch);
                 }
             }
             nv_bar1_restore_physical();
@@ -2993,11 +2998,13 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         }
                         uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                         gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42);
+                        __asm__ volatile("clflush (%0)" :: "r"((void *)&gp[put]) : "memory");
                         ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
                     }
                     if (ch->userd_vram_off) {
                         uint32_t gput = ch->gpfifo_put;
                         nv_pramin_write(ch->userd_vram_off + 0x8CU, &gput, 4U);
+                        (void)nv_rd32(NV_PBUS_BAR0_WINDOW);
                     }
                     if (nv_rm_objects_ready) {
                         __asm__ volatile("sfence" ::: "memory");
@@ -3209,11 +3216,13 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 }
                 uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                 gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42);
+                __asm__ volatile("clflush (%0)" :: "r"((void *)&gp[put]) : "memory");
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
             if (ch->userd_vram_off) {
                 uint32_t gput = ch->gpfifo_put;
                 nv_pramin_write(ch->userd_vram_off + 0x8CU, &gput, 4U);
+                (void)nv_rd32(NV_PBUS_BAR0_WINDOW);
                 nv_last_gp_put = ch->gpfifo_put;
             }
             if (nv_rm_objects_ready) {
@@ -3230,8 +3239,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             /* Sync any exported Wayland PRIME swapchain BO back from BAR1 VRAM into shm for presentation */
             if (nv_exported_cnt > 0) {
                 if (!nv_sim_mode && nv_rm_objects_ready && ch->userd_vram_off) {
-                    /* Bounded 2ms poll so a stalled channel can never freeze the desktop */
-                    for (int w = 0; w < 2; w++) {
+                    /* Bounded 8ms poll so RTX 2060 finishes rasterizing into Wayland SHM pages before composite */
+                    for (int w = 0; w < 8; w++) {
                         uint32_t gget = 0;
                         nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
                         if (gget == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
@@ -3273,9 +3282,10 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_channels[i].gpfifo_entries = NV_GPFIFO_ENTS;
                 nv_channels[i].work_submit_token = nv_channels[i].id;
                 if (nv_rm_objects_ready) {
+                    uint32_t mb_pages  = (nv_mthdbuf_sz + 4095U) / 4096U;
                     uint64_t inst_vram = nv_vram_alloc(4096ULL, 4096ULL);
                     uint64_t inst_tmp  = pmm_alloc_zero();
-                    uint64_t mthdbuf   = pmm_alloc_contig(5);
+                    uint64_t mthdbuf   = pmm_alloc_contig(mb_pages);
                     if (inst_vram && inst_tmp) {
                         nv_vmm_join_inst(inst_tmp);
                         nv_pramin_write(inst_vram, P2V(inst_tmp), 4096U);
@@ -3283,7 +3293,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         nv_pramin_write(userd, P2V(inst_tmp), 4096U);
                         pmm_free(inst_tmp);
                     }
-                    if (mthdbuf) memset(P2V(mthdbuf), 0, 5U * 4096U);
+                    if (mthdbuf) memset(P2V(mthdbuf), 0, (size_t)mb_pages * 4096U);
                     uint64_t gpfifo_gva = 0x0E000000ULL + (uint64_t)i * 0x10000ULL;
                     if (nv_vmm_pd3_pa) {
                         nv_vmm_map_4k(gpfifo_gva, gpfifo, true);
@@ -3293,7 +3303,8 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     memset(&cp, 0, sizeof(cp));
                     cp.gp_fifo_offset = gpfifo_gva;
                     cp.gp_fifo_entries = NV_GPFIFO_ENTS;
-                    cp.flags = (1U << 21); /* USERD_INDEX_PAGE_FIXED */
+                    /* Unique USERD page per channel (bits 20:12 = page, bit 21 = PAGE_FIXED) so channels never collide! */
+                    cp.flags = (1U << 21) | (((uint32_t)(i + 1) & 0x1FFU) << 12);
                     cp.h_va_space = nv_h_vaspace;
                     cp.engine_type = 1U;  /* NV2080_ENGINE_TYPE_GRAPHICS */
                     cp.subdevice_id = 0U;
@@ -3310,7 +3321,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     cp.ramfc_mem.address_space = 2U;
                     cp.ramfc_mem.cache_attrib = 1U;
                     cp.mthdbuf_mem.base = mthdbuf;
-                    cp.mthdbuf_mem.size = 5ULL * 4096ULL;
+                    cp.mthdbuf_mem.size = nv_mthdbuf_sz;
                     cp.mthdbuf_mem.address_space = 1U;
                     cp.mthdbuf_mem.cache_attrib = 0U;
                     cp.internal_flags = (1U << 2) | (1U << 4); /* USER | ERR_NONE | ECC_NONE */
