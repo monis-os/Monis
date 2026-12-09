@@ -2979,7 +2979,12 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         nv_vmm_flush_tlb();
                         nv_vm_bindings++;
                     } else {
-                        nv_vmm_map_range(op.addr, vbo->vram_off + op.bo_offset, sz, false);
+                        uint64_t pte_kind = ((vbo->tile_flags >> 8) & 0xFFU) ? (0x06ULL << 56) : 0ULL;
+                        uint64_t np = (sz + 4095ULL) / 4096ULL;
+                        for (uint64_t pg = 0; pg < np; pg++)
+                            nv_vmm_map_4k_flags(op.addr + pg * 4096ULL, vbo->vram_off + op.bo_offset + pg * 4096ULL, false, pte_kind);
+                        nv_vmm_flush_tlb();
+                        nv_vm_bindings++;
                     }
                 }
             } else if (op.op == 1 && op.range) { /* DRM_NOUVEAU_VM_BIND_OP_UNMAP */
@@ -3049,8 +3054,10 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             if (!nv_bos[i].used) { slot = i; break; }
         }
         if (slot < 0) return -28;
-        /* Use zero-copy coherent GART sysmem DMA mapped into GPU VMM (avoids unmapped BAR1 MMU faults) */
-        bool is_gart = true;
+        /* Tiled VRAM BOs (depth/Z and block-linear 3D render targets) MUST live in real VRAM:
+         * Turing 3D-Z ROP rejects kind=0x06 in SYSMEM (XID 13: 3D-Z SYSMEM KIND Violation)!
+         * Keep linear/GART/Wayland dmabuf BOs in zero-copy coherent SYSMEM. */
+        bool is_gart = !((req.domain & 2U) && (req.tile_flags != 0U || req.tile_mode != 0U));
         uint64_t off = is_gart ? 0ULL : nv_vram_alloc(sz, req.align ? req.align : 4096);
         if (!is_gart && !off) {
             if (req.domain & 4U) is_gart = true; /* Graceful GART fallback if VRAM is full */
@@ -3065,8 +3072,6 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, gva_align);
         nv_gpu_va_cursor = gva + sz;
         if (nv_vmm_pd3_pa) {
-            /* Turing 4K SYSMEM PTEs only allow kind 0x00 (PITCH) or 0x06 (GENERIC_MEMORY uncompressed);
-             * passing compressed kinds (0x07/0x08/0xFE) on 4K SYSMEM triggers an instant XID 31 MMU fault! */
             uint8_t raw_k = (uint8_t)((req.tile_flags >> 8) & 0xFFU);
             uint64_t pte_kind = (raw_k != 0U) ? (0x06ULL << 56) : 0ULL;
             if (is_gart) {
@@ -3078,7 +3083,11 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_vmm_flush_tlb();
                 nv_vm_bindings++;
             } else {
-                nv_vmm_map_range(gva, off, sz, false);
+                uint64_t np = sz >> 12;
+                for (uint64_t pg = 0; pg < np; pg++)
+                    nv_vmm_map_4k_flags(gva + pg * 4096ULL, off + pg * 4096ULL, false, pte_kind);
+                nv_vmm_flush_tlb();
+                nv_vm_bindings++;
             }
         }
         nv_bos[slot].used = true;
