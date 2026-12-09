@@ -340,6 +340,150 @@ static void nv_publish_proc(void)
 static void nv_dump_gsp_logs(void);
 static void nv_pramin_read(uint64_t vram_addr, void *dst_buf, size_t len);
 
+/* ---- GPFIFO push-segment instrumentation (diagnostic only, no behaviour change) ---- */
+struct nv_pushrec {
+    uint32_t seq, chid, token, put;
+    uint64_t gpraw, gva;
+    uint32_t len_dw, handle;
+    uint8_t  is_gart, oob, found, pad;
+    uint64_t bo_va, bo_size, off, lenraw;
+    uint32_t cpu[8], gpu[8];
+};
+static struct nv_pushrec nv_push_log[64];
+static uint32_t nv_push_seq;
+static bool     nv_pf_set;
+static uint32_t nv_pf_chid;
+static uint16_t nv_pf_mask;
+static uint8_t  nv_pf_n[16];
+static uint32_t nv_pf_dw[16][64];
+
+static void nv_push_record(const struct nv_channel *ch, uint32_t put, uint64_t gpraw, uint64_t gva,
+                           uint64_t len_dw, const struct nv_bo *bo, uint64_t off, uint64_t lenraw,
+                           bool allow_pf)
+{
+    struct nv_pushrec *r = &nv_push_log[nv_push_seq % 64U];
+    memset(r, 0, sizeof(*r));
+    r->chid = ch->id;
+    r->token = ch->work_submit_token;
+    r->put = put;
+    r->gpraw = gpraw;
+    r->gva = gva;
+    r->len_dw = (uint32_t)len_dw;
+    r->off = off;
+    r->lenraw = lenraw;
+    if (bo) {
+        r->found = 1;
+        r->handle = bo->handle;
+        r->is_gart = bo->is_gart ? 1 : 0;
+        r->bo_va = bo->gpu_va;
+        r->bo_size = bo->size;
+        if (off + lenraw > bo->size)
+            r->oob = 1;
+        if (off + 4U <= bo->size) {
+            uint64_t avail = bo->size - off;
+            size_t nb = avail < 32U ? (size_t)avail : 32U;
+            if (drm_gem_copy_out_off(bo->handle, off, r->cpu, nb) != 0)
+                memset(r->cpu, 0, sizeof(r->cpu));
+            if (bo->is_gart) {
+                for (size_t i = 0; i < nb / 4U; i++) {
+                    uint64_t o = off + i * 4U;
+                    uint64_t pa = drm_gem_page_pa(bo->handle, o >> 12);
+                    if (pa)
+                        r->gpu[i] = *(volatile uint32_t *)((uint8_t *)P2V(pa) + (o & 0xFFFU));
+                }
+            } else if (!nv_sim_mode && nv_bar0) {
+                nv_pramin_read(bo->vram_off + off, r->gpu, nb);
+            }
+        }
+        if (allow_pf) {
+            if (!nv_pf_set) { nv_pf_set = true; nv_pf_chid = ch->id; }
+            if (ch->id == nv_pf_chid && put < 16U && !(nv_pf_mask & (1U << put)) && off + 4U <= bo->size) {
+                uint64_t avail = bo->size - off;
+                uint64_t want = lenraw < 256U ? lenraw : 256U;
+                if (want > avail) want = avail;
+                if (drm_gem_copy_out_off(bo->handle, off, nv_pf_dw[put], (size_t)want) == 0)
+                    nv_pf_n[put] = (uint8_t)(want / 4U);
+                nv_pf_mask |= (uint16_t)(1U << put);
+            }
+        }
+    } else {
+        r->oob = 1;
+    }
+    r->seq = ++nv_push_seq;
+}
+
+static size_t nv_pb_decode(char *out, size_t pos, size_t cap, uint32_t gi)
+{
+    if (gi >= 16U || !(nv_pf_mask & (1U << gi)) || !nv_pf_n[gi]) {
+        return pos + (size_t)ksnprintf(out + pos, cap - pos, "PBDEC gp%u : nocap\n", gi);
+    }
+    const uint32_t *d = nv_pf_dw[gi];
+    uint32_t n = nv_pf_n[gi], i = 0, hdrs = 0;
+    pos += (size_t)ksnprintf(out + pos, cap - pos, "PBDEC gp%u n=%u :", gi, n);
+    while (i < n && hdrs < 24U && pos + 40 < cap) {
+        uint32_t w = d[i];
+        uint32_t op = w >> 29, cnt = (w >> 16) & 0x1FFFU, sc = (w >> 13) & 7U, m = (w & 0xFFFU) << 2;
+        if (op == 1U || op == 3U || op == 5U) {
+            uint32_t dat = (i + 1U < n) ? d[i + 1U] : 0U;
+            pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:%x x%u %x%s]", sc, m, cnt, dat,
+                                     (m == 0U && cnt) ? " !SETOBJ" : "");
+            i += 1U + cnt;
+        } else if (op == 4U) {
+            pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:%x i%x%s]", sc, m, cnt,
+                                     m == 0U ? " !SETOBJ" : "");
+            i += 1U;
+        } else {
+            pos += (size_t)ksnprintf(out + pos, cap - pos, " [raw %x]", w);
+            i += 1U;
+        }
+        hdrs++;
+    }
+    return pos + (size_t)ksnprintf(out + pos, cap - pos, "\n");
+}
+
+static size_t nv_push_dump(char *out, size_t pos, size_t cap)
+{
+    const struct nv_channel *ch = NULL;
+    for (int i = 0; i < NV_MAX_CHANNELS; i++)
+        if (nv_channels[i].used && nv_channels[i].work_submit_token == 8U) { ch = &nv_channels[i]; break; }
+    if (!ch && nv_pf_set)
+        for (int i = 0; i < NV_MAX_CHANNELS; i++)
+            if (nv_channels[i].used && nv_channels[i].id == nv_pf_chid) { ch = &nv_channels[i]; break; }
+    uint32_t gget = 0;
+    if (ch && ch->userd_vram_off && !nv_sim_mode && nv_bar0)
+        nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
+    for (uint32_t k = 0; k < 64U && pos + 330 < cap; k++) {
+        const struct nv_pushrec *r = &nv_push_log[(nv_push_seq + k) % 64U];
+        if (!r->seq) continue;
+        bool tail = r->seq + 4U > nv_push_seq;
+        uint32_t dd = (r->put + 512U - (gget & 511U)) & 511U;
+        bool win = ch && r->chid == ch->id && (dd <= 2U || dd >= 509U);
+        if (!tail && !win) continue;
+        pos += (size_t)ksnprintf(out + pos, cap - pos,
+            "PUSHLOG s%u c%u t%x p%u gp=%016lx va=%lx n=%u h=%u g%u o%u bova=%lx bosz=%lx off=%lx len=%lx "
+            "C:%x %x %x %x %x %x %x %x G:%x %x %x %x %x %x %x %x\n",
+            r->seq, r->chid, r->token, r->put, (unsigned long)r->gpraw, (unsigned long)r->gva, r->len_dw,
+            r->handle, r->is_gart, r->oob, (unsigned long)r->bo_va, (unsigned long)r->bo_size,
+            (unsigned long)r->off, (unsigned long)r->lenraw,
+            r->cpu[0], r->cpu[1], r->cpu[2], r->cpu[3], r->cpu[4], r->cpu[5], r->cpu[6], r->cpu[7],
+            r->gpu[0], r->gpu[1], r->gpu[2], r->gpu[3], r->gpu[4], r->gpu[5], r->gpu[6], r->gpu[7]);
+    }
+    if (ch && ch->gpfifo_vram_off && ch->gpfifo_entries && pos + 200 < cap) {
+        const volatile uint64_t *gp = (const volatile uint64_t *)P2V(ch->gpfifo_vram_off);
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "GPENT c%u get=%u :", ch->id, gget);
+        for (uint32_t j = 0; j < 4U; j++) {
+            uint32_t ix = (gget + ch->gpfifo_entries - 2U + j) % ch->gpfifo_entries;
+            pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u]=%016lx", ix, (unsigned long)gp[ix]);
+        }
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "\n");
+    }
+    if (ch && nv_pf_set && ch->id == nv_pf_chid && pos + 700 < cap) {
+        pos = nv_pb_decode(out, pos, cap, (gget + 511U) & 511U);
+        pos = nv_pb_decode(out, pos, cap, gget & 511U);
+    }
+    return pos;
+}
+
 void nvidia_proc_refresh(void)
 {
     if (!nv_present)
@@ -1819,7 +1963,7 @@ static void nv_gsp_init_rm_hierarchy(void)
 /* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
-    static char out[4096];
+    static char out[8192];
     size_t pos = 0;
     uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
@@ -1837,7 +1981,7 @@ static void nv_dump_gsp_logs(void)
             "GSP REGS  : qhead=0x%08x qtail=0x%08x irqstat=0x%08x riscv_act=0x%08x\n"
             "BAR1_BLK  : pre=0x%08x post=0x%08x now=0x%08x\n"
             "GOLDEN/HW : gch=0x%x gprom=0x%x g3d=0x%x | gr_st=0x%08x fe_esr=0x%08x db_en=0x%08x uput_rb=%u\n"
-            "CH_ENG    : 3d=0x%x ce=0x%x(i=%u) 2d=0x%x i2m=0x%x comp=0x%x | trap_a=0x%08x trap_d=0x%08x cls_err=0x%08x\n"
+            "CH_ENG    : 3d=0x%x ce=0x%x(i=%u) 2d=0x%x i2m=0x%x comp=0x%x | trap_a=0x%08x trap_d=0x%08x cls_err=0x%08x code=0x%x\n"
             "MMU/INST  : inst_pdb=0x%llx fault_va=0x%llx fault_info=0x%08x fault_st=0x%08x\n"
             "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n"
             "CMDQ_S0   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n"
@@ -1847,7 +1991,7 @@ static void nv_dump_gsp_logs(void)
             nv_rm_st_gch, nv_rm_st_gprom, nv_rm_st_g3d,
             nv_diag_pgraph_st, nv_diag_fe_esr, nv_diag_db_en, nv_diag_userd_put_rb,
             nv_diag_st_3d, nv_diag_st_copy, nv_diag_ce_inst, nv_diag_st_2d, nv_diag_st_i2m, nv_diag_st_comp,
-            nv_diag_trap_addr, nv_diag_trap_data, nv_diag_cls_err,
+            nv_diag_trap_addr, nv_diag_trap_data, nv_diag_cls_err, (nv_diag_cls_err >> 16) & 0xffffU,
             (unsigned long long)nv_diag_inst_pdb, (unsigned long long)nv_diag_fault_addr,
             nv_diag_fault_info, nv_diag_fault_st,
             cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8],
@@ -1880,6 +2024,8 @@ static void nv_dump_gsp_logs(void)
             }
         }
     }
+    if (!nv_sim_mode && nv_push_seq)
+        pos = nv_push_dump(out, pos, sizeof(out));
     const uint64_t pas[2] = { nv_logrm_pa, nv_loginit_pa };
     const char *tags[2] = { "LOGRM", "LOGINIT" };
     const uint32_t pte_end[2] = { 65U, 17U };
@@ -3045,6 +3191,15 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                         gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42);
                         __asm__ volatile("clflush (%0)" :: "r"((void *)&gp[put]) : "memory");
+                        {
+                            struct nv_bo *xb = NULL;
+                            for (int bi = 0; bi < NV_MAX_BOS; bi++) {
+                                if (nv_bos[bi].used && gva >= nv_bos[bi].gpu_va &&
+                                    gva < nv_bos[bi].gpu_va + nv_bos[bi].size) { xb = &nv_bos[bi]; break; }
+                            }
+                            nv_push_record(ch, put, gp[put], gva, len_dw, xb, xb ? gva - xb->gpu_va : 0,
+                                           (uint64_t)ep.va_len, false);
+                        }
                         ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
                     }
                     if (ch->userd_vram_off) {
@@ -3259,21 +3414,28 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             uint32_t npush = pb.nr_push > 512 ? 512 : pb.nr_push;
             for (uint32_t k = 0; k < npush; k++) {
                 uint64_t gva = 0, len_dw = 0;
+                struct nv_bo *rec_bo = NULL;
+                uint64_t rec_off = 0, rec_len = 0;
                 if (pb.push && lx_ok(pb.push + (uint64_t)k * sizeof(push_ent), sizeof(push_ent), false)) {
                     memcpy(&push_ent, (const void *)(pb.push + (uint64_t)k * sizeof(push_ent)), sizeof(push_ent));
                     len_dw = (push_ent.length & 0x7FFFFFULL) >> 2;
+                    rec_off = push_ent.offset;
+                    rec_len = push_ent.length;
                     if (pb.buffers && push_ent.bo_index < pb.nr_buffers &&
                         lx_ok(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent), sizeof(bo_ent), false)) {
                         memcpy(&bo_ent, (const void *)(pb.buffers + (uint64_t)push_ent.bo_index * sizeof(bo_ent)), sizeof(bo_ent));
                         struct nv_bo *pbo = nv_bo_find(bo_ent.handle);
-                        if (pbo)
+                        if (pbo) {
                             gva = pbo->gpu_va + push_ent.offset;
+                            rec_bo = pbo;
+                        }
                     }
                 }
                 uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                 uint64_t sync_bit = (push_ent.length & 0x00800000U) ? (1ULL << 63) : 0ULL;
                 gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | sync_bit;
                 __asm__ volatile("clflush (%0)" :: "r"((void *)&gp[put]) : "memory");
+                nv_push_record(ch, put, gp[put], gva, len_dw, rec_bo, rec_off, rec_len, true);
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
             if (ch->userd_vram_off) {
