@@ -116,6 +116,9 @@ static uint32_t nv_rm_st_gch = 0xFFFFFFFFU, nv_rm_st_gprom = 0xFFFFFFFFU, nv_rm_
 static uint32_t nv_diag_userd_put_rb = 0, nv_diag_pgraph_st = 0, nv_diag_fe_esr = 0, nv_diag_db_en = 0;
 static uint64_t nv_diag_inst_pdb = 0, nv_diag_fault_addr = 0;
 static uint32_t nv_diag_fault_info = 0, nv_diag_fault_st = 0;
+static uint32_t nv_diag_st_3d = 0xFFFFFFFFU, nv_diag_st_copy = 0xFFFFFFFFU, nv_diag_ce_inst = 0xFFFFFFFFU;
+static uint32_t nv_diag_st_2d = 0xFFFFFFFFU, nv_diag_st_i2m = 0xFFFFFFFFU, nv_diag_st_comp = 0xFFFFFFFFU;
+static uint32_t nv_diag_trap_addr = 0, nv_diag_trap_data = 0, nv_diag_cls_err = 0;
 static uint32_t nv_mthdbuf_sz = 5U * 4096U;
 static uint32_t nv_init_done_res = 0xFFFFFFFFU, nv_seq_cmds = 0, nv_seq_last_op = 0, nv_seq_sec2_mb0 = 0, nv_seq_timeouts = 0;
 static uint32_t nv_bar1_blk_pre = 0, nv_bar1_blk_post = 0, nv_bar1_blk_now = 0;
@@ -349,6 +352,9 @@ void nvidia_proc_refresh(void)
             nv_last_gp_put = nv_channels[0].gpfifo_put;
         }
         nv_diag_pgraph_st  = nv_rd32(0x400700U);
+        nv_diag_trap_addr  = nv_rd32(0x400704U);
+        nv_diag_trap_data  = nv_rd32(0x400708U);
+        nv_diag_cls_err    = nv_rd32(0x400110U);
         nv_diag_fe_esr     = nv_rd32(0x404000U);
         nv_diag_fault_addr = ((uint64_t)nv_rd32(0x100E64U) << 32) | nv_rd32(0x100E60U);
         nv_diag_fault_info = nv_rd32(0x100E70U);
@@ -1831,6 +1837,7 @@ static void nv_dump_gsp_logs(void)
             "GSP REGS  : qhead=0x%08x qtail=0x%08x irqstat=0x%08x riscv_act=0x%08x\n"
             "BAR1_BLK  : pre=0x%08x post=0x%08x now=0x%08x\n"
             "GOLDEN/HW : gch=0x%x gprom=0x%x g3d=0x%x | gr_st=0x%08x fe_esr=0x%08x db_en=0x%08x uput_rb=%u\n"
+            "CH_ENG    : 3d=0x%x ce=0x%x(i=%u) 2d=0x%x i2m=0x%x comp=0x%x | trap_a=0x%08x trap_d=0x%08x cls_err=0x%08x\n"
             "MMU/INST  : inst_pdb=0x%llx fault_va=0x%llx fault_info=0x%08x fault_st=0x%08x\n"
             "CMDQ[0..8]: %08x %08x %08x %08x %08x %08x %08x %08x | rx=%08x\n"
             "CMDQ_S0   : csum=%08x seq=%u ec=%u | ver=%08x sig=%08x len=%u fn=%u\n"
@@ -1839,6 +1846,8 @@ static void nv_dump_gsp_logs(void)
             nv_bar1_blk_pre, nv_bar1_blk_post, nv_bar1_blk_now,
             nv_rm_st_gch, nv_rm_st_gprom, nv_rm_st_g3d,
             nv_diag_pgraph_st, nv_diag_fe_esr, nv_diag_db_en, nv_diag_userd_put_rb,
+            nv_diag_st_3d, nv_diag_st_copy, nv_diag_ce_inst, nv_diag_st_2d, nv_diag_st_i2m, nv_diag_st_comp,
+            nv_diag_trap_addr, nv_diag_trap_data, nv_diag_cls_err,
             (unsigned long long)nv_diag_inst_pdb, (unsigned long long)nv_diag_fault_addr,
             nv_diag_fault_info, nv_diag_fault_st,
             cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], cw[7], cw[8],
@@ -3387,16 +3396,29 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         nv_vmm_join_inst_vram(inst_vram);
                         nv_vmm_flush_tlb();
                         (void)nv_gr_promote_channel(nv_channels[i].h_channel, false);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
-                                                   nv_3d_class, NULL, 0);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
-                                                   nv_copy_class, NULL, 0);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_2d,
-                                                   0x902DU /* FERMI_TWOD_A */, NULL, 0);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_i2m,
-                                                   0xA140U /* KEPLER_INLINE_TO_MEMORY_B */, NULL, 0);
-                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_compute,
-                                                   0xC5C0U /* TURING_COMPUTE_A */, NULL, 0);
+                        nv_diag_st_3d = nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_3d,
+                                                             nv_3d_class, NULL, 0);
+                        /* TURING_DMA_COPY_A (0xC5B5) requires NVB0B5_ALLOCATION_PARAMETERS (version=0: CE instance).
+                         * Try GRCE instances (3, 4, 2, 1, 0) until GSP-RM binds the copy engine sharing our GR runlist. */
+                        static const uint32_t ce_try[5] = { 3U, 4U, 2U, 1U, 0U };
+                        nv_diag_st_copy = 0xFFFFFFFFU;
+                        nv_diag_ce_inst = 0xFFFFFFFFU;
+                        for (int ci = 0; ci < 5; ci++) {
+                            struct { uint32_t version, engine_type; } ce_p = { 0U, ce_try[ci] };
+                            uint32_t st = nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel,
+                                                               nv_channels[i].h_copy, nv_copy_class, &ce_p, sizeof(ce_p));
+                            nv_diag_st_copy = st;
+                            if (st == 0U) {
+                                nv_diag_ce_inst = ce_try[ci];
+                                break;
+                            }
+                        }
+                        nv_diag_st_2d = nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_2d,
+                                                             0x902DU /* FERMI_TWOD_A */, NULL, 0);
+                        nv_diag_st_i2m = nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_i2m,
+                                                              0xA140U /* KEPLER_INLINE_TO_MEMORY_B */, NULL, 0);
+                        nv_diag_st_comp = nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_compute,
+                                                               0xC5C0U /* TURING_COMPUTE_A */, NULL, 0);
                         uint64_t pdb_chk = 0;
                         nv_pramin_read(inst_vram + 0x200U, &pdb_chk, 8U);
                         if ((pdb_chk & ~0xFFFULL) != nv_vmm_pd3_pa) {
