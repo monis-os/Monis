@@ -3061,10 +3061,14 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             if (off) nv_vram_free(off, sz);
             return -12;
         }
-        uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, 65536ULL);
+        uint64_t gva_align = (req.align > 65536ULL) ? req.align : 65536ULL;
+        uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, gva_align);
         nv_gpu_va_cursor = gva + sz;
         if (nv_vmm_pd3_pa) {
-            uint64_t pte_kind = ((uint64_t)((req.tile_flags >> 8) & 0xFFU)) << 56;
+            /* Turing 4K SYSMEM PTEs only allow kind 0x00 (PITCH) or 0x06 (GENERIC_MEMORY uncompressed);
+             * passing compressed kinds (0x07/0x08/0xFE) on 4K SYSMEM triggers an instant XID 31 MMU fault! */
+            uint8_t raw_k = (uint8_t)((req.tile_flags >> 8) & 0xFFU);
+            uint64_t pte_kind = (raw_k != 0U) ? (0x06ULL << 56) : 0ULL;
             if (is_gart) {
                 uint64_t np = sz >> 12;
                 for (uint64_t pg = 0; pg < np; pg++) {
