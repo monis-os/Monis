@@ -352,14 +352,71 @@ struct nv_pushrec {
 };
 static struct nv_pushrec nv_push_log[64];
 static uint32_t nv_push_seq;
-/* First 16 GP pushes (<=64 dwords each, CPU view) per channel slot, slots 0..7 */
+/* First 16 GP pushes (<=256 dwords each, CPU view) per channel slot, slots 0..7 */
+struct nv_bodesc {
+    bool     found, is_gart;
+    uint32_t handle, tile_mode, tile_flags, kind;
+    uint64_t va, bova, vram_off, size;
+};
 struct nv_pfcap {
     bool     set;
     uint32_t chid;
     uint16_t mask;
-    uint8_t  n[16];
-    uint32_t dw[16][64];
+    uint16_t n[16];
+    uint32_t dw[16][256];
+    uint32_t rt_hi, rt_lo, z_hi, z_lo;
+    struct nv_bodesc rt, zeta;
 };
+static uint64_t nv_turing_pte_kind(uint32_t tile_flags, bool is_gart);
+
+static void nv_bo_describe(uint64_t va, struct nv_bodesc *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->va = va;
+    for (int i = 0; i < NV_MAX_BOS; i++) {
+        const struct nv_bo *b = &nv_bos[i];
+        if (b->used && va >= b->gpu_va && va < b->gpu_va + b->size) {
+            o->found = true;
+            o->is_gart = b->is_gart;
+            o->handle = b->handle;
+            o->tile_mode = b->tile_mode;
+            o->tile_flags = b->tile_flags;
+            o->kind = (uint32_t)(nv_turing_pte_kind(b->tile_flags, b->is_gart) >> 56);
+            o->bova = b->gpu_va;
+            o->vram_off = b->vram_off;
+            o->size = b->size;
+            return;
+        }
+    }
+}
+
+/* Track RT0 (0x800/0x804) and ZETA (0xfe0/0xfe4) addresses written by a captured push */
+static void nv_pf_scan(struct nv_pfcap *pf, uint32_t gi)
+{
+    const uint32_t *d = pf->dw[gi];
+    uint32_t n = pf->n[gi], i = 0;
+    bool chg = false;
+    while (i < n) {
+        uint32_t w = d[i], op = w >> 29, cnt = (w >> 16) & 0x1FFFU, m = (w & 0xFFFU) << 2;
+        if (op == 1U || op == 3U || op == 5U) {
+            for (uint32_t k = 0; k < cnt && i + 1U + k < n; k++) {
+                uint32_t a = (op == 1U) ? m + 4U * k : (op == 5U ? m + (k ? 4U : 0U) : m);
+                uint32_t v = d[i + 1U + k];
+                if (a == 0x800U) { pf->rt_hi = v; chg = true; }
+                else if (a == 0x804U) { pf->rt_lo = v; chg = true; }
+                else if (a == 0xFE0U) { pf->z_hi = v; chg = true; }
+                else if (a == 0xFE4U) { pf->z_lo = v; chg = true; }
+            }
+            i += 1U + cnt;
+        } else {
+            i += 1U;
+        }
+    }
+    if (chg) {
+        nv_bo_describe(((uint64_t)pf->rt_hi << 32) | pf->rt_lo, &pf->rt);
+        nv_bo_describe(((uint64_t)pf->z_hi << 32) | pf->z_lo, &pf->zeta);
+    }
+}
 static struct nv_pfcap nv_pf[8];
 static uint32_t nv_ch_gget[NV_MAX_CHANNELS]; /* last GP_GET read per channel slot */
 static bool nv_ch_used_pb[NV_MAX_CHANNELS], nv_ch_used_ex[NV_MAX_CHANNELS];
@@ -472,10 +529,12 @@ static void nv_push_record(const struct nv_channel *ch, uint32_t put, uint64_t g
             if (!pf->set) { pf->set = true; pf->chid = ch->id; }
             if (!(pf->mask & (1U << put))) {
                 uint64_t avail = bo->size - off;
-                uint64_t want = lenraw < 256U ? lenraw : 256U;
+                uint64_t want = lenraw < 1024U ? lenraw : 1024U;
                 if (want > avail) want = avail;
-                if (drm_gem_copy_out_off(bo->handle, off, pf->dw[put], (size_t)want) == 0)
-                    pf->n[put] = (uint8_t)(want / 4U);
+                if (drm_gem_copy_out_off(bo->handle, off, pf->dw[put], (size_t)want) == 0) {
+                    pf->n[put] = (uint16_t)(want / 4U);
+                        nv_pf_scan(pf, put);
+                    }
                 pf->mask |= (uint16_t)(1U << put);
             }
         }
@@ -602,6 +661,28 @@ static size_t nv_push_dump(char *out, size_t pos, size_t cap)
         if (pf) {
             for (uint32_t g = 0; g < 12U && pos + 360 < cap; g++)
                 pos = nv_pb_decode(out, pos, cap, pf, g);
+            static const uint32_t rawg[4] = { 4U, 7U, 9U, 10U };
+            for (uint32_t q = 0; q < 4U; q++) {
+                uint32_t g = rawg[q];
+                if (!(pf->mask & (1U << g))) {
+                    pos += (size_t)ksnprintf(out + pos, cap - pos, "PBRAW gp%u : nocap\n", g);
+                    continue;
+                }
+                for (uint32_t o = 0; o < pf->n[g] && pos + 200 < cap; o += 16U) {
+                    pos += (size_t)ksnprintf(out + pos, cap - pos, "PBRAW gp%u :", g);
+                    for (uint32_t j = o; j < o + 16U && j < pf->n[g]; j++)
+                        pos += (size_t)ksnprintf(out + pos, cap - pos, " %08x", pf->dw[g][j]);
+                    pos += (size_t)ksnprintf(out + pos, cap - pos, "\n");
+                }
+            }
+            for (uint32_t q = 0; q < 2U && pos + 260 < cap; q++) {
+                const struct nv_bodesc *b = q ? &pf->zeta : &pf->rt;
+                pos += (size_t)ksnprintf(out + pos, cap - pos,
+                    "RTBO %s=%lx found=%u h=%u g=%u vram=%lx size=%lx bova=%lx tm=%x tf=%x kind=%x\n",
+                    q ? "zeta" : "rt0", (unsigned long)b->va, b->found, b->handle, b->is_gart,
+                    (unsigned long)b->vram_off, (unsigned long)b->size, (unsigned long)b->bova,
+                    b->tile_mode, b->tile_flags, b->kind);
+            }
         }
     }
     return pos;
@@ -2086,7 +2167,7 @@ static void nv_gsp_init_rm_hierarchy(void)
 /* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
-    static char out[16384];
+    static char out[32768];
     size_t pos = 0;
     uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
@@ -3948,4 +4029,14 @@ int nvidia_turing_init(void)
             nv_gpu_name, nv_chip_name, nv_arch_name, d->vendor, d->device, nv_chipset_id,
             (unsigned long)(nv_vram_bytes >> 20), w, h);
     return 0;
+}
+
+/* Raw GSP LibOS log buffers for persist (which: 0 = LOGRM 256 KiB, 1 = LOGINIT 64 KiB) */
+size_t nvidia_gsp_log_raw(int which, const void **out)
+{
+    uint64_t pa = which ? nv_loginit_pa : nv_logrm_pa;
+    if (!nv_present || nv_sim_mode || !pa)
+        return 0;
+    *out = P2V(pa);
+    return which ? 65536U : 262144U;
 }

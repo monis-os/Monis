@@ -51,7 +51,7 @@ void persist_mark_logs_dirty(void)
 static void persist_write_logs(void)
 {
     vfs_mkdir_p("/home/logs");
-    char *buf = kmalloc(32768);
+    char *buf = kmalloc(65536);
     if (!buf)
         return;
 
@@ -84,13 +84,21 @@ static void persist_write_logs(void)
     }
     struct file *nlf = vfs_open("/proc/nvlog", O_RDONLY, &nverr);
     if (nlf) {
-        if (nvpos + 2 < 32768) buf[nvpos++] = '\n';
-        ssize_t r = vfs_read(nlf, buf + nvpos, 32768 - nvpos);
+        if (nvpos + 2 < 65536) buf[nvpos++] = '\n';
+        ssize_t r = vfs_read(nlf, buf + nvpos, 65536 - nvpos);
         if (r > 0) nvpos += (size_t)r;
         file_close(nlf);
     }
     if (nvpos > 0)
         vfs_write_file("/home/logs/nvdiag.log", buf, nvpos);
+    {
+        extern size_t nvidia_gsp_log_raw(int which, const void **out);
+        const void *lp = NULL;
+        size_t ln = nvidia_gsp_log_raw(0, &lp);
+        if (ln) vfs_write_file("/home/logs/gsp_logrm.bin", lp, ln);
+        ln = nvidia_gsp_log_raw(1, &lp);
+        if (ln) vfs_write_file("/home/logs/gsp_loginit.bin", lp, ln);
+    }
 
     kfree(buf);
 }
