@@ -10,6 +10,7 @@
 #include "../linuxkpi/include/drm/drm_monis.h"
 #include "nvidia_gsp.h"
 #include "nvidia_ids.h"
+#include "nv_zpatch.h"
 #include "pci.h"
 #include "mm.h"
 #include "fs.h"
@@ -559,9 +560,9 @@ static void nv_push_record(const struct nv_channel *ch, uint32_t put, uint64_t g
  * The release uses the host NVC46F SEMAPHORE methods (verified on Tulpar by hw_fence) with WFI ENABLED
  * (no RELEASE_WFI_DIS), so it only fires once the engine has drained the preceding segment.
  * ---------------------------------------------------------------------------------------------- */
-#define NV_BIS_PUSHES    16U
+#define NV_BIS_PUSHES    48U
 #define NV_BIS_MAXDW     8192U
-#define NV_BIS_FENCE_CAP 400U
+#define NV_BIS_FENCE_CAP 1500U
 #define NV_BIS_SEM_OFF   0x100U
 #define NV_BIS_FENCE_GVA 0x0F000000ULL
 #define NV_BIS_PB_GVA    0x0DF11000ULL
@@ -595,8 +596,9 @@ struct nv_cerec {
     uint64_t in, out;
     struct nv_bodesc inb, outb;
 };
-static struct nv_clrrec nv_clr[8];
-static struct nv_cerec nv_cerecs[8];
+#define NV_CLR_KEEP 16U
+static struct nv_clrrec nv_clr[NV_CLR_KEEP];
+static struct nv_cerec nv_cerecs[NV_CLR_KEEP];
 static uint32_t nv_clr_total, nv_ce_total;
 static int nv_pend_clr[4], nv_pend_ce[4];
 static uint32_t nv_pend_nclr, nv_pend_nce;
@@ -614,8 +616,23 @@ static uint32_t nv_bis_fences, nv_bis_payload = 0xB15E0000U;
 static volatile int nv_bis_busy;
 static uint32_t nv_bis_buf[NV_BIS_MAXDW];
 
+/* Fermi-and-later PGRAPH rejects a pitch-linear colour target (RT0 tile_mode flag 0x1000) while a zeta
+ * target is enabled: CLEAR_BUFFERS with the depth bit raises DATA_ERROR (class error 0x12
+ * RT_LINEAR_WITH_ZETA, seen as 0x3 INVALID_OPERATION on Tulpar) and the channel hangs with XID 69.
+ * Mesa's window-system framebuffer is linear because the Monis compositor only advertises
+ * DRM_FORMAT_MOD_LINEAR.  That buffer never needs depth (Minecraft renders the world in its own tiled
+ * FBO), so while RT0 is linear we rewrite ZETA_ENABLE to 0 and strip depth/stencil bits from
+ * CLEAR_BUFFERS.  Only Mesa channel pushes via GEM_PUSHBUF are touched, never the boot channel. */
+static const bool nv_linear_rt_zeta_workaround = true;
+static struct nv_zp_state nv_zp[NV_MAX_CHANNELS];
+static uint32_t nv_zp_zeta_off, nv_zp_clear_masked, nv_zp_linear_seen, nv_zp_last_gp, nv_zp_oversize;
+#define NV_ZP_MAXDW 32768U
+static uint32_t nv_zp_buf[NV_ZP_MAXDW];
+static volatile int nv_zp_busy;
+
 static void nv_bis_open(uint32_t slot, uint32_t chid)
 {
+    if (slot < NV_MAX_CHANNELS) memset(&nv_zp[slot], 0, sizeof(nv_zp[slot]));
     if (slot >= NV_MAX_CHANNELS) return;
     if (nv_bis[slot].used && nv_bis[slot].npush)
         nv_bis_hist[nv_bis_nhist++ % 8U] = nv_bis[slot];
@@ -724,7 +741,7 @@ static void nv_bis_shadow_wr(struct nv_bisect *b, uint32_t push, uint32_t off, u
         else if (a == 0x300U) {
             b->sh_launch = v;
             if (nv_pend_nce < 4U) {
-                uint32_t slot = nv_ce_total < 8U ? nv_ce_total : 7U;
+                uint32_t slot = nv_ce_total < NV_CLR_KEEP ? nv_ce_total : NV_CLR_KEEP - 1U;
                 struct nv_cerec *c = &nv_cerecs[slot];
                 memset(c, 0, sizeof(*c));
                 c->used = true; c->res = 2U;
@@ -750,7 +767,7 @@ static void nv_bis_shadow_wr(struct nv_bisect *b, uint32_t push, uint32_t off, u
     else if (a == 0x121CU) b->sh_rtctl = v;
     else if (a == 0x1538U) b->sh_zen = v;
     else if (a == 0x19D0U && nv_pend_nclr < 4U) {
-        uint32_t slot = nv_clr_total < 8U ? nv_clr_total : 7U;
+        uint32_t slot = nv_clr_total < NV_CLR_KEEP ? nv_clr_total : NV_CLR_KEEP - 1U;
         struct nv_clrrec *c = &nv_clr[slot];
         memset(c, 0, sizeof(*c));
         c->used = true; c->res = 2U;
@@ -784,13 +801,13 @@ static void nv_bis_shadow_seg(struct nv_bisect *b, const uint32_t *d, uint32_t s
 static void nv_bis_finalize(uint8_t res)
 {
     for (uint32_t q = 0; q < nv_pend_nclr && q < 4U; q++) {
-        struct nv_clrrec *c = &nv_clr[nv_pend_clr[q] & 7];
+        struct nv_clrrec *c = &nv_clr[nv_pend_clr[q] % NV_CLR_KEEP];
         c->res = res;
         nv_bo_describe(c->rtva, &c->rtb);
         nv_bo_describe(c->zva, &c->zb);
     }
     for (uint32_t q = 0; q < nv_pend_nce && q < 4U; q++) {
-        struct nv_cerec *c = &nv_cerecs[nv_pend_ce[q] & 7];
+        struct nv_cerec *c = &nv_cerecs[nv_pend_ce[q] % NV_CLR_KEEP];
         c->res = res;
         nv_bo_describe(c->in, &c->inb);
         nv_bo_describe(c->out, &c->outb);
@@ -907,6 +924,30 @@ static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, ui
     return consumed;
 }
 
+static const char *nv_clserr_name(uint32_t v)
+{
+    switch (v & 0xFFFFU) {
+    case 0x03: return "INVALID_OPERATION";
+    case 0x04: return "INVALID_VALUE";
+    case 0x05: return "INVALID_ENUM";
+    case 0x08: return "INVALID_OBJECT";
+    case 0x09: return "READ_ONLY_OBJECT";
+    case 0x0a: return "SUPERVISOR_OBJECT";
+    case 0x0b: return "INVALID_ADDRESS_ALIGNMENT";
+    case 0x0c: return "INVALID_BITFIELD";
+    case 0x0d: return "BEGIN_END_ACTIVE";
+    case 0x10: return "RT_DOUBLE_BIND";
+    case 0x11: return "RT_TYPES_MISMATCH";
+    case 0x12: return "RT_LINEAR_WITH_ZETA";
+    case 0x16: return "ZETA_FORMAT_CSAA_MISMATCH";
+    case 0x17: return "RT_LINEAR_WITH_MSAA";
+    case 0x1a: return "RT_INVALID_ALIGNMENT";
+    case 0x21: return "Z_OUT_OF_BOUNDS";
+    case 0x23: return "XY_OUT_OF_BOUNDS";
+    default:   return "unknown";
+    }
+}
+
 static size_t nv_bis_dump_one(char *out, size_t pos, size_t cap, const struct nv_bisect *b)
 {
     if (!b->used || !b->npush || pos + 600 >= cap) return pos;
@@ -922,13 +963,13 @@ static size_t nv_bis_dump_one(char *out, size_t pos, size_t cap, const struct nv
         pos += (size_t)ksnprintf(out + pos, cap - pos, "%s%x", d ? " " : "", b->c_data[d]);
     pos += (size_t)ksnprintf(out + pos, cap - pos, "  gp=%u/%u pgraph=%08x fe_esr=%08x segs_ok=%u\n",
                              b->c_get, b->c_put, b->c_pg, b->c_fe, b->segs_ok);
-    if (pos + 400 < cap) {
+    if (pos + 460 < cap) {
         pos += (size_t)ksnprintf(out + pos, cap - pos,
             "BISECT_REG : chan=%u intr=%08x r108=%08x r10c=%08x clserr=%08x status=%08x trap_a=%08x "
-            "trap_d=%08x fe_esr=%08x fecs18=%08x gp_get=%u gp_put=%u rc_chk=%u rc_events=%u rc_last_w1=%x rc_last_xid=%u\n",
+            "trap_d=%08x fe_esr=%08x fecs18=%08x gp_get=%u gp_put=%u rc_chk=%u rc_events=%u rc_last_w1=%x rc_last_xid=%u clserr_name=%s\n",
             b->chid, b->c_regs[0], b->c_regs[1], b->c_regs[2], b->c_regs[3], b->c_regs[4], b->c_regs[5],
             b->c_regs[6], b->c_regs[7], b->c_regs[8], b->c_get, b->c_put,
-            b->c_rc_chk, b->c_rc_n, b->c_rc_w1, b->c_rc_xid);
+            b->c_rc_chk, b->c_rc_n, b->c_rc_w1, b->c_rc_xid, nv_clserr_name(b->c_regs[3]));
     }
     for (uint32_t q = 3U - b->p_n; q < 3U; q++) {
         uint32_t h = b->p_hdr[q];
@@ -950,7 +991,7 @@ static size_t nv_bis_bo_line(char *out, size_t pos, size_t cap, const char *tag,
 
 static size_t nv_bis_dump2(char *out, size_t pos, size_t cap)
 {
-    for (uint32_t i = 0; i < 8U && i < nv_clr_total + 0U; i++) {
+    for (uint32_t i = 0; i < NV_CLR_KEEP && i < nv_clr_total; i++) {
         const struct nv_clrrec *c = &nv_clr[i];
         if (!c->used || pos + 420 >= cap) continue;
         pos += (size_t)ksnprintf(out + pos, cap - pos,
@@ -961,8 +1002,8 @@ static size_t nv_bis_dump2(char *out, size_t pos, size_t cap)
         pos = nv_bis_bo_line(out, pos, cap, "zeta", &c->zb);
     }
     if (pos + 80 < cap)
-        pos += (size_t)ksnprintf(out + pos, cap - pos, "CLR_G : total=%u kept=8 (last slot rolls)\n", nv_clr_total);
-    for (uint32_t i = 0; i < 8U && i < nv_ce_total + 0U; i++) {
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "CLR_G : total=%u kept=%u (last slot rolls)\n", nv_clr_total, NV_CLR_KEEP);
+    for (uint32_t i = 0; i < NV_CLR_KEEP && i < nv_ce_total; i++) {
         const struct nv_cerec *c = &nv_cerecs[i];
         if (!c->used || pos + 420 >= cap) continue;
         pos += (size_t)ksnprintf(out + pos, cap - pos,
@@ -975,7 +1016,7 @@ static size_t nv_bis_dump2(char *out, size_t pos, size_t cap)
         pos = nv_bis_bo_line(out, pos, cap, "out", &c->outb);
     }
     if (pos + 80 < cap)
-        pos += (size_t)ksnprintf(out + pos, cap - pos, "CE_G : total=%u kept=8 (last slot rolls)\n", nv_ce_total);
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "CE_G : total=%u kept=%u (last slot rolls)\n", nv_ce_total, NV_CLR_KEEP);
     for (uint32_t q = 0; q < nv_craw_cnt && q < 2U; q++) {
         if (pos + 160 >= cap) break;
         pos += (size_t)ksnprintf(out + pos, cap - pos, "PBRAWC_H : chan=%u push=%u n=%u stored=%u\n",
@@ -992,6 +1033,11 @@ static size_t nv_bis_dump2(char *out, size_t pos, size_t cap)
 
 static size_t nv_bis_dump(char *out, size_t pos, size_t cap)
 {
+    if (pos + 160 < cap)
+        pos += (size_t)ksnprintf(out + pos, cap - pos,
+            "ZPATCH : zeta_off=%u clear_masked=%u rt0_linear_seen=%u last_push_gp=%u oversize=%u enabled=%u\n",
+            nv_zp_zeta_off, nv_zp_clear_masked, nv_zp_linear_seen, nv_zp_last_gp, nv_zp_oversize,
+            nv_linear_rt_zeta_workaround ? 1U : 0U);
     for (uint32_t i = 0; i < 8U; i++)
         pos = nv_bis_dump_one(out, pos, cap, &nv_bis_hist[i]);
     for (uint32_t i = 0; i < NV_MAX_CHANNELS; i++)
@@ -2626,7 +2672,7 @@ static void nv_gsp_init_rm_hierarchy(void)
 /* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
-    static char out[57344]; /* /proc/nv (<=4 KiB) + this must stay under persist.c's 65536 byte buffer */
+    static char out[90112]; /* /proc/nv (<=16 KiB read cap) + this must stay under persist.c's 131072 byte buffer */
     size_t pos = 0;
     uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
@@ -4062,6 +4108,39 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 struct nv_bo *rbo_ptr = nv_bo_find(rbo.handle);
                 if (rbo_ptr) rbo_ptr->cpu_dirty = true;
             }
+        }
+        /* Linear-RT + zeta workaround: patch the pushbuffers in place (after relocs, before BO sync/GP write) */
+        if (nv_linear_rt_zeta_workaround && ch && !nv_sim_mode && pb.push && pb.buffers && pb.nr_buffers &&
+            ch->gpfifo_entries && !__sync_lock_test_and_set(&nv_zp_busy, 1)) {
+            struct { uint32_t bo_index, pad; uint64_t offset, length; } zpe;
+            struct { uint64_t user_priv; uint32_t handle, rd, wd, vd, pv, pdm; uint64_t po; } zbe;
+            uint32_t zslot = (uint32_t)(ch - nv_channels);
+            uint32_t znp = pb.nr_push > 512 ? 512 : pb.nr_push;
+            for (uint32_t k = 0; k < znp && zslot < NV_MAX_CHANNELS; k++) {
+                uint64_t pp = pb.push + (uint64_t)k * sizeof(zpe);
+                if (!lx_ok(pp, sizeof(zpe), false)) break;
+                memcpy(&zpe, (const void *)pp, sizeof(zpe));
+                uint64_t zn = (zpe.length & 0x7FFFFFULL) >> 2;
+                uint64_t zbp = pb.buffers + (uint64_t)zpe.bo_index * sizeof(zbe);
+                if (zn == 0 || zpe.bo_index >= pb.nr_buffers || !lx_ok(zbp, sizeof(zbe), false)) continue;
+                if (zn > NV_ZP_MAXDW) { nv_zp_oversize++; continue; }
+                memcpy(&zbe, (const void *)zbp, sizeof(zbe));
+                struct nv_bo *zbo = nv_bo_find(zbe.handle);
+                if (!zbo || zpe.offset + zn * 4U > zbo->size) continue;
+                if (drm_gem_copy_out_off(zbo->handle, zpe.offset, nv_zp_buf, (size_t)zn * 4U) != 0) continue;
+                struct nv_zp_state *zs = &nv_zp[zslot];
+                uint32_t z0 = zs->zeta_off, c0 = zs->clear_masked, l0 = zs->rt0_linear_seen;
+                uint32_t zp = nv_zpatch_walk(nv_zp_buf, (uint32_t)zn, zs);
+                nv_zp_zeta_off += zs->zeta_off - z0;
+                nv_zp_clear_masked += zs->clear_masked - c0;
+                nv_zp_linear_seen += zs->rt0_linear_seen - l0;
+                if (zp) {
+                    if (drm_gem_copy_in_off(zbo->handle, zpe.offset, nv_zp_buf, (size_t)zn * 4U) == 0)
+                        zbo->cpu_dirty = true;
+                    nv_zp_last_gp = (ch->gpfifo_put + k) % ch->gpfifo_entries;
+                }
+            }
+            __sync_lock_release(&nv_zp_busy);
         }
         /* Sync all referenced BOs (shm -> BAR1 VRAM) and validate presumed GPU VAs (O(1) lookup) */
         uint32_t nbufs = pb.nr_buffers > 1024 ? 1024 : pb.nr_buffers;

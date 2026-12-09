@@ -51,7 +51,7 @@ void persist_mark_logs_dirty(void)
 static void persist_write_logs(void)
 {
     vfs_mkdir_p("/home/logs");
-    char *buf = kmalloc(65536);
+    char *buf = kmalloc(131072);
     if (!buf)
         return;
 
@@ -84,8 +84,8 @@ static void persist_write_logs(void)
     }
     struct file *nlf = vfs_open("/proc/nvlog", O_RDONLY, &nverr);
     if (nlf) {
-        if (nvpos + 2 < 65536) buf[nvpos++] = '\n';
-        ssize_t r = vfs_read(nlf, buf + nvpos, 65536 - nvpos);
+        if (nvpos + 2 < 131072) buf[nvpos++] = '\n';
+        ssize_t r = vfs_read(nlf, buf + nvpos, 131072 - nvpos);
         if (r > 0) nvpos += (size_t)r;
         file_close(nlf);
     }
