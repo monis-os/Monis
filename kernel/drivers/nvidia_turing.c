@@ -689,6 +689,22 @@ static void nv_vmm_flush_tlb(void)
     }
 }
 
+static uint64_t nv_turing_pte_kind(uint32_t tile_flags, bool is_gart)
+{
+    /* Exact Linux Nouveau tu102_mmu_kind[16]: maps compressed/uncompressed Turing kinds -> uncompressed HW kind */
+    static const uint8_t tu102_kind[16] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x06, 0x06, 0x02, 0x01, 0x03, 0x04, 0x05, 0x07,
+    };
+    uint8_t raw_k = (uint8_t)((tile_flags >> 8) & 0xFFU);
+    uint8_t k = (raw_k < 16U) ? tu102_kind[raw_k] : 0x00U;
+    if (k == 0x07U)
+        k = 0x00U;
+    if (is_gart && k != 0x00U)
+        k = 0x06U; /* Turing SYSMEM only permits 0x00 or 0x06 */
+    return ((uint64_t)k) << 56;
+}
+
 static void nv_vmm_unmap_range(uint64_t gpu_va, uint64_t size)
 {
     uint64_t npages = (size + 4095ULL) / 4096ULL;
@@ -2979,7 +2995,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         nv_vmm_flush_tlb();
                         nv_vm_bindings++;
                     } else {
-                        uint64_t pte_kind = ((vbo->tile_flags >> 8) & 0xFFU) ? (0x06ULL << 56) : 0ULL;
+                        uint64_t pte_kind = nv_turing_pte_kind(vbo->tile_flags, false);
                         uint64_t np = (sz + 4095ULL) / 4096ULL;
                         for (uint64_t pg = 0; pg < np; pg++)
                             nv_vmm_map_4k_flags(op.addr + pg * 4096ULL, vbo->vram_off + op.bo_offset + pg * 4096ULL, false, pte_kind);
@@ -3072,8 +3088,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
         uint64_t gva = ALIGN_UP(nv_gpu_va_cursor, gva_align);
         nv_gpu_va_cursor = gva + sz;
         if (nv_vmm_pd3_pa) {
-            uint8_t raw_k = (uint8_t)((req.tile_flags >> 8) & 0xFFU);
-            uint64_t pte_kind = (raw_k != 0U) ? (0x06ULL << 56) : 0ULL;
+            uint64_t pte_kind = nv_turing_pte_kind(req.tile_flags, is_gart);
             if (is_gart) {
                 uint64_t np = sz >> 12;
                 for (uint64_t pg = 0; pg < np; pg++) {
