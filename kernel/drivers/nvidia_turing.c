@@ -572,7 +572,38 @@ struct nv_bisect {
     uint32_t c_push, c_seg, c_off, c_hdr, c_nd, c_get, c_put, c_pg, c_fe;
     uint32_t c_data[16];
     uint32_t p_n, p_off[3], p_hdr[3], p_d0[3]; /* last 3 completed segments, oldest first */
+    /* shadow of the latest values written by the bisected pushes (all pushes, passing or not) */
+    uint32_t sh_rt[9], sh_z[5], sh_zen, sh_rtctl, sh_clip[2];
+    uint32_t sh_ce[8], sh_launch, sh_b708, sh_b70c[6];
+    /* culprit-time snapshot: INTR, 0x108, 0x10c, CLASS_ERR, STATUS, TRAP_A, TRAP_D, FE_ESR, 0x409c18 */
+    uint32_t c_regs[9];
+    uint32_t c_rc_n, c_rc_w1, c_rc_xid, c_rc_chk; /* RC_EV events visible in the MSGQ at timeout */
 };
+
+/* One record per CLEAR_BUFFERS / CE launch seen by the bisect (static: survives channel free) */
+struct nv_clrrec {
+    bool used;
+    uint8_t res; /* 0 ok, 1 HANG, 2 pending */
+    uint32_t chid, push, off, val, w, h, fmt, tm, zfmt, ztm;
+    uint64_t rtva, zva;
+    struct nv_bodesc rtb, zb;
+};
+struct nv_cerec {
+    bool used;
+    uint8_t res;
+    uint32_t chid, push, off, pin, pout, len, lines, launch, blk[3], b708;
+    uint64_t in, out;
+    struct nv_bodesc inb, outb;
+};
+static struct nv_clrrec nv_clr[8];
+static struct nv_cerec nv_cerecs[8];
+static uint32_t nv_clr_total, nv_ce_total;
+static int nv_pend_clr[4], nv_pend_ce[4];
+static uint32_t nv_pend_nclr, nv_pend_nce;
+/* Raw CPU view of up to two culprit pushes */
+static uint32_t nv_craw[2][256];
+static uint32_t nv_craw_n[2], nv_craw_tot[2], nv_craw_chid[2], nv_craw_push[2];
+static uint32_t nv_craw_cnt;
 static struct nv_bisect nv_bis[NV_MAX_CHANNELS];
 static struct nv_bisect nv_bis_hist[8];
 static uint32_t nv_bis_nhist;
@@ -682,6 +713,111 @@ static bool nv_bis_wait_sem(uint32_t payload)
     return *sem == payload;
 }
 
+/* Apply one method write (subchannel, byte address, value) to the shadow; create CLR / CE records */
+static void nv_bis_shadow_wr(struct nv_bisect *b, uint32_t push, uint32_t off, uint32_t sc, uint32_t a, uint32_t v)
+{
+    a &= ~3U;
+    if (sc == 4U) {
+        if (a >= 0x400U && a <= 0x41CU) b->sh_ce[(a - 0x400U) >> 2] = v;
+        else if (a == 0x708U) b->sh_b708 = v;
+        else if (a >= 0x70CU && a <= 0x720U) b->sh_b70c[(a - 0x70CU) >> 2] = v;
+        else if (a == 0x300U) {
+            b->sh_launch = v;
+            if (nv_pend_nce < 4U) {
+                uint32_t slot = nv_ce_total < 8U ? nv_ce_total : 7U;
+                struct nv_cerec *c = &nv_cerecs[slot];
+                memset(c, 0, sizeof(*c));
+                c->used = true; c->res = 2U;
+                c->chid = b->chid; c->push = push; c->off = off;
+                c->in = ((uint64_t)b->sh_ce[0] << 32) | b->sh_ce[1];
+                c->out = ((uint64_t)b->sh_ce[2] << 32) | b->sh_ce[3];
+                c->pin = b->sh_ce[4]; c->pout = b->sh_ce[5];
+                c->len = b->sh_ce[6]; c->lines = b->sh_ce[7];
+                c->launch = v;
+                c->blk[0] = b->sh_b70c[0]; c->blk[1] = b->sh_b70c[1]; c->blk[2] = b->sh_b70c[2];
+                c->b708 = b->sh_b708;
+                nv_ce_total++;
+                nv_pend_ce[nv_pend_nce++] = (int)slot;
+            }
+        }
+        return;
+    }
+    if (sc != 0U) return;
+    if (a >= 0x800U && a <= 0x820U) b->sh_rt[(a - 0x800U) >> 2] = v;
+    else if (a >= 0xFE0U && a <= 0xFF0U) b->sh_z[(a - 0xFE0U) >> 2] = v;
+    else if (a == 0xFF4U) b->sh_clip[0] = v;
+    else if (a == 0xFF8U) b->sh_clip[1] = v;
+    else if (a == 0x121CU) b->sh_rtctl = v;
+    else if (a == 0x1538U) b->sh_zen = v;
+    else if (a == 0x19D0U && nv_pend_nclr < 4U) {
+        uint32_t slot = nv_clr_total < 8U ? nv_clr_total : 7U;
+        struct nv_clrrec *c = &nv_clr[slot];
+        memset(c, 0, sizeof(*c));
+        c->used = true; c->res = 2U;
+        c->chid = b->chid; c->push = push; c->off = off; c->val = v;
+        c->rtva = ((uint64_t)b->sh_rt[0] << 32) | b->sh_rt[1];
+        c->w = b->sh_rt[2]; c->h = b->sh_rt[3]; c->fmt = b->sh_rt[4]; c->tm = b->sh_rt[5];
+        c->zva = ((uint64_t)b->sh_z[0] << 32) | b->sh_z[1];
+        c->zfmt = b->sh_z[2]; c->ztm = b->sh_z[3];
+        nv_clr_total++;
+        nv_pend_clr[nv_pend_nclr++] = (int)slot;
+    }
+}
+
+/* Walk one segment (a single method header plus its data); d points at the header, sl dwords valid */
+static void nv_bis_shadow_seg(struct nv_bisect *b, const uint32_t *d, uint32_t sl, uint32_t push, uint32_t off)
+{
+    uint32_t w = d[0], op = w >> 29, cnt = (w >> 16) & 0x1FFFU, sc = (w >> 13) & 7U, m = (w & 0xFFFU) << 2;
+    nv_pend_nclr = 0;
+    nv_pend_nce = 0;
+    if (op == 4U) {
+        nv_bis_shadow_wr(b, push, off, sc, m, cnt); /* IMMD: 13-bit data lives in the count field */
+    } else if (op == 1U || op == 3U || op == 5U) {
+        for (uint32_t k = 0; k < cnt && 1U + k < sl; k++) {
+            uint32_t a = (op == 1U) ? m + 4U * k : (op == 5U ? m + (k ? 4U : 0U) : m);
+            nv_bis_shadow_wr(b, push, off + 1U + k, sc, a, d[1U + k]);
+        }
+    }
+}
+
+/* After the fence wait: resolve BO lookups for the records created by this segment and set their result */
+static void nv_bis_finalize(uint8_t res)
+{
+    for (uint32_t q = 0; q < nv_pend_nclr && q < 4U; q++) {
+        struct nv_clrrec *c = &nv_clr[nv_pend_clr[q] & 7];
+        c->res = res;
+        nv_bo_describe(c->rtva, &c->rtb);
+        nv_bo_describe(c->zva, &c->zb);
+    }
+    for (uint32_t q = 0; q < nv_pend_nce && q < 4U; q++) {
+        struct nv_cerec *c = &nv_cerecs[nv_pend_ce[q] & 7];
+        c->res = res;
+        nv_bo_describe(c->in, &c->inb);
+        nv_bo_describe(c->out, &c->outb);
+    }
+    nv_pend_nclr = 0;
+    nv_pend_nce = 0;
+}
+
+/* Read-only look at the last 10 MSGQ slots (does not consume anything): count RC events */
+static void nv_bis_rc_scan(struct nv_bisect *b)
+{
+    b->c_rc_chk = 0;
+    if (!nv_msgq_va) return;
+    b->c_rc_chk = 1;
+    const uint32_t *mw = (const uint32_t *)nv_msgq_va;
+    uint32_t mwp = mw[4] % (GSP_QUEUE_PAGES - 1U);
+    uint32_t start_s = (mwp > 10U) ? (mwp - 10U) : 0U;
+    for (uint32_t s = start_s; s < mwp; s++) {
+        const uint32_t *ms = (const uint32_t *)(nv_msgq_va + (1U + s) * GSP_PAGE_SIZE);
+        if (ms[13] == GSP_MSG_HDR_MAGIC && ms[15] == 0x1004U) {
+            b->c_rc_n++;
+            b->c_rc_w1 = ms[21];
+            b->c_rc_xid = ms[22];
+        }
+    }
+}
+
 /* Returns the number of dwords of this push entry that were handled here (submitted + fenced, or
  * abandoned after a culprit).  The caller submits any remainder through the normal path. */
 static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, uint64_t off, uint64_t gva,
@@ -728,9 +864,23 @@ static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, ui
         nv_gp_put_entry(ch, ((NV_BIS_PB_GVA + (uint64_t)(payload & 63U) * 64ULL) & ~3ULL) | (5ULL << 42));
         nv_gp_kick(ch);
         nv_bis_fences++;
+        nv_bis_shadow_seg(b, &nv_bis_buf[i], sl, pidx, i); /* CPU-only, overlaps with the GPU running the segment */
         if (!nv_bis_wait_sem(payload)) {
             b->culprit = true;
             b->done = true;
+            if (nv_craw_cnt < 2U) {
+                uint32_t ci = nv_craw_cnt++;
+                uint32_t cn = n > 256U ? 256U : n;
+                for (uint32_t d = 0; d < cn; d++) nv_craw[ci][d] = nv_bis_buf[d];
+                nv_craw_n[ci] = cn; nv_craw_tot[ci] = n; nv_craw_chid[ci] = b->chid; nv_craw_push[ci] = pidx;
+            }
+            {
+                static const uint32_t regs[9] = { 0x400100U, 0x400108U, 0x40010CU, 0x400110U, 0x400700U,
+                                                  0x400704U, 0x400708U, 0x404000U, 0x409C18U };
+                for (uint32_t r = 0; r < 9U; r++) b->c_regs[r] = nv_rd32(regs[r]);
+                nv_bis_rc_scan(b);
+                nv_bis_finalize(1U);
+            }
             b->c_push = pidx; b->c_seg = seg; b->c_off = i; b->c_hdr = w;
             b->c_nd = (op == 4U) ? 0U : (sl - 1U > 16U ? 16U : sl - 1U);
             for (uint32_t d = 0; d < b->c_nd; d++) b->c_data[d] = nv_bis_buf[i + 1U + d];
@@ -741,6 +891,7 @@ static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, ui
             abandoned = true;
             break;
         }
+        nv_bis_finalize(0U);
         b->segs_ok++;
         b->p_off[0] = b->p_off[1]; b->p_hdr[0] = b->p_hdr[1]; b->p_d0[0] = b->p_d0[1];
         b->p_off[1] = b->p_off[2]; b->p_hdr[1] = b->p_hdr[2]; b->p_d0[1] = b->p_d0[2];
@@ -771,11 +922,70 @@ static size_t nv_bis_dump_one(char *out, size_t pos, size_t cap, const struct nv
         pos += (size_t)ksnprintf(out + pos, cap - pos, "%s%x", d ? " " : "", b->c_data[d]);
     pos += (size_t)ksnprintf(out + pos, cap - pos, "  gp=%u/%u pgraph=%08x fe_esr=%08x segs_ok=%u\n",
                              b->c_get, b->c_put, b->c_pg, b->c_fe, b->segs_ok);
+    if (pos + 400 < cap) {
+        pos += (size_t)ksnprintf(out + pos, cap - pos,
+            "BISECT_REG : chan=%u intr=%08x r108=%08x r10c=%08x clserr=%08x status=%08x trap_a=%08x "
+            "trap_d=%08x fe_esr=%08x fecs18=%08x gp_get=%u gp_put=%u rc_chk=%u rc_events=%u rc_last_w1=%x rc_last_xid=%u\n",
+            b->chid, b->c_regs[0], b->c_regs[1], b->c_regs[2], b->c_regs[3], b->c_regs[4], b->c_regs[5],
+            b->c_regs[6], b->c_regs[7], b->c_regs[8], b->c_get, b->c_put,
+            b->c_rc_chk, b->c_rc_n, b->c_rc_w1, b->c_rc_xid);
+    }
     for (uint32_t q = 3U - b->p_n; q < 3U; q++) {
         uint32_t h = b->p_hdr[q];
         pos += (size_t)ksnprintf(out + pos, cap - pos,
             "BISECT_PREV : chan=%u off=%u hdr=%08x sub=%u meth=%x cnt=%u d0=%x\n",
             b->chid, b->p_off[q], h, (h >> 13) & 7U, (h & 0xFFFU) << 2, (h >> 16) & 0x1FFFU, b->p_d0[q]);
+    }
+    return pos;
+}
+
+static size_t nv_bis_bo_line(char *out, size_t pos, size_t cap, const char *tag, const struct nv_bodesc *b)
+{
+    if (pos + 260 >= cap) return pos;
+    return pos + (size_t)ksnprintf(out + pos, cap - pos,
+        "  %s=%lx found=%u h=%u g=%u vram=%lx size=%lx bova=%lx tm=%x tf=%x kind=%x\n",
+        tag, (unsigned long)b->va, b->found, b->handle, b->is_gart, (unsigned long)b->vram_off,
+        (unsigned long)b->size, (unsigned long)b->bova, b->tile_mode, b->tile_flags, b->kind);
+}
+
+static size_t nv_bis_dump2(char *out, size_t pos, size_t cap)
+{
+    for (uint32_t i = 0; i < 8U && i < nv_clr_total + 0U; i++) {
+        const struct nv_clrrec *c = &nv_clr[i];
+        if (!c->used || pos + 420 >= cap) continue;
+        pos += (size_t)ksnprintf(out + pos, cap - pos,
+            "CLR : chan=%u push=%u off=%u val=%x rt0=%lx w=%u h=%u fmt=%x tm=%x z=%lx zfmt=%x ztm=%x res=%s\n",
+            c->chid, c->push, c->off, c->val, (unsigned long)c->rtva, c->w, c->h, c->fmt, c->tm,
+            (unsigned long)c->zva, c->zfmt, c->ztm, c->res == 0U ? "ok" : (c->res == 1U ? "HANG" : "pending"));
+        pos = nv_bis_bo_line(out, pos, cap, "rt0", &c->rtb);
+        pos = nv_bis_bo_line(out, pos, cap, "zeta", &c->zb);
+    }
+    if (pos + 80 < cap)
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "CLR_G : total=%u kept=8 (last slot rolls)\n", nv_clr_total);
+    for (uint32_t i = 0; i < 8U && i < nv_ce_total + 0U; i++) {
+        const struct nv_cerec *c = &nv_cerecs[i];
+        if (!c->used || pos + 420 >= cap) continue;
+        pos += (size_t)ksnprintf(out + pos, cap - pos,
+            "CE : chan=%u push=%u off=%u in=%lx out=%lx pitch_in=%x pitch_out=%x len=%x lines=%x launch=%x "
+            "b708=%x blk=%x %x %x res=%s\n",
+            c->chid, c->push, c->off, (unsigned long)c->in, (unsigned long)c->out, c->pin, c->pout, c->len,
+            c->lines, c->launch, c->b708, c->blk[0], c->blk[1], c->blk[2],
+            c->res == 0U ? "ok" : (c->res == 1U ? "HANG" : "pending"));
+        pos = nv_bis_bo_line(out, pos, cap, "in", &c->inb);
+        pos = nv_bis_bo_line(out, pos, cap, "out", &c->outb);
+    }
+    if (pos + 80 < cap)
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "CE_G : total=%u kept=8 (last slot rolls)\n", nv_ce_total);
+    for (uint32_t q = 0; q < nv_craw_cnt && q < 2U; q++) {
+        if (pos + 160 >= cap) break;
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "PBRAWC_H : chan=%u push=%u n=%u stored=%u\n",
+                                 nv_craw_chid[q], nv_craw_push[q], nv_craw_tot[q], nv_craw_n[q]);
+        for (uint32_t o = 0; o < nv_craw_n[q] && pos + 200 < cap; o += 16U) {
+            pos += (size_t)ksnprintf(out + pos, cap - pos, "PBRAWC :");
+            for (uint32_t j = o; j < o + 16U && j < nv_craw_n[q]; j++)
+                pos += (size_t)ksnprintf(out + pos, cap - pos, " %08x", nv_craw[q][j]);
+            pos += (size_t)ksnprintf(out + pos, cap - pos, "\n");
+        }
     }
     return pos;
 }
@@ -788,6 +998,7 @@ static size_t nv_bis_dump(char *out, size_t pos, size_t cap)
         pos = nv_bis_dump_one(out, pos, cap, &nv_bis[i]);
     if (pos + 80 < cap)
         pos += (size_t)ksnprintf(out + pos, cap - pos, "BISECT_G : fences=%u/%u\n", nv_bis_fences, NV_BIS_FENCE_CAP);
+    pos = nv_bis_dump2(out, pos, cap);
     return pos;
 }
 
@@ -2415,7 +2626,7 @@ static void nv_gsp_init_rm_hierarchy(void)
 /* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
-    static char out[40960];
+    static char out[57344]; /* /proc/nv (<=4 KiB) + this must stay under persist.c's 65536 byte buffer */
     size_t pos = 0;
     uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
