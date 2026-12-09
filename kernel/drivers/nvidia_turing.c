@@ -3391,6 +3391,12 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                                                    nv_3d_class, NULL, 0);
                         (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_copy,
                                                    nv_copy_class, NULL, 0);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_2d,
+                                                   0x902DU /* FERMI_TWOD_A */, NULL, 0);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_i2m,
+                                                   0xA140U /* KEPLER_INLINE_TO_MEMORY_B */, NULL, 0);
+                        (void)nv_gsp_rm_alloc_sync(nv_h_client, nv_channels[i].h_channel, nv_channels[i].h_compute,
+                                                   0xC5C0U /* TURING_COMPUTE_A */, NULL, 0);
                         uint64_t pdb_chk = 0;
                         nv_pramin_read(inst_vram + 0x200U, &pdb_chk, 8U);
                         if ((pdb_chk & ~0xFFFULL) != nv_vmm_pd3_pa) {
@@ -3420,6 +3426,9 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
             for (int i = 0; i < NV_MAX_CHANNELS; i++) {
                 if (nv_channels[i].used && nv_channels[i].id == cid) {
                     if (nv_rm_objects_ready) {
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_compute);
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_i2m);
+                        (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_2d);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_copy);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_3d);
                         (void)nv_gsp_rm_free_sync(nv_h_client, nv_channels[i].h_channel);
