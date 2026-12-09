@@ -340,6 +340,7 @@ static void nv_publish_proc(void)
 
 static void nv_dump_gsp_logs(void);
 static void nv_pramin_read(uint64_t vram_addr, void *dst_buf, size_t len);
+static void nv_pramin_write(uint64_t vram_addr, const void *src, size_t len);
 
 /* ---- GPFIFO push-segment instrumentation (diagnostic only, no behaviour change) ---- */
 struct nv_pushrec {
@@ -544,6 +545,252 @@ static void nv_push_record(const struct nv_channel *ch, uint32_t put, uint64_t g
     r->seq = ++nv_push_seq;
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * Bisect mode (XID 69 hunt): the first NV_BIS_PUSHES push entries of every Mesa channel are split at
+ * method-header boundaries; each piece is its own GPFIFO entry pointing INTO the same BO (no copy),
+ * followed by a kernel-owned semaphore-release entry that we poll with a bounded wait.  The first
+ * segment whose release never arrives is the culprit.  Real hardware only; nothing runs in QEMU.
+ *
+ * Fence memory: the boot hw_fence test maps nv_fence_pa at GPU VA 0x0F000000 in the shared client
+ * PDB (pd3) that every channel's inst block joins, so all channels can write it.  The semaphore lives
+ * at +0x100 of that page (the boot test owns +0x0).  The fence pushbuffers live in a small kernel page
+ * mapped at 0x0DF11000, next to the boot pushbuffer (0x0DF10000) and below the per-channel GPFIFO
+ * range (0x0E000000+), i.e. outside the 0x40000000+ user VA allocator.
+ * The release uses the host NVC46F SEMAPHORE methods (verified on Tulpar by hw_fence) with WFI ENABLED
+ * (no RELEASE_WFI_DIS), so it only fires once the engine has drained the preceding segment.
+ * ---------------------------------------------------------------------------------------------- */
+#define NV_BIS_PUSHES    16U
+#define NV_BIS_MAXDW     8192U
+#define NV_BIS_FENCE_CAP 400U
+#define NV_BIS_SEM_OFF   0x100U
+#define NV_BIS_FENCE_GVA 0x0F000000ULL
+#define NV_BIS_PB_GVA    0x0DF11000ULL
+
+struct nv_bisect {
+    bool     used, done, culprit;
+    uint32_t chid, npush, pushes_ok, segs_ok;
+    uint32_t c_push, c_seg, c_off, c_hdr, c_nd, c_get, c_put, c_pg, c_fe;
+    uint32_t c_data[16];
+    uint32_t p_n, p_off[3], p_hdr[3], p_d0[3]; /* last 3 completed segments, oldest first */
+};
+static struct nv_bisect nv_bis[NV_MAX_CHANNELS];
+static struct nv_bisect nv_bis_hist[8];
+static uint32_t nv_bis_nhist;
+static bool nv_ch_stalled[NV_MAX_CHANNELS];
+static uint64_t nv_bis_pb_pa;
+static uint32_t *nv_bis_pb_va;
+static uint32_t nv_bis_fences, nv_bis_payload = 0xB15E0000U;
+static volatile int nv_bis_busy;
+static uint32_t nv_bis_buf[NV_BIS_MAXDW];
+
+static void nv_bis_open(uint32_t slot, uint32_t chid)
+{
+    if (slot >= NV_MAX_CHANNELS) return;
+    if (nv_bis[slot].used && nv_bis[slot].npush)
+        nv_bis_hist[nv_bis_nhist++ % 8U] = nv_bis[slot];
+    memset(&nv_bis[slot], 0, sizeof(nv_bis[slot]));
+    nv_bis[slot].used = true;
+    nv_bis[slot].chid = chid;
+    nv_ch_stalled[slot] = false;
+}
+
+static uint32_t nv_gp_get_live(struct nv_channel *ch)
+{
+    uint32_t g = 0;
+    nv_pramin_read(ch->userd_vram_off + 0x88U, &g, 4U);
+    nv_ch_gget[ch - nv_channels] = g;
+    return g % ch->gpfifo_entries;
+}
+
+/* Publish GP_PUT and ring the doorbell exactly like the normal path */
+static void nv_gp_kick(struct nv_channel *ch)
+{
+    uint32_t gput = ch->gpfifo_put;
+    nv_pramin_write(ch->userd_vram_off + 0x8CU, &gput, 4U);
+    (void)nv_rd32(NV_PBUS_BAR0_WINDOW);
+    nv_last_gp_put = ch->gpfifo_put;
+    __asm__ volatile("sfence" ::: "memory");
+    nv_wr32(nv_gen >= NV_GEN_AMPERE ? 0xB90090U : NV_USERMODE_NOTIFY_CHANNEL, ch->work_submit_token);
+}
+
+static void nv_gp_put_entry(struct nv_channel *ch, uint64_t ent)
+{
+    volatile uint64_t *gp = (volatile uint64_t *)P2V(ch->gpfifo_vram_off);
+    uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
+    gp[put] = ent;
+    __asm__ volatile("clflush (%0)" :: "r"((void *)&gp[put]) : "memory");
+    ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
+}
+
+/* Bounded (<= 5 ms) wait until the ring has `need` free entries; false if it never does */
+static bool nv_gp_room(struct nv_channel *ch, uint32_t need)
+{
+    uint32_t n = ch->gpfifo_entries;
+    for (uint32_t t = 0; t < 5U; t++) {
+        uint32_t get = nv_gp_get_live(ch);
+        uint32_t used = (ch->gpfifo_put % n + n - get) % n;
+        if (n - 1U - used >= need) return true;
+        nv_delay_ms(1);
+    }
+    return false;
+}
+
+/* GPFIFO overflow fix (normal path): only when the ring is really full, publish what is queued and
+ * wait a bounded time for GP_GET to move.  If it does not move the channel is halted: remember that
+ * and never wait on it again, so a dead channel cannot slow the desktop. */
+static void nv_gp_wait_ring(struct nv_channel *ch)
+{
+    uint32_t slot = (uint32_t)(ch - nv_channels);
+    uint32_t n = ch->gpfifo_entries;
+    if (slot >= NV_MAX_CHANNELS || nv_ch_stalled[slot] || nv_sim_mode || !nv_bar0 ||
+        !nv_rm_objects_ready || !ch->userd_vram_off || !n)
+        return;
+    uint32_t get = nv_gp_get_live(ch);
+    if ((ch->gpfifo_put % n + 1U) % n != get)
+        return; /* not full */
+    nv_gp_ovf++;
+    nv_gp_kick(ch); /* entries queued in this ioctl are not published yet, GP_GET cannot move before this */
+    for (uint32_t t = 0; t < 3U; t++) {
+        nv_delay_ms(1);
+        uint32_t g2 = nv_gp_get_live(ch);
+        if ((ch->gpfifo_put % n + 1U) % n != g2)
+            return; /* room again */
+        if (g2 == get) { /* no progress in 1 ms: treat as halted */
+            nv_ch_stalled[slot] = true;
+            return;
+        }
+        get = g2;
+    }
+}
+
+static bool nv_bis_wait_sem(uint32_t payload)
+{
+    volatile uint32_t *sem = nv_fence_va + NV_BIS_SEM_OFF / 4U;
+    uint64_t hz = cpu.tsc_mhz ? (uint64_t)cpu.tsc_mhz * 1000ULL : 2000000ULL; /* TSC ticks per ms */
+    for (uint32_t ms = 0; ms < 5U; ms++) {
+        uint64_t t0 = rdtsc();
+        do {
+            __asm__ volatile("clflush (%0)" :: "r"((void *)sem) : "memory");
+            __asm__ volatile("lfence" ::: "memory");
+            if (*sem == payload) return true;
+            __asm__ volatile("pause");
+        } while (rdtsc() - t0 < hz / 4U);
+        nv_delay_ms(1);
+    }
+    __asm__ volatile("clflush (%0)" :: "r"((void *)sem) : "memory");
+    __asm__ volatile("lfence" ::: "memory");
+    return *sem == payload;
+}
+
+/* Returns the number of dwords of this push entry that were handled here (submitted + fenced, or
+ * abandoned after a culprit).  The caller submits any remainder through the normal path. */
+static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, uint64_t off, uint64_t gva,
+                               uint64_t len_dw, uint32_t *pidx_out)
+{
+    uint32_t slot = (uint32_t)(ch - nv_channels);
+    *pidx_out = 0;
+    if (slot >= NV_MAX_CHANNELS || nv_sim_mode || !nv_bar0 || !nv_rm_objects_ready || !nv_fence_va ||
+        !nv_bis_pb_va || !ch->userd_vram_off || !ch->gpfifo_entries)
+        return 0;
+    struct nv_bisect *b = &nv_bis[slot];
+    if (!b->used || b->done || b->culprit)
+        return 0;
+    uint32_t pidx = b->npush++;
+    *pidx_out = pidx;
+    if (pidx >= NV_BIS_PUSHES) { b->done = true; return 0; }
+    if (!bo || !gva || len_dw == 0 || len_dw > NV_BIS_MAXDW || off + len_dw * 4U > bo->size)
+        return 0;
+    if (__sync_lock_test_and_set(&nv_bis_busy, 1))
+        return 0;
+    uint32_t n = (uint32_t)len_dw, i = 0, seg = 0, consumed = 0;
+    if (drm_gem_copy_out_off(bo->handle, off, nv_bis_buf, (size_t)n * 4U) != 0) {
+        __sync_lock_release(&nv_bis_busy);
+        return 0;
+    }
+    bool abandoned = false;
+    while (i < n) {
+        uint32_t w = nv_bis_buf[i], op = w >> 29, cnt = (w >> 16) & 0x1FFFU, sl;
+        if (op == 1U || op == 3U || op == 5U) sl = 1U + cnt;
+        else if (op == 4U) sl = 1U;
+        else sl = n - i; /* END_PB_SEGMENT / unknown: rest goes out as one unsplit segment */
+        if (sl > n - i) sl = n - i;
+        if (nv_bis_fences >= NV_BIS_FENCE_CAP) { b->done = true; break; }
+        if (!nv_gp_room(ch, 2U)) { b->done = true; break; }
+        nv_gp_put_entry(ch, ((gva + 4ULL * i) & ~3ULL) | ((uint64_t)(sl & 0x1FFFFFU) << 42));
+        uint32_t payload = ++nv_bis_payload;
+        uint32_t *fp = nv_bis_pb_va + (payload & 63U) * 16U; /* 64-byte slot per fence */
+        fp[0] = 0x20040004U; /* NVC46F_SEMAPHOREA..D */
+        fp[1] = (uint32_t)((NV_BIS_FENCE_GVA + NV_BIS_SEM_OFF) >> 32);
+        fp[2] = (uint32_t)((NV_BIS_FENCE_GVA + NV_BIS_SEM_OFF) & 0xFFFFFFFFU);
+        fp[3] = payload;
+        fp[4] = 0x01000002U; /* OPERATION_RELEASE | RELEASE_SIZE_4BYTE, WFI enabled */
+        __asm__ volatile("clflush (%0)" :: "r"((void *)fp) : "memory");
+        nv_gp_put_entry(ch, ((NV_BIS_PB_GVA + (uint64_t)(payload & 63U) * 64ULL) & ~3ULL) | (5ULL << 42));
+        nv_gp_kick(ch);
+        nv_bis_fences++;
+        if (!nv_bis_wait_sem(payload)) {
+            b->culprit = true;
+            b->done = true;
+            b->c_push = pidx; b->c_seg = seg; b->c_off = i; b->c_hdr = w;
+            b->c_nd = (op == 4U) ? 0U : (sl - 1U > 16U ? 16U : sl - 1U);
+            for (uint32_t d = 0; d < b->c_nd; d++) b->c_data[d] = nv_bis_buf[i + 1U + d];
+            b->c_get = nv_gp_get_live(ch);
+            b->c_put = ch->gpfifo_put;
+            b->c_pg = nv_rd32(0x400700U);
+            b->c_fe = nv_rd32(0x404000U);
+            abandoned = true;
+            break;
+        }
+        b->segs_ok++;
+        b->p_off[0] = b->p_off[1]; b->p_hdr[0] = b->p_hdr[1]; b->p_d0[0] = b->p_d0[1];
+        b->p_off[1] = b->p_off[2]; b->p_hdr[1] = b->p_hdr[2]; b->p_d0[1] = b->p_d0[2];
+        b->p_off[2] = i; b->p_hdr[2] = w; b->p_d0[2] = (sl > 1U && op != 4U) ? nv_bis_buf[i + 1U] : 0U;
+        if (b->p_n < 3U) b->p_n++;
+        i += sl;
+        seg++;
+    }
+    if (abandoned) consumed = n;      /* channel is dead; submit nothing further from this push */
+    else consumed = i;
+    if (!abandoned && i >= n) b->pushes_ok++;
+    __sync_lock_release(&nv_bis_busy);
+    return consumed;
+}
+
+static size_t nv_bis_dump_one(char *out, size_t pos, size_t cap, const struct nv_bisect *b)
+{
+    if (!b->used || !b->npush || pos + 600 >= cap) return pos;
+    if (!b->culprit) {
+        return pos + (size_t)ksnprintf(out + pos, cap - pos,
+            "BISECT : chan=%u pushes_ok=%u segs_ok=%u culprit=none (pushes_seen=%u done=%u)\n",
+            b->chid, b->pushes_ok, b->segs_ok, b->npush, b->done ? 1U : 0U);
+    }
+    pos += (size_t)ksnprintf(out + pos, cap - pos,
+        "BISECT : chan=%u culprit push=%u seg=%u off=%u hdr=%08x data=",
+        b->chid, b->c_push, b->c_seg, b->c_off, b->c_hdr);
+    for (uint32_t d = 0; d < b->c_nd && d < 16U; d++)
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "%s%x", d ? " " : "", b->c_data[d]);
+    pos += (size_t)ksnprintf(out + pos, cap - pos, "  gp=%u/%u pgraph=%08x fe_esr=%08x segs_ok=%u\n",
+                             b->c_get, b->c_put, b->c_pg, b->c_fe, b->segs_ok);
+    for (uint32_t q = 3U - b->p_n; q < 3U; q++) {
+        uint32_t h = b->p_hdr[q];
+        pos += (size_t)ksnprintf(out + pos, cap - pos,
+            "BISECT_PREV : chan=%u off=%u hdr=%08x sub=%u meth=%x cnt=%u d0=%x\n",
+            b->chid, b->p_off[q], h, (h >> 13) & 7U, (h & 0xFFFU) << 2, (h >> 16) & 0x1FFFU, b->p_d0[q]);
+    }
+    return pos;
+}
+
+static size_t nv_bis_dump(char *out, size_t pos, size_t cap)
+{
+    for (uint32_t i = 0; i < 8U; i++)
+        pos = nv_bis_dump_one(out, pos, cap, &nv_bis_hist[i]);
+    for (uint32_t i = 0; i < NV_MAX_CHANNELS; i++)
+        pos = nv_bis_dump_one(out, pos, cap, &nv_bis[i]);
+    if (pos + 80 < cap)
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "BISECT_G : fences=%u/%u\n", nv_bis_fences, NV_BIS_FENCE_CAP);
+    return pos;
+}
+
 static size_t nv_pb_decode(char *out, size_t pos, size_t cap, const struct nv_pfcap *pf, uint32_t gi)
 {
     if (!(pf->mask & (1U << gi)) || !pf->n[gi])
@@ -608,6 +855,7 @@ static size_t nv_push_dump(char *out, size_t pos, size_t cap)
                                  s->id, s->token, s->put, s->get, s->h3d, s->pb ? "PB" : "", s->ex ? "EX" : "");
     }
     pos += (size_t)ksnprintf(out + pos, cap - pos, "\n");
+    pos = nv_bis_dump(out, pos, cap);
     if (!ch) {
         for (int i = 0; i < NV_MAX_CHANNELS; i++) {
             const struct nv_channel *c = &nv_channels[i];
@@ -2167,7 +2415,7 @@ static void nv_gsp_init_rm_hierarchy(void)
 /* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
-    static char out[32768];
+    static char out[40960];
     size_t pos = 0;
     uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
@@ -2873,6 +3121,16 @@ void nvidia_turing_post_payload_init(void)
         nv_bar1_restore_physical();
         if (nv_fence_pa)
             nv_vmm_map_4k(0x0F000000ULL, nv_fence_pa, true);
+        /* Bisect-mode fence pushbuffer page (see nv_bisect_push); real hardware only */
+        if (nv_fence_pa && !nv_sim_mode && nv_vmm_pd3_pa && !nv_bis_pb_pa) {
+            uint64_t bpa = pmm_alloc_zero();
+            if (bpa) {
+                nv_vmm_map_4k(NV_BIS_PB_GVA, bpa, true);
+                nv_vmm_flush_tlb();
+                nv_bis_pb_pa = bpa;
+                nv_bis_pb_va = (uint32_t *)P2V(bpa);
+            }
+        }
         /* Boot-time r535_gr_oneinit() golden channel + fresh work channel SEMAPHORE fence test */
         if (nv_rm_objects_ready && !nv_sim_mode && nv_vmm_pd3_pa && nv_fence_pa) {
             /* Phase A: Exact r535_gr_oneinit() dedicated throwaway golden channel (gpFifoOffset=0, VRAM mthdbuf) */
@@ -3636,6 +3894,24 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                         }
                     }
                 }
+                /* Bisect mode: split + fence the first pushes of this channel; remainder (if any) goes normally */
+                {
+                    uint32_t bpidx = 0;
+                    uint32_t bdone = nv_bisect_push(ch, rec_bo, rec_off, gva, len_dw, &bpidx);
+                    if (bdone) {
+                        if (bdone >= len_dw) {
+                            /* logical push index as ring slot so the PBDEC first-16 capture keeps working */
+                            nv_push_record(ch, bpidx, (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42), gva,
+                                           len_dw, rec_bo, rec_off, rec_len, true);
+                            continue;
+                        }
+                        gva += (uint64_t)bdone * 4U;
+                        rec_off += (uint64_t)bdone * 4U;
+                        rec_len -= (uint64_t)bdone * 4U;
+                        len_dw -= bdone;
+                    }
+                }
+                nv_gp_wait_ring(ch); /* GPFIFO overflow fix: bounded wait only when the ring is full */
                 uint32_t put = ch->gpfifo_put % ch->gpfifo_entries;
                 uint64_t sync_bit = (push_ent.length & 0x00800000U) ? (1ULL << 63) : 0ULL;
                 gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | sync_bit;
@@ -3711,6 +3987,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 nv_channels[i].gpfifo_put = 0;
                 nv_channels[i].gpfifo_entries = NV_GPFIFO_ENTS;
                 nv_channels[i].work_submit_token = nv_channels[i].id;
+                nv_bis_open((uint32_t)i, nv_channels[i].id);
                 if (nv_rm_objects_ready) {
                     uint32_t mb_pages  = (nv_mthdbuf_sz + 4095U) / 4096U;
                     uint64_t inst_vram = nv_vram_alloc(4096ULL, 4096ULL);
