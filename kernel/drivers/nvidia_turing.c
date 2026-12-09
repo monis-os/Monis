@@ -106,6 +106,7 @@ static uint64_t nv_fence_pa;
 static volatile uint32_t *nv_fence_va;
 static uint32_t nv_fence_seq;
 static uint32_t nv_last_work_token;
+static uint32_t nv_gp_ovf;
 static uint32_t nv_last_gp_get;
 static uint32_t nv_last_gp_put;
 static uint32_t nv_hw_fence_val;
@@ -287,7 +288,7 @@ static void nv_delay_ms(uint32_t ms)
 static uint64_t nv_vram_in_use;
 static void nv_publish_proc(void)
 {
-    static char buf[1792];
+    static char buf[4096];
     uint32_t temp_c = 46;
     bool pgraph_busy = false;
     if (!nv_sim_mode && nv_bar0) {
@@ -309,7 +310,7 @@ static void nv_publish_proc(void)
         "WPR2     : lo=0x%08x hi=0x%08x  pre=%08x..%08x  fwsec=%d(s=%u src=%u i0=0x%x e0=0x%x pmu=0x%x pt=0x%x desc=0x%x err=0x%x)  SEC2_OK=%d (ctl=0x%08x mbox0=0x%08x mbox1=0x%08x verified=0x%lx)\n"
         "GSP-RM   : fw_loaded=%d  init_done=%d(res=0x%x seq=%u op=%u mb0=0x%x to=%u)  rm_objects=%d  msi_cap=%d  riscv_ctl=0x%08x br_ret=0x%08x\n"
         "RMStatus : cli=0x%x dev=0x%x sub=0x%x vas=0x%x pdes=0x%x prom=0x%x ch=0x%x gr=0x%x bind=0x%x sched=0x%x tok=0x%x\n"
-        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u  hw_fence=0x%08x\n"
+        "VMM/Exec : pd3=0x%lx  vm_binds=%lu  exec_submits=%lu  fence_seq=%u  irqs=%lu  tok=0x%x  gp=%u/%u  hw_fence=0x%08x  gp_ovf=%u\n"
         "Status   : %s\n",
         nv_gpu_name, nv_chip_name, nv_arch_name, nv_chipset_id,
         nv_pdev.bus, nv_pdev.slot, nv_pdev.func,
@@ -332,7 +333,7 @@ static void nv_publish_proc(void)
         nv_rm_st_cli, nv_rm_st_dev, nv_rm_st_sub, nv_rm_st_vas, nv_rm_st_pdes, nv_rm_st_prom,
         nv_rm_st_ch, nv_rm_st_gr, nv_rm_st_bind, nv_rm_st_sched, nv_rm_st_tok,
         (unsigned long)nv_vmm_pd3_pa, (unsigned long)nv_vm_bindings, (unsigned long)nv_exec_submits,
-        nv_fence_seq, (unsigned long)nv_irq_count, nv_last_work_token, nv_last_gp_get, nv_last_gp_put, nv_hw_fence_val,
+        nv_fence_seq, (unsigned long)nv_irq_count, nv_last_work_token, nv_last_gp_get, nv_last_gp_put, nv_hw_fence_val, nv_gp_ovf,
         nv_status_msg);
     vfs_write_file("/proc/nv", buf, (size_t)len);
 }
@@ -351,16 +352,36 @@ struct nv_pushrec {
 };
 static struct nv_pushrec nv_push_log[64];
 static uint32_t nv_push_seq;
-static bool     nv_pf_set;
-static uint32_t nv_pf_chid;
-static uint16_t nv_pf_mask;
-static uint8_t  nv_pf_n[16];
-static uint32_t nv_pf_dw[16][64];
+/* First 16 GP pushes (<=64 dwords each, CPU view) per channel slot, slots 0..7 */
+struct nv_pfcap {
+    bool     set;
+    uint32_t chid;
+    uint16_t mask;
+    uint8_t  n[16];
+    uint32_t dw[16][64];
+};
+static struct nv_pfcap nv_pf[8];
+static uint32_t nv_ch_gget[NV_MAX_CHANNELS]; /* last GP_GET read per channel slot */
+static bool nv_ch_used_pb[NV_MAX_CHANNELS], nv_ch_used_ex[NV_MAX_CHANNELS];
+
+/* Count a push that fills the ring up to the last-read GP_GET while GP_GET != put (pure counting) */
+static void nv_gp_ovf_check(const struct nv_channel *ch, uint32_t put_before)
+{
+    uint32_t slot = (uint32_t)(ch - nv_channels);
+    uint32_t gg = nv_ch_gget[slot];
+    uint32_t newput = (put_before + 1U) % ch->gpfifo_entries;
+    if (gg != put_before && newput == gg)
+        nv_gp_ovf++;
+}
 
 static void nv_push_record(const struct nv_channel *ch, uint32_t put, uint64_t gpraw, uint64_t gva,
                            uint64_t len_dw, const struct nv_bo *bo, uint64_t off, uint64_t lenraw,
                            bool allow_pf)
 {
+    uint32_t slot = (uint32_t)(ch - nv_channels);
+    if (slot < NV_MAX_CHANNELS) {
+        if (allow_pf) nv_ch_used_pb[slot] = true; else nv_ch_used_ex[slot] = true;
+    }
     struct nv_pushrec *r = &nv_push_log[nv_push_seq % 64U];
     memset(r, 0, sizeof(*r));
     r->chid = ch->id;
@@ -395,15 +416,16 @@ static void nv_push_record(const struct nv_channel *ch, uint32_t put, uint64_t g
                 nv_pramin_read(bo->vram_off + off, r->gpu, nb);
             }
         }
-        if (allow_pf) {
-            if (!nv_pf_set) { nv_pf_set = true; nv_pf_chid = ch->id; }
-            if (ch->id == nv_pf_chid && put < 16U && !(nv_pf_mask & (1U << put)) && off + 4U <= bo->size) {
+        if (slot < 8U && put < 16U && off + 4U <= bo->size) {
+            struct nv_pfcap *pf = &nv_pf[slot];
+            if (!pf->set) { pf->set = true; pf->chid = ch->id; }
+            if (!(pf->mask & (1U << put))) {
                 uint64_t avail = bo->size - off;
                 uint64_t want = lenraw < 256U ? lenraw : 256U;
                 if (want > avail) want = avail;
-                if (drm_gem_copy_out_off(bo->handle, off, nv_pf_dw[put], (size_t)want) == 0)
-                    nv_pf_n[put] = (uint8_t)(want / 4U);
-                nv_pf_mask |= (uint16_t)(1U << put);
+                if (drm_gem_copy_out_off(bo->handle, off, pf->dw[put], (size_t)want) == 0)
+                    pf->n[put] = (uint8_t)(want / 4U);
+                pf->mask |= (uint16_t)(1U << put);
             }
         }
     } else {
@@ -412,25 +434,29 @@ static void nv_push_record(const struct nv_channel *ch, uint32_t put, uint64_t g
     r->seq = ++nv_push_seq;
 }
 
-static size_t nv_pb_decode(char *out, size_t pos, size_t cap, uint32_t gi)
+static size_t nv_pb_decode(char *out, size_t pos, size_t cap, uint32_t slot, uint32_t gi)
 {
-    if (gi >= 16U || !(nv_pf_mask & (1U << gi)) || !nv_pf_n[gi]) {
+    const struct nv_pfcap *pf = &nv_pf[slot];
+    if (!(pf->mask & (1U << gi)) || !pf->n[gi])
         return pos + (size_t)ksnprintf(out + pos, cap - pos, "PBDEC gp%u : nocap\n", gi);
-    }
-    const uint32_t *d = nv_pf_dw[gi];
-    uint32_t n = nv_pf_n[gi], i = 0, hdrs = 0;
+    const uint32_t *d = pf->dw[gi];
+    uint32_t n = pf->n[gi], i = 0, hdrs = 0;
     pos += (size_t)ksnprintf(out + pos, cap - pos, "PBDEC gp%u n=%u :", gi, n);
-    while (i < n && hdrs < 24U && pos + 40 < cap) {
+    while (i < n && hdrs < 12U && pos + 40 < cap) {
         uint32_t w = d[i];
         uint32_t op = w >> 29, cnt = (w >> 16) & 0x1FFFU, sc = (w >> 13) & 7U, m = (w & 0xFFFU) << 2;
         if (op == 1U || op == 3U || op == 5U) {
             uint32_t dat = (i + 1U < n) ? d[i + 1U] : 0U;
-            pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:%x x%u %x%s]", sc, m, cnt, dat,
-                                     (m == 0U && cnt) ? " !SETOBJ" : "");
+            if (m == 0U && cnt)
+                pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:0 x%u !SETOBJ %x]", sc, cnt, dat);
+            else
+                pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:%x x%u %x]", sc, m, cnt, dat);
             i += 1U + cnt;
         } else if (op == 4U) {
-            pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:%x i%x%s]", sc, m, cnt,
-                                     m == 0U ? " !SETOBJ" : "");
+            if (m == 0U)
+                pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:0 !SETOBJ %x]", sc, cnt);
+            else
+                pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u:%x i%x]", sc, m, cnt);
             i += 1U;
         } else {
             pos += (size_t)ksnprintf(out + pos, cap - pos, " [raw %x]", w);
@@ -441,17 +467,43 @@ static size_t nv_pb_decode(char *out, size_t pos, size_t cap, uint32_t gi)
     return pos + (size_t)ksnprintf(out + pos, cap - pos, "\n");
 }
 
+static uint32_t nv_ch_read_gget(const struct nv_channel *ch)
+{
+    uint32_t gg = 0;
+    uint32_t slot = (uint32_t)(ch - nv_channels);
+    if (ch->userd_vram_off && !nv_sim_mode && nv_bar0) {
+        nv_pramin_read(ch->userd_vram_off + 0x88U, &gg, 4U);
+        nv_ch_gget[slot] = gg;
+    }
+    return gg;
+}
+
 static size_t nv_push_dump(char *out, size_t pos, size_t cap)
 {
     const struct nv_channel *ch = NULL;
-    for (int i = 0; i < NV_MAX_CHANNELS; i++)
-        if (nv_channels[i].used && nv_channels[i].work_submit_token == 8U) { ch = &nv_channels[i]; break; }
-    if (!ch && nv_pf_set)
+    /* CHLIST: every used channel */
+    pos += (size_t)ksnprintf(out + pos, cap - pos, "CHLIST   :");
+    for (int i = 0; i < NV_MAX_CHANNELS && pos + 100 < cap; i++) {
+        const struct nv_channel *c = &nv_channels[i];
+        if (!c->used) continue;
+        uint32_t gg = nv_ch_read_gget(c);
+        pos += (size_t)ksnprintf(out + pos, cap - pos, " [c%u t%x put=%u get=%u h3d=%x %s%s]",
+                                 c->id, c->work_submit_token, c->gpfifo_put, gg, c->h_3d,
+                                 nv_ch_used_pb[i] ? "PB" : "", nv_ch_used_ex[i] ? "EX" : "");
+        if (!ch && c->work_submit_token == 8U) ch = c;
+    }
+    pos += (size_t)ksnprintf(out + pos, cap - pos, "\n");
+    if (!ch) {
+        for (int i = 0; i < NV_MAX_CHANNELS; i++) {
+            const struct nv_channel *c = &nv_channels[i];
+            if (c->used && c->gpfifo_entries && nv_ch_gget[i] != c->gpfifo_put % c->gpfifo_entries) { ch = c; break; }
+        }
+    }
+    if (!ch) {
         for (int i = 0; i < NV_MAX_CHANNELS; i++)
-            if (nv_channels[i].used && nv_channels[i].id == nv_pf_chid) { ch = &nv_channels[i]; break; }
-    uint32_t gget = 0;
-    if (ch && ch->userd_vram_off && !nv_sim_mode && nv_bar0)
-        nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
+            if (nv_channels[i].used) { ch = &nv_channels[i]; break; }
+    }
+    uint32_t gget = ch ? nv_ch_gget[ch - nv_channels] : 0U;
     for (uint32_t k = 0; k < 64U && pos + 330 < cap; k++) {
         const struct nv_pushrec *r = &nv_push_log[(nv_push_seq + k) % 64U];
         if (!r->seq) continue;
@@ -468,18 +520,19 @@ static size_t nv_push_dump(char *out, size_t pos, size_t cap)
             r->cpu[0], r->cpu[1], r->cpu[2], r->cpu[3], r->cpu[4], r->cpu[5], r->cpu[6], r->cpu[7],
             r->gpu[0], r->gpu[1], r->gpu[2], r->gpu[3], r->gpu[4], r->gpu[5], r->gpu[6], r->gpu[7]);
     }
-    if (ch && ch->gpfifo_vram_off && ch->gpfifo_entries && pos + 200 < cap) {
+    if (ch && ch->gpfifo_vram_off && ch->gpfifo_entries) {
         const volatile uint64_t *gp = (const volatile uint64_t *)P2V(ch->gpfifo_vram_off);
         pos += (size_t)ksnprintf(out + pos, cap - pos, "GPENT c%u get=%u :", ch->id, gget);
-        for (uint32_t j = 0; j < 4U; j++) {
+        for (uint32_t j = 0; j < 4U && pos + 40 < cap; j++) {
             uint32_t ix = (gget + ch->gpfifo_entries - 2U + j) % ch->gpfifo_entries;
             pos += (size_t)ksnprintf(out + pos, cap - pos, " [%u]=%016lx", ix, (unsigned long)gp[ix]);
         }
         pos += (size_t)ksnprintf(out + pos, cap - pos, "\n");
     }
-    if (ch && nv_pf_set && ch->id == nv_pf_chid && pos + 700 < cap) {
-        pos = nv_pb_decode(out, pos, cap, (gget + 511U) & 511U);
-        pos = nv_pb_decode(out, pos, cap, gget & 511U);
+    uint32_t cs = ch ? (uint32_t)(ch - nv_channels) : 0U;
+    if (ch && cs < 8U && nv_pf[cs].set) {
+        for (uint32_t g = 0; g < 12U && pos + 360 < cap; g++)
+            pos = nv_pb_decode(out, pos, cap, cs, g);
     }
     return pos;
 }
@@ -1963,7 +2016,7 @@ static void nv_gsp_init_rm_hierarchy(void)
 /* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
-    static char out[8192];
+    static char out[16384];
     size_t pos = 0;
     uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
@@ -3197,6 +3250,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                                 if (nv_bos[bi].used && gva >= nv_bos[bi].gpu_va &&
                                     gva < nv_bos[bi].gpu_va + nv_bos[bi].size) { xb = &nv_bos[bi]; break; }
                             }
+                            nv_gp_ovf_check(ch, put);
                             nv_push_record(ch, put, gp[put], gva, len_dw, xb, xb ? gva - xb->gpu_va : 0,
                                            (uint64_t)ep.va_len, false);
                         }
@@ -3435,6 +3489,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 uint64_t sync_bit = (push_ent.length & 0x00800000U) ? (1ULL << 63) : 0ULL;
                 gp[put] = (gva & ~3ULL) | ((len_dw & 0x1FFFFFULL) << 42) | sync_bit;
                 __asm__ volatile("clflush (%0)" :: "r"((void *)&gp[put]) : "memory");
+                nv_gp_ovf_check(ch, put);
                 nv_push_record(ch, put, gp[put], gva, len_dw, rec_bo, rec_off, rec_len, true);
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
@@ -3452,6 +3507,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 uint32_t gget = 0;
                 nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
                 nv_last_gp_get = gget;
+                nv_ch_gget[ch - nv_channels] = gget;
             }
             nv_fence_seq++;
             nv_exec_submits++;
@@ -3462,6 +3518,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     for (int w = 0; w < 2; w++) {
                         uint32_t gget = 0;
                         nv_pramin_read(ch->userd_vram_off + 0x88U, &gget, 4U);
+                        nv_ch_gget[ch - nv_channels] = gget;
                         if (gget == ch->gpfifo_put && nv_rd32(0x00400700U) == 0)
                             break;
                         nv_delay_ms(1);
