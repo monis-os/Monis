@@ -11,6 +11,7 @@
 #include "nvidia_gsp.h"
 #include "nvidia_ids.h"
 #include "nv_zpatch.h"
+#include "nv_st3d.h"
 #include "pci.h"
 #include "mm.h"
 #include "fs.h"
@@ -616,6 +617,34 @@ static uint32_t nv_bis_fences, nv_bis_payload = 0xB15E0000U;
 static volatile int nv_bis_busy;
 static uint32_t nv_bis_buf[NV_BIS_MAXDW];
 
+/* Full 3D-state shadow (subchannel 0, methods 0x0000..0x3FFC) per bisected channel slot (slots 0..15),
+ * plus a one-time copy taken at the first culprit, its address candidates and the GR ctx buffer list */
+#define NV_ST3D_SLOTS 16U
+#define NV_ADDR_MAX   40U
+static struct nv_st3d nv_st3d_tab[NV_ST3D_SLOTS];
+static struct nv_st3d nv_st3d_cul;
+static bool nv_cst_set;
+static uint32_t nv_cst_chid, nv_cst_hch;
+static struct { uint32_t m, v; uint8_t found; struct nv_bodesc d; } nv_addr[NV_ADDR_MAX];
+static uint32_t nv_addr_n;
+
+struct nv_grctx_rec {
+    uint32_t h_ch;
+    uint8_t  n, golden;
+    struct { uint16_t id; uint8_t nonmapped; uint64_t va; uint32_t size; } e[12];
+};
+static struct nv_grctx_rec nv_grctx[8];
+static uint32_t nv_grctx_n;
+
+/* Extended wait record (once per boot) */
+#define NV_BX_MS 400U
+struct nv_bisx {
+    bool     used;
+    uint8_t  state; /* 0 none, 1 slow (fence arrived), 2 PGRAPH intr, 3 RC event, 4 stuck */
+    uint32_t chid, t_ms, regs[8], rc_w1, rc_xid, rc_slot, st_rep[3];
+};
+static struct nv_bisx nv_bx;
+
 /* Fermi-and-later PGRAPH rejects a pitch-linear colour target (RT0 tile_mode flag 0x1000) while a zeta
  * target is enabled: CLEAR_BUFFERS with the depth bit raises DATA_ERROR (class error 0x12
  * RT_LINEAR_WITH_ZETA, seen as 0x3 INVALID_OPERATION on Tulpar) and the channel hangs with XID 69.
@@ -637,6 +666,7 @@ static void nv_bis_open(uint32_t slot, uint32_t chid)
     if (nv_bis[slot].used && nv_bis[slot].npush)
         nv_bis_hist[nv_bis_nhist++ % 8U] = nv_bis[slot];
     memset(&nv_bis[slot], 0, sizeof(nv_bis[slot]));
+    if (slot < NV_ST3D_SLOTS) memset(&nv_st3d_tab[slot], 0, sizeof(nv_st3d_tab[slot]));
     nv_bis[slot].used = true;
     nv_bis[slot].chid = chid;
     nv_ch_stalled[slot] = false;
@@ -816,21 +846,110 @@ static void nv_bis_finalize(uint8_t res)
     nv_pend_nce = 0;
 }
 
-/* Read-only look at the last 10 MSGQ slots (does not consume anything): count RC events */
+/* Read-only look at the last 10 MSGQ slots (does not consume anything): count RC events.
+ * Returns the slot index of the newest RC event, or 0xFFFFFFFF if none / no queue. */
+static uint32_t nv_msgq_rc_probe(uint32_t *n_out, uint32_t *w1_out, uint32_t *xid_out)
+{
+    uint32_t last = 0xFFFFFFFFU, n = 0, w1 = 0, xid = 0;
+    if (nv_msgq_va) {
+        const uint32_t *mw = (const uint32_t *)nv_msgq_va;
+        uint32_t mwp = mw[4] % (GSP_QUEUE_PAGES - 1U);
+        uint32_t start_s = (mwp > 10U) ? (mwp - 10U) : 0U;
+        for (uint32_t s = start_s; s < mwp; s++) {
+            const uint32_t *ms = (const uint32_t *)(nv_msgq_va + (1U + s) * GSP_PAGE_SIZE);
+            if (ms[13] == GSP_MSG_HDR_MAGIC && ms[15] == 0x1004U) {
+                n++;
+                w1 = ms[21];
+                xid = ms[22];
+                last = s;
+            }
+        }
+    }
+    *n_out = n; *w1_out = w1; *xid_out = xid;
+    return last;
+}
+
 static void nv_bis_rc_scan(struct nv_bisect *b)
 {
     b->c_rc_chk = 0;
+    b->c_rc_n = b->c_rc_w1 = b->c_rc_xid = 0;
     if (!nv_msgq_va) return;
     b->c_rc_chk = 1;
-    const uint32_t *mw = (const uint32_t *)nv_msgq_va;
-    uint32_t mwp = mw[4] % (GSP_QUEUE_PAGES - 1U);
-    uint32_t start_s = (mwp > 10U) ? (mwp - 10U) : 0U;
-    for (uint32_t s = start_s; s < mwp; s++) {
-        const uint32_t *ms = (const uint32_t *)(nv_msgq_va + (1U + s) * GSP_PAGE_SIZE);
-        if (ms[13] == GSP_MSG_HDR_MAGIC && ms[15] == 0x1004U) {
-            b->c_rc_n++;
-            b->c_rc_w1 = ms[21];
-            b->c_rc_xid = ms[22];
+    (void)nv_msgq_rc_probe(&b->c_rc_n, &b->c_rc_w1, &b->c_rc_xid);
+}
+
+static const uint32_t nv_bx_regs[8] = { 0x400100U, 0x400108U, 0x40010CU, 0x400110U,
+                                        0x400700U, 0x400704U, 0x400708U, 0x404000U };
+
+static void nv_bx_snap(uint32_t t_ms)
+{
+    nv_bx.t_ms = t_ms;
+    for (uint32_t r = 0; r < 8U; r++) nv_bx.regs[r] = nv_rd32(nv_bx_regs[r]);
+}
+
+/* Bounded (~400 ms + 3 x 5 ms stuck probes, 1 ms steps, TSC-timed so a slow sleep cannot extend it) extra
+ * wait after the first segment-fence timeout.  Once per boot.  Returns true only if the fence arrived. */
+static bool nv_bis_ext_wait(struct nv_bisect *b, uint32_t payload)
+{
+    volatile uint32_t *sem = nv_fence_va + NV_BIS_SEM_OFF / 4U;
+    uint64_t hz = cpu.tsc_mhz ? (uint64_t)cpu.tsc_mhz * 1000ULL : 2000000ULL; /* ticks per ms */
+    uint32_t bn, bw1, bxid;
+    uint32_t base_slot = nv_msgq_rc_probe(&bn, &bw1, &bxid);
+    nv_bx.chid = b->chid;
+    uint64_t t0 = rdtsc();
+    for (;;) {
+        uint32_t t_ms = (uint32_t)((rdtsc() - t0) / hz);
+        __asm__ volatile("clflush (%0)" :: "r"((void *)sem) : "memory");
+        __asm__ volatile("lfence" ::: "memory");
+        if (*sem == payload) { nv_bx.state = 1; nv_bx.t_ms = t_ms; return true; }
+        if (nv_rd32(0x400100U) != 0U) { nv_bx_snap(t_ms); nv_bx.state = 2; return false; }
+        uint32_t n, w1, xid;
+        uint32_t slot = nv_msgq_rc_probe(&n, &w1, &xid);
+        if (slot != 0xFFFFFFFFU && slot != base_slot) {
+            nv_bx_snap(t_ms);
+            nv_bx.rc_slot = slot; nv_bx.rc_w1 = w1; nv_bx.rc_xid = xid;
+            nv_bx.state = 3;
+            return false;
+        }
+        if (t_ms >= NV_BX_MS) {
+            nv_bx_snap(t_ms);
+            for (uint32_t k = 0; k < 3U; k++) {
+                nv_delay_ms(5);
+                nv_bx.st_rep[k] = nv_rd32(0x400700U);
+            }
+            nv_bx.state = 4;
+            return false;
+        }
+        nv_delay_ms(1);
+    }
+}
+
+/* One-time capture at the first culprit: copy the 3D shadow, resolve up to 40 candidate user GPU
+ * addresses (values 0x40000000..0x7FFFFFFF) against the BO table */
+static void nv_cst_capture(uint32_t slot, const struct nv_channel *ch)
+{
+    if (nv_cst_set || slot >= NV_ST3D_SLOTS) return;
+    nv_cst_set = true;
+    nv_cst_chid = ch->id;
+    nv_cst_hch = ch->h_channel;
+    memcpy(&nv_st3d_cul, &nv_st3d_tab[slot], sizeof(nv_st3d_cul));
+    nv_addr_n = 0;
+    for (uint32_t i = 0; i < NV_ST3D_WORDS && nv_addr_n < NV_ADDR_MAX; i++) {
+        if (!(nv_st3d_cul.bm[i >> 5] & (1U << (i & 31U)))) continue;
+        uint32_t v = nv_st3d_cul.v[i];
+        if (v < 0x40000000U || v > 0x7FFFFFFFU) continue;
+        bool dup = false;
+        for (uint32_t k = 0; k < nv_addr_n; k++) if (nv_addr[k].v == v) { dup = true; break; }
+        if (dup) continue;
+        uint32_t q = nv_addr_n++;
+        nv_addr[q].m = i << 2;
+        nv_addr[q].v = v;
+        nv_bo_describe(v, &nv_addr[q].d);
+        nv_addr[q].found = nv_addr[q].d.found ? 1U : 0U;
+        if (!nv_addr[q].d.found) {
+            struct nv_bodesc r;
+            nv_bo_describe((uint64_t)(v & ~0xFFFU), &r);
+            if (r.found) { nv_addr[q].d = r; nv_addr[q].found = 2U; }
         }
     }
 }
@@ -882,7 +1001,21 @@ static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, ui
         nv_gp_kick(ch);
         nv_bis_fences++;
         nv_bis_shadow_seg(b, &nv_bis_buf[i], sl, pidx, i); /* CPU-only, overlaps with the GPU running the segment */
-        if (!nv_bis_wait_sem(payload)) {
+        if (slot < NV_ST3D_SLOTS) nv_st3d_seg(&nv_st3d_tab[slot], 0U, &nv_bis_buf[i], sl);
+        bool sem_ok = nv_bis_wait_sem(payload);
+        bool ext_tried = false;
+        if (!sem_ok && !nv_bx.used) {
+            /* first timeout of the boot: take the usual snapshot now (the GSP may clear trap regs later),
+             * then keep polling, bounded */
+            static const uint32_t regs0[9] = { 0x400100U, 0x400108U, 0x40010CU, 0x400110U, 0x400700U,
+                                               0x400704U, 0x400708U, 0x404000U, 0x409C18U };
+            nv_bx.used = true;
+            ext_tried = true;
+            for (uint32_t r = 0; r < 9U; r++) b->c_regs[r] = nv_rd32(regs0[r]);
+            nv_bis_rc_scan(b);
+            sem_ok = nv_bis_ext_wait(b, payload);
+        }
+        if (!sem_ok) {
             b->culprit = true;
             b->done = true;
             if (nv_craw_cnt < 2U) {
@@ -894,8 +1027,10 @@ static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, ui
             {
                 static const uint32_t regs[9] = { 0x400100U, 0x400108U, 0x40010CU, 0x400110U, 0x400700U,
                                                   0x400704U, 0x400708U, 0x404000U, 0x409C18U };
-                for (uint32_t r = 0; r < 9U; r++) b->c_regs[r] = nv_rd32(regs[r]);
-                nv_bis_rc_scan(b);
+                if (!ext_tried) {
+                    for (uint32_t r = 0; r < 9U; r++) b->c_regs[r] = nv_rd32(regs[r]);
+                    nv_bis_rc_scan(b);
+                }
                 nv_bis_finalize(1U);
             }
             b->c_push = pidx; b->c_seg = seg; b->c_off = i; b->c_hdr = w;
@@ -905,6 +1040,7 @@ static uint32_t nv_bisect_push(struct nv_channel *ch, const struct nv_bo *bo, ui
             b->c_put = ch->gpfifo_put;
             b->c_pg = nv_rd32(0x400700U);
             b->c_fe = nv_rd32(0x404000U);
+            nv_cst_capture(slot, ch);
             abandoned = true;
             break;
         }
@@ -1031,6 +1167,82 @@ static size_t nv_bis_dump2(char *out, size_t pos, size_t cap)
     return pos;
 }
 
+static const char *nv_grctx_name(uint32_t id)
+{
+    switch (id) {
+    case 0:  return "main";
+    case 2:  return "patch";
+    case 3:  return "bundle_cb";
+    case 4:  return "pagepool";
+    case 5:  return "attribute_cb";
+    case 6:  return "rtv_cb";
+    case 9:  return "fecs_event";
+    case 10: return "priv_access_map";
+    case 11: return "unrestricted_priv_access_map";
+    default: return "unknown";
+    }
+}
+
+/* Extended-wait result, 3D shadow table, candidate address lookups and GR ctx buffers */
+static size_t nv_bis_dump3(char *out, size_t pos, size_t cap)
+{
+    if (nv_bx.used && nv_bx.state && pos + 700 < cap) {
+        const uint32_t *r = nv_bx.regs;
+        if (nv_bx.state == 1U) {
+            pos += (size_t)ksnprintf(out + pos, cap - pos, "BISECT_SLOW : waited_ms=%u\n", nv_bx.t_ms);
+        } else {
+            if (nv_bx.state == 3U)
+                pos += (size_t)ksnprintf(out + pos, cap - pos,
+                    "BISECT_RC : chan=%u t_ms=%u slot=%u w1=%x xid=%u\n",
+                    nv_bx.chid, nv_bx.t_ms, nv_bx.rc_slot, nv_bx.rc_w1, nv_bx.rc_xid);
+            if (nv_bx.state == 4U)
+                pos += (size_t)ksnprintf(out + pos, cap - pos,
+                    "BISECT_STUCK : status=%08x t_ms=%u status_re=%08x %08x %08x (5 ms apart)\n",
+                    r[4], nv_bx.t_ms, nv_bx.st_rep[0], nv_bx.st_rep[1], nv_bx.st_rep[2]);
+            pos += (size_t)ksnprintf(out + pos, cap - pos,
+                "BISECT_REG2 : t_ms=%u intr=%08x r108=%08x r10c=%08x clserr=%08x clserr_name=%s status=%08x "
+                "trap_a=%08x trap_d=%08x fe_esr=%08x\n",
+                nv_bx.t_ms, r[0], r[1], r[2], r[3], nv_clserr_name(r[3]), r[4], r[5], r[6], r[7]);
+        }
+    }
+    if (!nv_cst_set)
+        return pos;
+    /* ST3D: 8 entries per line, ascending method order */
+    uint32_t col = 0;
+    for (uint32_t i = 0; i < NV_ST3D_WORDS; i++) {
+        if (!(nv_st3d_cul.bm[i >> 5] & (1U << (i & 31U)))) continue;
+        if (pos + 160 >= cap) break;
+        if (col == 0U) pos += (size_t)ksnprintf(out + pos, cap - pos, "ST3D :");
+        pos += (size_t)ksnprintf(out + pos, cap - pos, " %x=%x", i << 2, nv_st3d_cul.v[i]);
+        if (++col == 8U) { pos += (size_t)ksnprintf(out + pos, cap - pos, "\n"); col = 0; }
+    }
+    if (col && pos + 4 < cap) pos += (size_t)ksnprintf(out + pos, cap - pos, "\n");
+    for (uint32_t q = 0; q < nv_addr_n && q < NV_ADDR_MAX && pos + 260 < cap; q++) {
+        const struct nv_bodesc *d = &nv_addr[q].d;
+        pos += (size_t)ksnprintf(out + pos, cap - pos,
+            "ADDR : %x=%x found=%u h=%u g=%u vram=%lx size=%lx bova=%lx tm=%x tf=%x kind=%x\n",
+            nv_addr[q].m, nv_addr[q].v, nv_addr[q].found, d->handle, d->is_gart ? 1U : 0U,
+            (unsigned long)d->vram_off, (unsigned long)d->size, (unsigned long)d->bova,
+            d->tile_mode, d->tile_flags, d->kind);
+    }
+    /* GRCTX: newest record for the culprit channel's handle (at most 16 lines) */
+    const struct nv_grctx_rec *gr = NULL;
+    for (uint32_t k = 1; k <= 8U && k <= nv_grctx_n; k++) {
+        const struct nv_grctx_rec *c = &nv_grctx[(nv_grctx_n - k) % 8U];
+        if (c->h_ch == nv_cst_hch) { gr = c; break; }
+    }
+    if (!gr) {
+        if (pos + 100 < cap)
+            pos += (size_t)ksnprintf(out + pos, cap - pos, "GRCTX : none recorded for h=%x\n", nv_cst_hch);
+        return pos;
+    }
+    for (uint32_t k = 0; k < gr->n && k < 12U && k < 16U && pos + 160 < cap; k++)
+        pos += (size_t)ksnprintf(out + pos, cap - pos, "GRCTX : %s(id=%u) va=%lx size=%x aperture=4%s h=%x\n",
+                                 nv_grctx_name(gr->e[k].id), gr->e[k].id, (unsigned long)gr->e[k].va,
+                                 gr->e[k].size, gr->e[k].nonmapped ? " nonmapped" : "", gr->h_ch);
+    return pos;
+}
+
 static size_t nv_bis_dump(char *out, size_t pos, size_t cap)
 {
     if (pos + 160 < cap)
@@ -1045,6 +1257,7 @@ static size_t nv_bis_dump(char *out, size_t pos, size_t cap)
     if (pos + 80 < cap)
         pos += (size_t)ksnprintf(out + pos, cap - pos, "BISECT_G : fences=%u/%u\n", nv_bis_fences, NV_BIS_FENCE_CAP);
     pos = nv_bis_dump2(out, pos, cap);
+    pos = nv_bis_dump3(out, pos, cap);
     return pos;
 }
 
@@ -2672,7 +2885,7 @@ static void nv_gsp_init_rm_hierarchy(void)
 /* Dump GSP MAILBOX0/1, CMDQ/MSGQ headers, and raw LibOS LOGINIT/LOGRM hex records into /proc/nvlog */
 static void nv_dump_gsp_logs(void)
 {
-    static char out[90112]; /* /proc/nv (<=16 KiB read cap) + this must stay under persist.c's 131072 byte buffer */
+    static char out[110592]; /* /proc/nv (<=16 KiB read cap) + this (108 KiB) must stay under persist.c's 131072 byte buffer */
     size_t pos = 0;
     uint32_t mb0 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX0);
     uint32_t mb1 = nv_sim_mode ? 0 : nv_rd32(NV_PGSP_BASE + NV_FLCN_MAILBOX1);
@@ -2982,6 +3195,10 @@ static uint32_t nv_gr_promote_channel(uint32_t h_ch, bool golden)
     pc.h_chan_client = nv_h_client;
     pc.h_object      = h_ch;
     static uint8_t zpg[4096];
+    struct nv_grctx_rec *grr = &nv_grctx[nv_grctx_n++ % 8U];
+    memset(grr, 0, sizeof(*grr));
+    grr->h_ch = h_ch;
+    grr->golden = golden ? 1U : 0U;
     for (int i = 0; i < nv_gr_ctx_nr && pc.entry_count < 16U; i++) {
         bool is_global    = (nv_gr_ctx_flags[i] & 1U) != 0;
         bool is_init      = (nv_gr_ctx_flags[i] & 2U) != 0;
@@ -3038,6 +3255,13 @@ static uint32_t nv_gr_promote_channel(uint32_t h_ch, bool golden)
         e->b_nonmapped  = is_nonmapped ? 1U : 0U;
         if (!is_nonmapped)
             e->gpu_virt_addr = gva;
+        if (grr->n < 12U) {
+            grr->e[grr->n].id = (uint16_t)nv_gr_ctx_id[i];
+            grr->e[grr->n].nonmapped = is_nonmapped ? 1U : 0U;
+            grr->e[grr->n].va = is_nonmapped ? 0ULL : gva;
+            grr->e[grr->n].size = sz;
+            grr->n++;
+        }
         if (e->b_initialize) {
             e->gpu_phys_addr = vram;
             e->size          = sz;
