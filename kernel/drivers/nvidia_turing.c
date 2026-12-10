@@ -752,7 +752,7 @@ static void nv_gp_wait_ring(struct nv_channel *ch)
  * per-channel sequence number into the shared fence page (GPU VA 0x0F000000 + NV_PF_SEM_OFF + slot*4).
  * BOs remember the seq of the last submission that referenced them, so CPU_PREP and Wayland
  * presentation wait for exactly that work instead of guessing from PGRAPH idle.
- * Fence pushbuffers: one 4 KiB page per channel slot at NV_PF_PB_GVA + slot*0x1000, 64 x 64-byte slots
+ * Fence pushbuffers: one 4 KiB page per channel slot at NV_PF_PB_GVA + slot*0x1000, 32 x 128-byte slots
  * (above the bisect page 0x0DF11000, below the per-channel GPFIFOs at 0x0E000000).
  * ---------------------------------------------------------------------------------------------- */
 static bool nv_vmm_map_4k(uint64_t gpu_va, uint64_t phys_addr, bool is_sysmem);
@@ -763,6 +763,7 @@ static uint64_t nv_pf_pb_pa[NV_MAX_CHANNELS];
 static uint32_t nv_pf_seq[NV_MAX_CHANNELS];      /* last emitted seq per slot */
 static bool     nv_pf_dead[NV_MAX_CHANNELS];     /* missed a deadline; skip waits until the fence moves */
 static uint32_t nv_pf_dead_val[NV_MAX_CHANNELS];
+extern uint64_t pit_lost_ticks;
 static uint32_t nv_pf_emits, nv_pf_skips, nv_pf_waits, nv_pf_timeouts, nv_pf_max_ms;
 static uint32_t nv_pf_prep_waits, nv_pf_prep_busy, nv_pf_present_waits, nv_pf_present_to;
 
@@ -813,8 +814,11 @@ static bool nv_pf_wait(uint32_t slot, uint32_t seq, uint32_t max_ms)
 }
 
 /* Queue the completion fence for everything queued so far on ch (caller publishes GP_PUT).  Returns the
- * seq, or 0 when no fence could be queued. */
-static uint32_t nv_pf_emit(struct nv_channel *ch)
+ * seq, or 0 when no fence could be queued.  flush: the submission draws into a buffer the CPU reads next
+ * (Wayland PRIME swapchain), so before the release: host WFI, L2 FLUSH_DIRTY (GPU L2 may still hold the
+ * frame's sysmem writes), SYS_MEMBAR.  Method values from NVIDIA clc46f.h (535.113.01). */
+static uint32_t nv_pf_flushes;
+static uint32_t nv_pf_emit(struct nv_channel *ch, bool flush)
 {
     uint32_t slot = (uint32_t)(ch - nv_channels);
     if (slot >= NV_MAX_CHANNELS || !nv_pf_pb_pa[slot] || !nv_fence_va || nv_sim_mode || !nv_bar0 ||
@@ -822,8 +826,8 @@ static uint32_t nv_pf_emit(struct nv_channel *ch)
         return 0;
     uint32_t seq = nv_pf_seq[slot] + 1U;
     if (seq == 0U) seq = 1U;
-    /* the pushbuffer slot is reused every 64 fences: its previous fence must have executed */
-    if (seq > 64U && !nv_pf_reached(slot, seq - 64U) && !nv_pf_wait(slot, seq - 64U, 20U)) {
+    /* the pushbuffer slot is reused every 32 fences: its previous fence must have executed */
+    if (seq > 32U && !nv_pf_reached(slot, seq - 32U) && !nv_pf_wait(slot, seq - 32U, 20U)) {
         nv_pf_skips++;
         return 0;
     }
@@ -835,15 +839,28 @@ static uint32_t nv_pf_emit(struct nv_channel *ch)
         return 0;
     }
     uint64_t sva = NV_BIS_FENCE_GVA + NV_PF_SEM_OFF + (uint64_t)slot * 4U;
-    uint32_t *fp = (uint32_t *)P2V(nv_pf_pb_pa[slot]) + (seq & 63U) * 16U;
-    fp[0] = 0x20040004U; /* NVC46F_SEMAPHOREA..D */
-    fp[1] = (uint32_t)(sva >> 32);
-    fp[2] = (uint32_t)(sva & 0xFFFFFFFFU);
-    fp[3] = seq;
-    fp[4] = 0x01000002U; /* OPERATION_RELEASE | RELEASE_SIZE_4BYTE, WFI enabled */
+    uint32_t *fp = (uint32_t *)P2V(nv_pf_pb_pa[slot]) + (seq & 31U) * 32U;
+    uint32_t k = 0;
+    if (flush) {
+        fp[k++] = 0x2001001EU; fp[k++] = 1U;          /* NVC46F_WFI, SCOPE_ALL */
+        fp[k++] = 0x2004000AU;                        /* NVC46F_MEM_OP_A..D */
+        fp[k++] = 0U; fp[k++] = 0U; fp[k++] = 0U;
+        fp[k++] = 0x10U << 27;                        /* MEM_OP_D OPERATION_L2_FLUSH_DIRTY */
+        fp[k++] = 0x2004000AU;
+        fp[k++] = 0U; fp[k++] = 0U; fp[k++] = 0U;     /* MEM_OP_C MEMBAR_TYPE_SYS_MEMBAR */
+        fp[k++] = 0x05U << 27;                        /* MEM_OP_D OPERATION_MEMBAR */
+        nv_pf_flushes++;
+    }
+    fp[k++] = 0x20040004U; /* NVC46F_SEMAPHOREA..D */
+    fp[k++] = (uint32_t)(sva >> 32);
+    fp[k++] = (uint32_t)(sva & 0xFFFFFFFFU);
+    fp[k++] = seq;
+    fp[k++] = 0x01000002U; /* OPERATION_RELEASE | RELEASE_SIZE_4BYTE, WFI enabled */
     __asm__ volatile("clflush (%0)" :: "r"((void *)fp) : "memory");
-    nv_gp_put_entry(ch, ((NV_PF_PB_GVA + (uint64_t)slot * 0x1000ULL + (uint64_t)(seq & 63U) * 64ULL) & ~3ULL) |
-                        (5ULL << 42));
+    __asm__ volatile("clflush (%0)" :: "r"((void *)(fp + 16)) : "memory");
+    __asm__ volatile("sfence" ::: "memory");
+    nv_gp_put_entry(ch, ((NV_PF_PB_GVA + (uint64_t)slot * 0x1000ULL + (uint64_t)(seq & 31U) * 128ULL) & ~3ULL) |
+                        ((uint64_t)k << 42));
     nv_pf_seq[slot] = seq;
     nv_pf_emits++;
     return seq;
@@ -1379,9 +1396,10 @@ static size_t nv_bis_dump(char *out, size_t pos, size_t cap)
             nv_linear_rt_zeta_workaround ? 1U : 0U);
     if (pos + 200 < cap)
         pos += (size_t)ksnprintf(out + pos, cap - pos,
-            "PFENCE : emits=%u skips=%u waits=%u timeouts=%u max_ms=%u prep_waits=%u prep_busy=%u present_waits=%u present_to=%u bisect=%u\n",
+            "PFENCE : emits=%u skips=%u waits=%u timeouts=%u max_ms=%u prep_waits=%u prep_busy=%u present_waits=%u present_to=%u flushes=%u lost_ticks=%lu bisect=%u\n",
             nv_pf_emits, nv_pf_skips, nv_pf_waits, nv_pf_timeouts, nv_pf_max_ms, nv_pf_prep_waits,
-            nv_pf_prep_busy, nv_pf_present_waits, nv_pf_present_to, nv_bisect_enabled ? 1U : 0U);
+            nv_pf_prep_busy, nv_pf_present_waits, nv_pf_present_to, nv_pf_flushes,
+            (unsigned long)pit_lost_ticks, nv_bisect_enabled ? 1U : 0U);
     for (uint32_t i = 0; i < NV_MAX_CHANNELS && pos + 80 < cap; i++) {
         if (!nv_channels[i].used || !nv_pf_pb_pa[i] || !nv_fence_va) continue;
         pos += (size_t)ksnprintf(out + pos, cap - pos, "PFENCE_CH : slot=%u chid=%u seq=%u done=%u dead=%u\n",
@@ -4591,7 +4609,7 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                 ch->gpfifo_put = (put + 1U) % ch->gpfifo_entries;
             }
             /* Completion fence for this whole submission (queued behind it, WFI) */
-            uint32_t pf_seq = nv_rm_objects_ready ? nv_pf_emit(ch) : 0U;
+            uint32_t pf_seq = nv_rm_objects_ready ? nv_pf_emit(ch, present_hit) : 0U;
             if (ch->userd_vram_off) {
                 uint32_t gput = ch->gpfifo_put;
                 nv_pramin_write(ch->userd_vram_off + 0x8CU, &gput, 4U);
