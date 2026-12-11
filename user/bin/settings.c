@@ -823,7 +823,7 @@ static void page_apps(struct cc *c)
         { N_("Calculator"), N_("Quick calculations"), "/bin/calculator", ICON_CALC },
         { N_("System Monitor"), N_("Processes, memory and network"), "/bin/monitor", ICON_MONITOR },
         { N_("GPU Benchmark"), N_("Live 3D wireframe & DRM/KMS benchmark"), "/bin/gpubench", ICON_MONITOR },
-        { N_("Minecraft 1.18"), N_("Minecraft Java 1.18 (Fabric + Sodium)"), "/bin/minecraft", ICON_TILES2048 },
+        { N_("Prism Launcher"), N_("Minecraft launcher (Fabric, mods, accounts)"), "/linux/usr/bin/prism", ICON_TILES2048 },
         { N_("Snake"), N_("A small game for a short break"), "/bin/snake", ICON_SNAKE },
         { N_("Monis Setup"), N_("Live Desktop or Install Monis setup wizard"), "/bin/setup", ICON_SETTINGS },
     };

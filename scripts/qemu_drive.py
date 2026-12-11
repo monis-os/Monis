@@ -116,7 +116,7 @@ def main():
         media = ['-cdrom', iso]
     extra = shlex.split(os.environ.get('QEMU_EXTRA_ARGS', ''))
     qemu = subprocess.Popen([
-        'qemu-system-x86_64', '-m', os.environ.get('QEMU_MEM', '512M'), '-machine', 'pc', '-vga', 'std',
+        'qemu-system-x86_64', '-m', os.environ.get('QEMU_MEM', '512M'), '-machine', 'pc', '-cpu', os.environ.get('QEMU_CPU', 'qemu64'), '-vga', 'std',
         *shlex.split(os.environ.get('QEMU_NETARGS', '-nic user,model=e1000')),   # WP-283: QEMU_NETARGS adds a netdev id for filter-dump
         '-audiodev', os.environ.get('QEMU_AUDIODEV', 'none,id=snd0'), '-device', 'intel-hda',
         '-device', 'hda-duplex,audiodev=snd0', *media, *extra,

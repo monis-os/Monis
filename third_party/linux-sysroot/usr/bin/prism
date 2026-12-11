@@ -1,0 +1,85 @@
+#!/linux/bin/bash
+# Monis launcher for Prism Launcher (portable Qt6 build under /linux/opt/prism).
+# Persistent (small): /home/prism = prismlauncher.cfg, accounts.json, instances/.
+# Bulky downloads (libraries, assets, meta) live in /tmp/prism and are fetched again each boot,
+# because /home is snapshotted to the 64 MiB data partition.
+P=/linux/opt/prism
+D=/tmp/prism
+H=/home/prism
+export HOME=/home
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+export QT_QPA_PLATFORM=wayland QT_WAYLAND_DISABLE_WINDOWDECORATION=0 QT_QPA_PLATFORMTHEME=
+export QT_QUICK_BACKEND=software QT_OPENGL=software NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory
+export PRISMLAUNCHER_DISABLE_GLVULKAN=1
+mkdir -p "$XDG_RUNTIME_DIR" "$D" "$H/instances" /home/logs /home/.mesa_cache /tmp
+exec >> /home/logs/prism.log 2>&1
+echo "=== prism launch pid=$$ ==="
+
+# a second start would only open a second window on the same data dir
+PIDF="$D/launcher.pid"
+if [ -s "$PIDF" ]; then
+  OLD="$(cat "$PIDF" 2>/dev/null)"
+  if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then
+    [ -x /bin/notify ] && /bin/notify "Prism Launcher" "Prism Launcher is already running or starting, please wait"
+    exit 0
+  fi
+fi
+echo $$ > "$PIDF"
+
+# config + accounts come from /home; instances (worlds, mods, options) are the persistent directory itself
+[ -f "$H/prismlauncher.cfg" ] && cp "$H/prismlauncher.cfg" "$D/prismlauncher.cfg"
+[ -f "$H/accounts.json" ] && cp "$H/accounts.json" "$D/accounts.json"
+[ -e "$D/instances" ] || /linux/bin/busybox ln -s "$H/instances" "$D/instances"
+if [ ! -f "$D/prismlauncher.cfg" ]; then
+  cat > "$D/prismlauncher.cfg" <<CFG
+[General]
+ApplicationTheme=system
+AutoUpdate=false
+AutomaticJavaDownload=false
+AutomaticJavaSwitch=false
+JavaPath=/linux/usr/lib/jvm/java-21-openjdk-amd64/bin/java
+MaxMemAlloc=4096
+MinMemAlloc=512
+UseNativeGLFW=true
+CustomGLFWPath=/linux/usr/lib/x86_64-linux-gnu/libglfw_monis.so
+UseNativeOpenAL=true
+CustomOpenALPath=/linux/usr/lib/x86_64-linux-gnu/libopenal.so.1
+ShowConsole=false
+JvmArgs=-XX:+ErrorFileToStderr -XX:+UseG1GC -XX:MaxGCPauseMillis=15 -XX:+ParallelRefProcEnabled -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=25 -XX:G1ReservePercent=20 -XX:G1HeapRegionSize=8M -Dorg.lwjgl.librarypath=/linux/opt/minecraft/natives -Dorg.lwjgl.util.NoChecks=true
+CFG
+fi
+
+# GPU: only trust the RTX path once the driver verified a real GPU fence (same rule as before)
+if grep -q 'hw_fence=0x1337c0de' /proc/nv 2>/dev/null && grep -q 'gr=0x0 ' /proc/nv 2>/dev/null; then
+  export GALLIUM_DRIVER=nouveau mesa_glthread=false
+else
+  export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+fi
+export EGL_PLATFORM=wayland LIBGL_DRIVERS_PATH=/linux/usr/lib/x86_64-linux-gnu/dri
+export __EGL_VENDOR_LIBRARY_FILENAMES=/linux/usr/share/glvnd/egl_vendor.d/50_mesa.json
+export MESA_GL_VERSION_OVERRIDE=4.5 MESA_GLSL_VERSION_OVERRIDE=450 MESA_NO_ERROR=1
+export MESA_SHADER_CACHE_DIR=/home/.mesa_cache ALSOFT_DRIVERS=alsa
+export LP_NUM_THREADS=4 LP_PERF=no_mipmap,no_mip_linear,no_rho_approx,no_linear
+export JAVA_HOME=/linux/usr/lib/jvm/java-21-openjdk-amd64
+# what the game (started by Prism) needs to find Java, GLFW and the system libraries; Prism itself uses --library-path
+/linux/bin/busybox mkdir -p /tmp/mc-glfw
+[ -e /linux/opt/minecraft/natives/libglfw_wayland.so ] && /linux/bin/busybox ln -sf /linux/opt/minecraft/natives/libglfw_wayland.so /tmp/mc-glfw/libglfw.so.3
+printf '<Multi_key> <space> <space> : " " nobreakspace\n' > /tmp/.XCompose
+export XCOMPOSEFILE=/tmp/.XCompose
+export LD_LIBRARY_PATH=/tmp/mc-glfw:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib/server:/linux/usr/lib/x86_64-linux-gnu:/linux/opt/minecraft/natives
+
+# keep the small persistent files in step while Prism runs (a shutdown does not wait for Prism to exit)
+sync_out() {
+  for f in prismlauncher.cfg accounts.json; do
+    [ -f "$D/$f" ] && ! cmp -s "$D/$f" "$H/$f" 2>/dev/null && cp "$D/$f" "$H/$f"
+  done
+}
+# sharun (the bundle's own wrapper) segfaults under Monis, so start the real binary through the bundled loader
+SL=$P/shared/lib; QT=$SL/home/runner/work/PrismLauncher/Qt/6.11.2/gcc_64
+export QT_PLUGIN_PATH=$QT/plugins QT_QPA_PLATFORM_PLUGIN_PATH=$QT/plugins/platforms XDG_DATA_DIRS=$P/share:/linux/usr/share
+export FONTCONFIG_PATH=$P/etc/fonts XKB_CONFIG_ROOT=$P/share/X11/xkb QT_QPA_PLATFORMTHEME= QML_IMPORT_PATH=$QT/qml
+( exec "$SL/ld-linux-x86-64.so.2" --library-path "$SL:$QT/lib" "$P/shared/bin/prismlauncher" -d "$D" "$@" ) &
+PRISM=$!
+while kill -0 "$PRISM" 2>/dev/null; do sleep 15; sync_out; done
+sync_out
+rm -f "$PIDF"

@@ -10,4 +10,5 @@ $T --mode=0644 --exclude=./bin --exclude=./linux/bin --exclude=./linux/usr/libex
 $T --mode=0755 -rf "$OUT" -C "$ROOT" ./bin
 $T --mode=0755 -rf "$OUT" -C "$ROOT" ./linux/bin ./linux/usr/libexec
 chmod 755 "$ROOT/linux/usr/bin/firefox" 2>/dev/null || true
+chmod 755 "$ROOT/linux/usr/bin/prism" 2>/dev/null || true
 $T --mode=0755 -rf "$OUT" -C "$ROOT" ./linux/usr/bin

@@ -387,7 +387,7 @@ def write_array(f, name, vals):
 
 APP_ICON_SRC = [   # (rail app ids, PNG) found at build time; missing files are skipped
     (["firefox", "firefox-esr", "org.mozilla.firefox"], "third_party/firefox-esr/browser/chrome/icons/default/default128.png"),
-    (["minecraft", "Minecraft"], "scripts/minecraft_icon.png"),
+    (["prismlauncher", "Prism Launcher", "minecraft"], "scripts/prism_icon.png"),
 ]
 
 

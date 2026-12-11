@@ -12,4 +12,5 @@ third_party/nvidia-fw/
 third_party/mesa-gl/
 third_party/openjdk-21/
 third_party/minecraft-1.18/
+third_party/prismlauncher/
 scripts/__pycache__/

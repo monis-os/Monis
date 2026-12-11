@@ -164,7 +164,7 @@ static struct app_def apps[APP_ALL] = {   /* [APP_DYN..] are filled in at run ti
     [APP_MINES]    = { N_("Mines"),          "/bin/mines",      NULL, NULL, ICON_MINES,    true,  false, ACCENT_GAMES_MINES },
     [APP_SOLITAIRE] = { N_("Solitaire"),     "/bin/solitaire",  NULL, NULL, ICON_CARDS,    true,  false, ACCENT_GAMES_CARDS },
     [APP_2048]     = { N_("2048"),           "/bin/2048",       NULL, NULL, ICON_TILES2048, true, false, ACCENT_GAMES_2048 },
-    [APP_MINECRAFT] = { N_("Minecraft"),     "/bin/minecraft",  NULL, NULL, ICON_TILES2048, true, true,  0xF59E0B },
+    [APP_MINECRAFT] = { N_("Prism Launcher"), "/linux/usr/bin/prism", NULL, NULL, ICON_TILES2048, true, true,  0xF59E0B },
     [APP_LINUX]    = { N_("Linux app"),      NULL,              NULL, NULL, ICON_APP,     false, false, 0x94A3B8 },
 };
 
@@ -989,7 +989,7 @@ static void pretty_appid(char *out, size_t cap, const char *id)
  * distinct unknown id with a prettified name, else the generic "Linux app" */
 static int app_for_id(const char *id)
 {
-    if (streq_ci(id, "minecraft"))
+    if (streq_ci(id, "minecraft") || streq_ci(id, "org.prismlauncher.PrismLauncher") || streq_ci(id, "prismlauncher"))
         return APP_MINECRAFT;
     for (int i = 0; i < APP_COUNT; i++) {
         const char *path = apps[i].path;
@@ -1721,7 +1721,7 @@ struct cinnamon_app_def {
 
 static const struct cinnamon_app_def cinnamon_apps[] = {
     { N_("Firefox"),               N_("Web Browser"),             ICON_BROWSER,  APP_FIREFOX,   NULL },
-    { N_("Minecraft"),             "",                            ICON_TILES2048, APP_MINECRAFT, NULL },
+    { N_("Prism Launcher"),        N_("Minecraft launcher"),                            ICON_TILES2048, APP_MINECRAFT, NULL },
     { N_("Terminal"),              N_("Command Shell"),          ICON_TERMINAL, APP_TERMINAL,  NULL },
     { N_("Text Editor"),           N_("Notes and documents"),     ICON_EDITOR,   APP_NOTES,     NULL },
     { N_("Calculator"),            N_("Basic & scientific math"), ICON_CALC,     APP_CALC,      NULL },
@@ -5121,7 +5121,7 @@ void gui_init(void)
     if (!wallpaper)
         return;
     apps[APP_FIREFOX].cimg = app_icon_find("firefox");
-    apps[APP_MINECRAFT].cimg = app_icon_find("minecraft");
+    apps[APP_MINECRAFT].cimg = app_icon_find("prismlauncher");
     build_wallpaper();
     mx = rail_w() + 40;
     my = H / 2;

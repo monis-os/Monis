@@ -179,7 +179,7 @@ NETSURF_SRC    := $(filter-out third_party/libutf8proc/src/utf8proc_data.c \
                        \( -path 'third_party/netsurf' -o -path 'third_party/netsurf-shim' -o -path 'third_party/ns311' \
                           -o -path 'third_party/linux-iwlwifi' -o -path 'third_party/linux-sysroot' -o -path 'third_party/linux-bin' \
                           -o -path 'third_party/firefox-esr' -o -path 'third_party/cjk-font' -o -path 'third_party/iwlwifi-fw' \
-                          -o -path 'third_party/mesa-gl' -o -path 'third_party/openjdk-21' -o -path 'third_party/minecraft-1.18' \) -prune \
+                          -o -path 'third_party/mesa-gl' -o -path 'third_party/openjdk-21' -o -path 'third_party/minecraft-1.18' -o -path 'third_party/prismlauncher' \) -prune \
                        -o -name '*.c' -print)))
 NETSURF_OBJ    := $(NETSURF_SRC:%=$(B)/%.o)
 
@@ -513,7 +513,7 @@ $(GEN)/webfonts.c: scripts/gen_fonts.py
 > @echo "  GEN     $@"
 > @python3 $< web $@ > /dev/null
 
-$(GEN)/icons.c: scripts/gen_icons.py $(wildcard third_party/firefox-esr/browser/chrome/icons/default/default128.png scripts/minecraft_icon.png)
+$(GEN)/icons.c: scripts/gen_icons.py $(wildcard third_party/firefox-esr/browser/chrome/icons/default/default128.png scripts/prism_icon.png)
 > @mkdir -p $(@D)
 > @echo "  GEN     $@"
 > @python3 $< $@ $(GEN)/icons_preview.png > /dev/null
@@ -590,7 +590,7 @@ third_party/linux-bin/smpstress: third_party/linux-bin/smpstress.c
 > @echo "  CC      $@"
 > @$(CC) -static -O2 -pthread -o $@ $<
 
-$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress third_party/linux-bin/drmtest third_party/linux-bin/egltest $(wildcard third_party/linux-sysroot/bin/bash third_party/linux-sysroot/usr/bin/firefox third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61) $(wildcard third_party/iwlwifi-fw/LICENCE*) $(IWL_FW)
+$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress third_party/linux-bin/drmtest third_party/linux-bin/egltest $(wildcard third_party/linux-sysroot/bin/bash third_party/linux-sysroot/usr/bin/firefox third_party/linux-sysroot/usr/bin/prism third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61) $(wildcard third_party/iwlwifi-fw/LICENCE*) $(IWL_FW)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin $(B)/rootfs/lib/firmware
@@ -639,10 +639,11 @@ ifeq ($(NVSIM),1)
 KCFLAGS      += -DNV_SIM_DEFAULT=1
 IWL_CFLAGS   += -DNV_SIM_DEFAULT=1
 endif
-PAYLOAD_SRC  := $(wildcard third_party/firefox-esr/firefox third_party/firefox-esr/distribution/policies.json third_party/cjk-font/NotoSansCJK-Regular.ttc third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61 third_party/mesa-gl/libEGL.so.1 third_party/openjdk-21/java-21-openjdk-amd64/release third_party/linux-sysroot/usr/share/monis/McDownload118.java third_party/linux-sysroot/usr/share/monis/McAuth.java third_party/linux-sysroot/etc/ssl/certs/ca-certificates.crt $(if $(filter 0,$(PUBLIC_BETA)),third_party/minecraft-1.18/classpath.txt third_party/minecraft-1.18/fabric_classpath.txt third_party/minecraft-1.18/fabric_cache/remappedJars/minecraft-1.18-0.20.1/client-intermediary.jar)) $(IWL_FW) $(NV_FW) $(LANGPACK)
+PAYLOAD_SRC  := $(wildcard third_party/firefox-esr/firefox third_party/firefox-esr/distribution/policies.json third_party/cjk-font/NotoSansCJK-Regular.ttc third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61 third_party/mesa-gl/libEGL.so.1 third_party/openjdk-21/java-21-openjdk-amd64/release third_party/prismlauncher/tree/PrismLauncher third_party/linux-sysroot/etc/ssl/certs/ca-certificates.crt $(if $(filter 0,$(PUBLIC_BETA)),third_party/minecraft-1.18/classpath.txt third_party/minecraft-1.18/fabric_classpath.txt third_party/minecraft-1.18/fabric_cache/remappedJars/minecraft-1.18-0.20.1/client-intermediary.jar)) $(IWL_FW) $(NV_FW) $(LANGPACK)
 $(PAYLOAD): scripts/mkpayload.py $(PAYLOAD_KEEP) $(PAYLOAD_SRC)
 > @python3 scripts/mkpayload.py build --out $@ --sysroot third_party/linux-sysroot --keep $(PAYLOAD_KEEP) \
 >   --tree /linux/opt/firefox=third_party/firefox-esr \
+>   $(if $(wildcard third_party/prismlauncher/tree),--tree /linux/opt/prism=third_party/prismlauncher/tree) \
 >   $(if $(wildcard third_party/mesa-gl),--tree /linux/usr/lib/x86_64-linux-gnu=third_party/mesa-gl) \
 >   $(if $(wildcard third_party/openjdk-21),--tree /linux/usr/lib/jvm=third_party/openjdk-21) \
 >   $(if $(and $(filter 0,$(PUBLIC_BETA)),$(wildcard third_party/minecraft-1.18)),--tree /linux/opt/minecraft=third_party/minecraft-1.18,$(if $(wildcard third_party/minecraft-1.18/natives),--tree /linux/opt/minecraft/natives=third_party/minecraft-1.18/natives)) \
