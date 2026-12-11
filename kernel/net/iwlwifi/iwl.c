@@ -319,6 +319,33 @@ static struct {
 } g;
 
 /* ---- logging ---- */
+/* The first firmware failure and what led up to it. The retry loop after a crash floods the
+ * 64-line ring within minutes, so the first error tables and the lines just before them are
+ * copied here the moment the first failure is seen and never overwritten. */
+#define FF_CAP 12288
+static char ff_buf[FF_CAP];
+static size_t ff_n;
+static bool ff_on;
+
+static void ff_add(const char *l)
+{
+    size_t len = strlen(l);
+    if (ff_n + len + 2 > FF_CAP)
+        return;
+    memcpy(ff_buf + ff_n, l, len);
+    ff_n += len;
+    ff_buf[ff_n++] = '\n';
+    ff_buf[ff_n] = 0;
+}
+
+size_t iwl_first_fail_dump(char *buf, size_t cap)
+{
+    size_t n = ff_n < cap - 1 ? ff_n : cap - 1;
+    memcpy(buf, ff_buf, n);
+    buf[n] = 0;
+    return n;
+}
+
 static void ilog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void ilog(const char *fmt, ...)
 {
@@ -329,6 +356,17 @@ static void ilog(const char *fmt, ...)
     va_end(ap);
     g.log_seq++;
     kprintf("iwl: %s\n", line);
+    if (!ff_on) {
+        if (strstr(line, "error table") || strstr(line, "soft-restarting") || strstr(line, "FAIL at")) {
+            ff_on = true;
+            unsigned back = g.log_seq - 1 < 24 ? g.log_seq - 1 : 24;
+            for (unsigned i = back; i > 0; i--)
+                ff_add(g.log[(g.log_seq - 1 - i) % LOG_LINES]);
+            ff_add(line);
+        }
+    } else {
+        ff_add(line);
+    }
 }
 
 size_t iwl_log_dump(char *buf, size_t cap)

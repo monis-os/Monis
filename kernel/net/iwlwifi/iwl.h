@@ -24,6 +24,7 @@ int iwl_ctl(int op, void *arg, size_t count);
 const char *iwl_diag(void);
 /* the last 64 log lines, oldest first, newline separated; returns bytes written */
 size_t iwl_log_dump(char *buf, size_t cap);
+size_t iwl_first_fail_dump(char *buf, size_t cap);   /* the first firmware failure, kept apart from the ring */
 /* Stage B hardware primitives used by wifi.c */
 const uint8_t *iwl_mac(void);
 int iwl_start_scan(void);

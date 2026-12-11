@@ -139,12 +139,18 @@ static bool auto_fast;                         /* first attempt: straight back t
 static unsigned auto_tries;
 static uint64_t auto_at;                       /* when the next automatic attempt starts (0 = none) */
 static unsigned lk_tx_fail, lk_dec_fail, lk_probe_ack, lk_deauth, lk_assoc_ok;
+static unsigned lk_pn_dup, lk_pn_old, lk_mic_fail;   /* what the decrypt failures were: same PN again, older PN, bad MIC */
 static bool tx_next_probe;
 
 #define WLOG_LINES 64
 #define WLOG_W     100
 static char wlog_buf[WLOG_LINES][WLOG_W];
 static unsigned wlog_seq;
+/* a copy of the ring taken the first time the auto-reconnect reaches attempt 3, so the
+ * retry loop cannot overwrite what happened right before the link died */
+static char wlog_frozen[WLOG_LINES][WLOG_W];
+static unsigned wlog_frozen_seq;
+static bool wlog_frozen_on;
 
 static void wlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void wlog(const char *fmt, ...)
@@ -159,12 +165,35 @@ static void wlog(const char *fmt, ...)
     kvsnprintf(line + n, (size_t)(WLOG_W - n), fmt, ap);
     va_end(ap);
     wlog_seq++;
+    if (!wlog_frozen_on && strncmp(line + n, "autoconnect: attempt 3 ", 23) == 0) {
+        memcpy(wlog_frozen, wlog_buf, sizeof wlog_frozen);
+        wlog_frozen_seq = wlog_seq;
+        wlog_frozen_on = true;
+    }
 }
 
 /* the last link events, oldest first, then the counters; for `wifi log` */
 size_t wifi_log_dump(char *buf, size_t cap)
 {
     size_t n = 0;
+    if (wlog_frozen_on) {
+        static const char hdr[] = "--- link events up to the first auto-reconnect failure ---\n";
+        memcpy(buf + n, hdr, sizeof hdr - 1);
+        n += sizeof hdr - 1;
+        unsigned ff = wlog_frozen_seq > WLOG_LINES ? wlog_frozen_seq - WLOG_LINES : 0;
+        for (unsigned q = ff; q < wlog_frozen_seq; q++) {
+            const char *l = wlog_frozen[q % WLOG_LINES];
+            size_t len = strlen(l);
+            if (n + len + 2 > cap / 2)
+                break;
+            memcpy(buf + n, l, len);
+            n += len;
+            buf[n++] = '\n';
+        }
+        static const char hdr2[] = "--- latest link events ---\n";
+        memcpy(buf + n, hdr2, sizeof hdr2 - 1);
+        n += sizeof hdr2 - 1;
+    }
     unsigned first = wlog_seq > WLOG_LINES ? wlog_seq - WLOG_LINES : 0;
     for (unsigned q = first; q < wlog_seq; q++) {
         const char *l = wlog_buf[q % WLOG_LINES];
@@ -175,12 +204,13 @@ size_t wifi_log_dump(char *buf, size_t cap)
         n += len;
         buf[n++] = '\n';
     }
-    char tail[256];
+    char tail[320];
     ksnprintf(tail, sizeof tail,
               "counters: beacons %u missed %u losses %u deauths %u assoc ok %u tx fail %u decrypt fail %u probe acks %u\n"
+              "decrypt fail split: duplicate pn %u, older pn %u, mic %u\n"
               "polls %u, max poll gap %u ms, gaps over %d ms: %u\n",
               sup.beacons, sup.missed, sup.losses, lk_deauth, lk_assoc_ok, lk_tx_fail, lk_dec_fail, lk_probe_ack,
-              sup.polls, sup.max_gap, WSUP_POLL_CAP_MS, sup.long_gaps);
+              lk_pn_dup, lk_pn_old, lk_mic_fail, sup.polls, sup.max_gap, WSUP_POLL_CAP_MS, sup.long_gaps);
     size_t tl = strlen(tail);
     if (n + tl < cap) {
         memcpy(buf + n, tail, tl);
@@ -665,14 +695,20 @@ static long ccmp_decrypt(uint8_t *f, size_t len, size_t hl, bool group, const ch
     uint64_t *min = (group ? rx_gpn_min : rx_pn_min) + (nonce[0] & 15);
     if (pnv < *min) {
         cnt.replay++;
+        if (pnv + 1 == *min)
+            lk_pn_dup++;                       /* the AP re-sent a frame we already took (our ACK was lost) */
+        else
+            lk_pn_old++;
         *why = "replay";
         return -1;
     }
     size_t clen = len - hl - 8 - 8;
     uint8_t *ct = f + hl + 8;
     *why = "MIC mismatch";
-    if (aes_ccm_open(group ? gtk : tk, nonce, aad, alen, ct, clen, ct + clen, ct))
+    if (aes_ccm_open(group ? gtk : tk, nonce, aad, alen, ct, clen, ct + clen, ct)) {
+        lk_mic_fail++;
         return -1;
+    }
     *min = pnv + 1;
     memmove(f + hl, ct, clen);
     return (long)clen;

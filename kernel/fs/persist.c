@@ -15,6 +15,7 @@
 
 extern bool iwl_seen(void);
 extern size_t iwl_log_dump(char *buf, size_t cap);
+extern size_t iwl_first_fail_dump(char *buf, size_t cap);
 extern size_t klog_size(void);
 
 #define PART_TYPE    0x7F
@@ -64,6 +65,11 @@ static void persist_write_logs(void)
     wn += wifi_log_dump(buf + wn, 32768 - wn);
     if (wn > 0)
         vfs_write_file("/home/logs/wifi.log", buf, wn);
+    if (iwl_seen()) {
+        size_t fn = iwl_first_fail_dump(buf, 32768);
+        if (fn > 0)
+            vfs_write_file("/home/logs/wifi_first_fail.log", buf, fn);
+    }
 
     size_t ksz = klog_size();
     size_t koff = ksz > 32768 ? ksz - 32768 : 0;
