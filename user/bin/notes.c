@@ -190,6 +190,85 @@ static void note_edit(void)
     last_edit_ms = uptime_ms();
 }
 
+/* ---- selection + the Monis clipboard (the text file /tmp/xdg/clipboard, shared with the Wayland bridge) ---- */
+#define CLIP_FILE "/tmp/xdg/clipboard"
+static int sel = -1;                   /* selection anchor (the caret is the other end); -1 = none */
+
+static int sel_range(int *a, int *b)
+{
+    if (sel < 0 || sel == cur || sel > D.len)
+        return 0;
+    *a = sel < cur ? sel : cur;
+    *b = sel < cur ? cur : sel;
+    return 1;
+}
+
+static void clip_put(const char *t, int n)
+{
+    if (n <= 0)
+        return;
+    unlink(CLIP_FILE);                 /* a fresh file each time, so the bridge notices even an identical size */
+    int fd = open(CLIP_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    int off = 0;
+    while (off < n) {
+        int w = write(fd, t + off, n - off);
+        if (w <= 0)
+            break;
+        off += w;
+    }
+    close(fd);
+}
+
+static void insert_text(const char *s, int n);
+
+static int delete_selection(void)
+{
+    int a, b;
+    if (!sel_range(&a, &b)) {
+        sel = -1;
+        return 0;
+    }
+    doc_delete(&D, a, b - a);
+    cur = a;
+    sel = -1;
+    note_edit();
+    want_col = -1;
+    caret_moved = 1;
+    return 1;
+}
+
+static void do_copy(int cut)
+{
+    int a, b;
+    if (!sel_range(&a, &b))
+        return;
+    clip_put(D.buf + a, b - a);
+    if (cut)
+        delete_selection();
+}
+
+static void do_paste(void)
+{
+    int fd = open(CLIP_FILE, O_RDONLY);
+    if (fd < 0)
+        return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 256 * 1024) {
+        close(fd);
+        return;
+    }
+    char *buf = malloc((size_t)st.st_size + 1);
+    int n = buf ? (int)read(fd, buf, (size_t)st.st_size) : -1;
+    close(fd);
+    if (n > 0) {
+        delete_selection();
+        insert_text(buf, n);
+    }
+    free(buf);
+}
+
 static void insert_text(const char *s, int n)
 {
     doc_insert(&D, cur, s, n);
@@ -201,6 +280,8 @@ static void insert_text(const char *s, int n)
 
 static void do_backspace(void)
 {
+    if (delete_selection())
+        return;
     if (cur > 0) {
         int p = utf8_prev(D.buf, cur);
         doc_delete(&D, p, cur - p);
@@ -213,6 +294,8 @@ static void do_backspace(void)
 
 static void do_delete_fwd(void)
 {
+    if (delete_selection())
+        return;
     if (cur < D.len) {
         doc_delete(&D, cur, char_len_at(cur));
         note_edit();
@@ -416,7 +499,22 @@ static void draw(struct ui *ui)
         do_new();
     } else if (k == 15) {                      /* Ctrl+O */
         ui->focus = ID_PATH;
+    } else if (ui->focus == 0 && (k == 1 || k == 3 || k == 24 || k == 22)) {   /* Ctrl+A / C / X / V */
+        if (k == 1) {
+            sel = 0;
+            cur = D.len;
+            caret_moved = 1;
+        } else if (k == 22) {
+            do_paste();
+        } else {
+            do_copy(k == 24);
+        }
     } else if (ui->focus == 0) {
+        int old_cur = cur;
+        int is_nav = (k == WK_LEFT || k == WK_RIGHT || k == WK_UP || k == WK_DOWN || k == WK_HOME || k == WK_END ||
+                      k == WK_PGUP || k == WK_PGDN);
+        if (k == '\n' || k == '\r' || k == '\t' || ui_char(ui))
+            delete_selection();                /* typing replaces the selection */
         if (k == '\b' || k == 127)
             do_backspace();
         else if (k == '\n' || k == '\r')
@@ -446,8 +544,18 @@ static void draw(struct ui *ui)
             int n = utf8_encode(ui_char(ui), ch);
             insert_text(ch, n);
         }
-        if (ui_hover(ui, ta) && ui->pressed)
+        if (is_nav) {
+            if (ui->mods & MOD_SHIFT) {
+                if (sel < 0)
+                    sel = old_cur;
+            } else {
+                sel = -1;
+            }
+        }
+        if (ui_hover(ui, ta) && ui->pressed) {
             click_at(ui->mx, ui->my, ta, gutter_w, cw, lh);
+            sel = -1;
+        }
     }
 
     if (ui_hover(ui, ta))
@@ -487,6 +595,15 @@ static void draw(struct ui *ui)
         int y = ta.y + row * lh;
         if (line == caret_line)
             gfx_fill(&clip, ta.x + gutter_w, y, ta.w - gutter_w, lh, UI_HOVER);
+        {
+            int sa, sb;
+            if (sel_range(&sa, &sb) && sb > ls && sa <= le) {
+                int s0 = sa > ls ? sa : ls, e0 = sb < le ? sb : le;
+                int c0 = col_of(ls, s0), c1 = col_of(ls, e0) + (sb > le ? 1 : 0);   /* a selected line break shows as one cell */
+                if (c1 > c0)
+                    gfx_blend(&clip, ta.x + gutter_w + (c0 - col_off) * cw, y, (c1 - c0) * cw, lh, THEME_ACCENT, 90);
+            }
+        }
         char numbuf[16];
         snprintf(numbuf, sizeof(numbuf), "%d", line + 1);
         int nw = text_width(&font_mono, numbuf);

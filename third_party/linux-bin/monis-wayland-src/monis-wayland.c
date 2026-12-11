@@ -1511,17 +1511,162 @@ static void kde_dm_bind(struct wl_client *c, void *d, uint32_t v, uint32_t id)
 
 /* ---- wl_data_device_manager: clipboard (selection) between clients; drag and drop is not supported ---- */
 struct dsrc {
-    struct wl_resource *res;
+    struct wl_resource *res;             /* NULL for the "native" source made from the Monis clipboard file */
     char *mimes[16];
     int nmimes;
 };
 static struct dsrc *selection;           /* the current clipboard owner */
 
+/* ---- clipboard bridge ----------------------------------------------------------------------------
+ * The Monis clipboard is the plain text file /tmp/xdg/clipboard (native apps read and write it).
+ * - A Wayland client sets the selection: its text is copied into the file right away, so it also
+ *   survives the client exiting and native apps can paste it.
+ * - A native app rewrites the file: the text becomes the selection offered to Wayland clients. */
+#define CLIP_PATH "/tmp/xdg/clipboard"
+#define CLIP_MAX (256 * 1024)
+static char *clip_buf;                   /* last text known, NUL terminated */
+static size_t clip_len;
+static struct dsrc *clip_native;         /* offers clip_buf to Wayland clients */
+static struct stat clip_stamp;           /* what the file looked like when we last read or wrote it */
+static bool clip_have_stamp;
+static uint32_t clip_poll_ms;
+static struct wl_event_source *clip_src;
+static int clip_rfd = -1;
+static char *clip_in;
+static size_t clip_in_len;
+static void selection_to_focus(void);
+
+static void clip_restamp(void)
+{
+    clip_have_stamp = stat(CLIP_PATH, &clip_stamp) == 0;
+}
+
+static void clip_write_file(const char *t, size_t n)
+{
+    int fd = open(CLIP_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = write(fd, t + off, n - off);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+    close(fd);
+    clip_restamp();
+}
+
+static struct dsrc *clip_make_native(void)
+{
+    if (!clip_buf || !clip_len) return NULL;
+    if (!clip_native) {
+        clip_native = calloc(1, sizeof *clip_native);
+        if (!clip_native) return NULL;
+        clip_native->mimes[clip_native->nmimes++] = strdup("text/plain;charset=utf-8");
+        clip_native->mimes[clip_native->nmimes++] = strdup("text/plain");
+        clip_native->mimes[clip_native->nmimes++] = strdup("UTF8_STRING");
+        clip_native->mimes[clip_native->nmimes++] = strdup("STRING");
+        clip_native->mimes[clip_native->nmimes++] = strdup("TEXT");
+    }
+    return clip_native;
+}
+
+static void clip_set_text(const char *t, size_t n)
+{
+    char *nb = malloc(n + 1);
+    if (!nb) return;
+    memcpy(nb, t, n);
+    nb[n] = 0;
+    free(clip_buf);
+    clip_buf = nb;
+    clip_len = n;
+}
+
+static void clip_done_reading(void)
+{
+    if (clip_src) { wl_event_source_remove(clip_src); clip_src = NULL; }
+    if (clip_rfd >= 0) { close(clip_rfd); clip_rfd = -1; }
+    if (clip_in && clip_in_len) {
+        clip_set_text(clip_in, clip_in_len);
+        clip_write_file(clip_buf, clip_len);
+    }
+    free(clip_in);
+    clip_in = NULL;
+    clip_in_len = 0;
+}
+
+static int clip_readable(int fd, uint32_t mask, void *data)
+{
+    (void)mask; (void)data;
+    char tmp[4096];
+    for (;;) {
+        ssize_t r = read(fd, tmp, sizeof tmp);
+        if (r > 0) {
+            if (clip_in_len + (size_t)r > CLIP_MAX) { clip_in_len = 0; free(clip_in); clip_in = NULL; clip_done_reading(); return 0; }
+            char *nb = realloc(clip_in, clip_in_len + (size_t)r + 1);
+            if (!nb) { clip_done_reading(); return 0; }
+            clip_in = nb;
+            memcpy(clip_in + clip_in_len, tmp, (size_t)r);
+            clip_in_len += (size_t)r;
+            continue;
+        }
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        clip_done_reading();                               /* EOF or error */
+        return 0;
+    }
+}
+
+/* a Wayland client became the selection owner: pull its text into the clipboard file */
+static void clip_pull_from(struct dsrc *d)
+{
+    const char *want = NULL;
+    static const char *const pref[] = { "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT" };
+    for (size_t k = 0; k < sizeof pref / sizeof pref[0] && !want; k++)
+        for (int i = 0; i < d->nmimes; i++)
+            if (!strcmp(d->mimes[i], pref[k])) { want = d->mimes[i]; break; }
+    if (!want || !d->res) return;
+    if (clip_src || clip_rfd >= 0) clip_done_reading();
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) return;
+    wl_data_source_send_send(d->res, want, fds[1]);
+    close(fds[1]);
+    clip_rfd = fds[0];
+    clip_src = wl_event_loop_add_fd(S.loop, clip_rfd, WL_EVENT_READABLE, clip_readable, NULL);
+    if (!clip_src) { close(clip_rfd); clip_rfd = -1; }
+}
+
+/* a native app rewrote the file: make its text the selection (checked a few times a second) */
+static void clip_poll(uint32_t now)
+{
+    if ((int32_t)(now - clip_poll_ms) < 250) return;
+    clip_poll_ms = now;
+    struct stat st;
+    if (stat(CLIP_PATH, &st) != 0) return;
+    if (clip_have_stamp && st.st_mtime == clip_stamp.st_mtime && st.st_size == clip_stamp.st_size && st.st_ino == clip_stamp.st_ino) return;
+    clip_stamp = st;
+    clip_have_stamp = true;
+    if (st.st_size <= 0 || st.st_size > CLIP_MAX) return;
+    int fd = open(CLIP_PATH, O_RDONLY);
+    if (fd < 0) return;
+    char *b = malloc((size_t)st.st_size + 1);
+    ssize_t n = b ? read(fd, b, (size_t)st.st_size) : -1;
+    close(fd);
+    if (n > 0) {
+        clip_set_text(b, (size_t)n);
+        struct dsrc *nat = clip_make_native();
+        if (nat && selection != nat) {
+            if (selection && selection->res) wl_data_source_send_cancelled(selection->res);
+            selection = nat;
+        }
+        selection_to_focus();
+    }
+    free(b);
+}
+
 static void dsrc_destroy(struct wl_resource *r)
 {
     struct dsrc *d = wl_resource_get_user_data(r);
     if (selection == d) {
-        selection = NULL;
+        selection = clip_make_native();      /* the copied text outlives the app that copied it */
         selection_to_focus();
     }
     for (int i = 0; i < d->nmimes; i++) free(d->mimes[i]);
@@ -1541,7 +1686,19 @@ static void do_receive(struct wl_client *c, struct wl_resource *r, const char *m
 {
     (void)c;
     struct dsrc *d = wl_resource_get_user_data(r);
-    if (d && d == selection) wl_data_source_send_send(d->res, mime, fd);
+    if (d && d == selection) {
+        if (d->res) {
+            wl_data_source_send_send(d->res, mime, fd);
+        } else if (clip_buf) {                /* native source: write the text to the receiver's pipe */
+            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+            size_t off = 0;
+            while (off < clip_len) {
+                ssize_t w = write(fd, clip_buf + off, clip_len - off);
+                if (w <= 0) break;
+                off += (size_t)w;
+            }
+        }
+    }
     close(fd);
 }
 static void do_finish(struct wl_client *c, struct wl_resource *r) { (void)c; (void)r; }
@@ -1574,8 +1731,9 @@ static void dd_sel(struct wl_client *c, struct wl_resource *r, struct wl_resourc
 {
     (void)c; (void)r; (void)serial;
     struct dsrc *n = src ? wl_resource_get_user_data(src) : NULL;
-    if (selection && selection != n) wl_data_source_send_cancelled(selection->res);
+    if (selection && selection != n && selection->res) wl_data_source_send_cancelled(selection->res);
     selection = n;
+    if (n) clip_pull_from(n);
     selection_to_focus();
 }
 static const struct wl_data_device_interface dd_impl = { .start_drag = dd_start, .set_selection = dd_sel, .release = surf_destroy_req };
@@ -1883,6 +2041,7 @@ static int tick(void *data)
             wl_resource_destroy(f->res);
         }
     }
+    clip_poll(now);
     wl_event_source_timer_update(S.timer, 4);
     wl_display_flush_clients(S.dpy);
     return 0;
