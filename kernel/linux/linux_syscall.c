@@ -858,6 +858,11 @@ void linux_syscall(struct regs *r)
         if (pty_is(f)) { ret = pty_ioctl(f, a2, a3); file_close(f); break; }
         if (snd_is(f)) { ret = snd_ioctl(f, a2, a3); file_close(f); break; }
         if (dri_is(f)) { ret = dri_ioctl(f, a2, a3); file_close(f); break; }
+        if (a2 == 0x40086200UL && f->fops && f->fops->get_shm) {   /* DMA_BUF_IOCTL_SYNC on a PRIME memfd */
+            extern void nvidia_dmabuf_read_begin(void);
+            nvidia_dmabuf_read_begin();
+            file_close(f); ret = 0; break;
+        }
         if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); file_close(f); break; }
         if (unix_is(f) && (a2 == 0x541B || a2 == 0x5421)) {   /* FIONREAD / FIONBIO */
             if (!lok(a3, 4, a2 == 0x541B)) { file_close(f); ret = -EFAULT; break; }

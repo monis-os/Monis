@@ -766,6 +766,10 @@ static uint32_t nv_pf_dead_val[NV_MAX_CHANNELS];
 extern uint64_t pit_lost_ticks;
 static uint32_t nv_pf_emits, nv_pf_skips, nv_pf_waits, nv_pf_timeouts, nv_pf_max_ms;
 static uint32_t nv_pf_prep_waits, nv_pf_prep_busy, nv_pf_present_waits, nv_pf_present_to;
+static uint32_t nv_pf_last_present[NV_MAX_CHANNELS]; /* last fence seq of a submit that drew into a Wayland swapchain BO */
+static bool     nv_dmabuf_sync_seen;   /* the compositor does DMA_BUF_IOCTL_SYNC: submits need not wait */
+static uint32_t nv_pf_syncs, nv_pf_sync_waits, nv_pf_sync_to;
+static uint64_t nv_pf_wait_us;
 
 static inline uint32_t nv_pf_done(uint32_t slot)
 {
@@ -800,6 +804,7 @@ static bool nv_pf_wait(uint32_t slot, uint32_t seq, uint32_t max_ms)
         uint32_t ms = (uint32_t)(dt / hz);
         if (nv_pf_reached(slot, seq)) {
             if (ms > nv_pf_max_ms) nv_pf_max_ms = ms;
+            nv_pf_wait_us += (dt * 1000ULL) / hz;
             return true;
         }
         if (ms >= max_ms)
@@ -883,6 +888,7 @@ static void nv_pf_open(uint32_t slot)
     __asm__ volatile("clflush (%0)" :: "r"((void *)sem) : "memory");
     __asm__ volatile("sfence" ::: "memory");
     nv_pf_dead[slot] = false;
+    nv_pf_last_present[slot] = 0;
 }
 
 static bool nv_bis_wait_sem(uint32_t payload)
@@ -1396,10 +1402,11 @@ static size_t nv_bis_dump(char *out, size_t pos, size_t cap)
             nv_linear_rt_zeta_workaround ? 1U : 0U);
     if (pos + 200 < cap)
         pos += (size_t)ksnprintf(out + pos, cap - pos,
-            "PFENCE : emits=%u skips=%u waits=%u timeouts=%u max_ms=%u prep_waits=%u prep_busy=%u present_waits=%u present_to=%u flushes=%u lost_ticks=%lu bisect=%u\n",
+            "PFENCE : emits=%u skips=%u waits=%u timeouts=%u max_ms=%u prep_waits=%u prep_busy=%u present_waits=%u present_to=%u flushes=%u lost_ticks=%lu bisect=%u syncs=%u sync_waits=%u sync_to=%u wait_ms=%lu\n",
             nv_pf_emits, nv_pf_skips, nv_pf_waits, nv_pf_timeouts, nv_pf_max_ms, nv_pf_prep_waits,
             nv_pf_prep_busy, nv_pf_present_waits, nv_pf_present_to, nv_pf_flushes,
-            (unsigned long)pit_lost_ticks, nv_bisect_enabled ? 1U : 0U);
+            (unsigned long)pit_lost_ticks, nv_bisect_enabled ? 1U : 0U,
+            nv_pf_syncs, nv_pf_sync_waits, nv_pf_sync_to, (unsigned long)(nv_pf_wait_us / 1000ULL));
     for (uint32_t i = 0; i < NV_MAX_CHANNELS && pos + 80 < cap; i++) {
         if (!nv_channels[i].used || !nv_pf_pb_pa[i] || !nv_fence_va) continue;
         pos += (size_t)ksnprintf(out + pos, cap - pos, "PFENCE_CH : slot=%u chid=%u seq=%u done=%u dead=%u\n",
@@ -4006,6 +4013,29 @@ void nvidia_gem_mark_mapped(uint32_t handle)
     }
 }
 
+/* DMA_BUF_IOCTL_SYNC(START|READ) from the Wayland compositor: finish every Wayland-presenting submit
+ * (one wait per commit instead of one per client submit), then refresh any VRAM-backed exported BOs. */
+void nvidia_dmabuf_read_begin(void)
+{
+    nv_dmabuf_sync_seen = true;
+    nv_pf_syncs++;
+    for (uint32_t i = 0; i < NV_MAX_CHANNELS; i++) {
+        uint32_t seq = nv_pf_last_present[i];
+        if (!nv_channels[i].used || !seq || nv_pf_reached(i, seq))
+            continue;
+        nv_pf_sync_waits++;
+        if (!nv_pf_wait(i, seq, 100U))
+            nv_pf_sync_to++;
+    }
+    int left = nv_exported_cnt;
+    for (int bi = 0; bi < NV_MAX_BOS && left > 0; bi++) {
+        if (nv_bos[bi].used && nv_bos[bi].exported) {
+            nv_bo_sync_from_vram(nv_bos[bi].handle);
+            left--;
+        }
+    }
+}
+
 void nvidia_gem_mark_exported(uint32_t handle)
 {
     struct nv_bo *bo = nv_bo_find(handle);
@@ -4643,9 +4673,11 @@ static int64_t nv_drm_ioctl(uint32_t nr, uint64_t arg)
                     }
                 }
             }
-            /* Wayland PRIME swapchain BO: the compositor reads it right after this ioctl returns, so the
+            /* Wayland PRIME swapchain BO: until the compositor starts calling DMA_BUF_IOCTL_SYNC, it reads the BO right after this ioctl returns, so the
              * frame must be finished first (Linux gets this from implicit dma-buf fences).  Bounded. */
-            if (present_hit && nv_exported_cnt > 0) {
+            if (present_hit && pf_seq)
+                nv_pf_last_present[ch - nv_channels] = pf_seq;
+            if (present_hit && nv_exported_cnt > 0 && !(nv_dmabuf_sync_seen && pf_seq)) {
                 if (pf_seq) {
                     nv_pf_present_waits++;
                     if (!nv_pf_wait((uint32_t)(ch - nv_channels), pf_seq, 100U))

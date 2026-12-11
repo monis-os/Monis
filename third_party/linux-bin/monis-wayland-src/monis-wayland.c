@@ -588,6 +588,15 @@ struct dmabuf_buf {
     size_t map_sz;
 };
 
+/* dma-buf implicit sync: DMA_BUF_IOCTL_SYNC(START|READ).  Monis' NVIDIA driver finishes the GPU frame
+ * here (once per commit) instead of after every client submit. */
+static void dmabuf_read_begin(struct dmabuf_buf *db)
+{
+    uint64_t flags = 1; /* DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ */
+    if (db && db->fd >= 0)
+        (void)syscall(SYS_ioctl, db->fd, 0x40086200UL, &flags);
+}
+
 struct dmabuf_params {
     int fd;
     uint32_t offset, stride;
@@ -779,6 +788,7 @@ static bool surface_take_buffer(struct surface *s, int *rx, int *ry, int *rw, in
 {
     struct dmabuf_buf *db = dmabuf_from_wl_buffer(s->pend_buf);
     if (db && db->px) {
+        dmabuf_read_begin(db);
         int w = db->w, h = db->h;
         s->xrgb = (db->format == 0x34325258U);
         if (!s->base || s->bw != w || s->bh != h) {
@@ -877,6 +887,7 @@ static void surf_commit(struct wl_client *c, struct wl_resource *r)
                 struct dmabuf_buf *db = dmabuf_from_wl_buffer(s->pend_buf);
                 struct wl_shm_buffer *sb = db ? NULL : wl_shm_buffer_get(s->pend_buf);
                 if (db && db->px) {
+                    dmabuf_read_begin(db);
                     int bw = db->w, bh = db->h;
                     s->bw = bw; s->bh = bh;
                     int gx = s->gx, gy = s->gy;
