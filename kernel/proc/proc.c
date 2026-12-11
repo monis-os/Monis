@@ -1075,9 +1075,11 @@ int proc_waitpid(int pid, int *ustatus, int options)
             if (t->state == TASK_ZOMBIE && t->on_cpu < 0) {
                 int cpid = t->pid, code = t->exit_code;
                 bool signaled = t->exit_signaled;
-                rq_remove(t);
-                task_unlink(t);
-                call_rcu(&t->rcu, task_rcu_cb);
+                if (!(options & 0x01000000)) {      /* WNOWAIT (waitid): report it but leave the zombie for the real wait */
+                    rq_remove(t);
+                    task_unlink(t);
+                    call_rcu(&t->rcu, task_rcu_cb);
+                }
                 if (ustatus)
                     *ustatus = signaled ? code : (code << 8);
                 return cpid;

@@ -1162,6 +1162,31 @@ void linux_syscall(struct regs *r)
         ret = r1;
         break;
     }
+    case 247: {     /* waitid(idtype, id, siginfo *, options, rusage *): Qt (forkfd) learns about exited children through it */
+        int idtype = (int)a1;
+        int opts = (int)a4;
+        if (!(opts & 4)) { ret = -EINVAL; break; }                       /* only WEXITED is supported */
+        if (idtype > 2) { ret = -EINVAL; break; }
+        int wpid = (idtype == 1) ? (int)a2 : -1;                          /* P_PID, else any child */
+        int status = 0;
+        int r1 = proc_waitpid(wpid, &status, (opts & 1) | (opts & 0x01000000));
+        if (r1 < 0) { ret = r1; break; }
+        if (a3) {
+            if (!lok(a3, 128, true)) { ret = -EFAULT; break; }
+            memset((void *)a3, 0, 128);
+            if (r1 > 0) {
+                int *si = (int *)a3;
+                bool sig = (status & 0x7f) != 0;
+                si[0] = 17;                                               /* si_signo = SIGCHLD */
+                si[2] = sig ? ((status & 0x80) ? 3 : 2) : 1;              /* si_code: CLD_DUMPED / CLD_KILLED / CLD_EXITED */
+                si[4] = r1;                                               /* si_pid */
+                si[5] = 0;                                                /* si_uid */
+                si[6] = sig ? (status & 0x7f) : ((status >> 8) & 0xff);   /* si_status */
+            }
+        }
+        ret = 0;
+        break;
+    }
     case LINUX_SYS_kill:
         ret = ((int64_t)a1 < 0) ? proc_kill_group(-(int)(int64_t)a1, (int)a2) : proc_kill((int)a1, (int)a2);
         break;

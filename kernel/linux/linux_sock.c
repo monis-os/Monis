@@ -257,7 +257,7 @@ bool lx_sock_syscall(struct regs *r, int64_t *ret)
         *ret = -95;                              /* EOPNOTSUPP */
         return true;
     }
-    if ((n >= 42 && n <= 52 && n != 53) || n == 54 || n == 55 || n == 288) {
+    if ((n >= 42 && n <= 52 && n != 53) || n == 54 || n == 55 || n == 288 || n == 307 || n == 299) {
         struct file *f0 = lx_getf(a1);
         bool handled = f0 && f0->sock && lx_inet_call(r, f0, ret);
         if (f0)

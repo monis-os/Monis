@@ -48,8 +48,9 @@ with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
             continue
         clean = m.name.lstrip("./")
         low = clean.lower()
+        in_dirs = ("home/logs/" in clean or "home/prism/" in clean or clean.startswith("logs/") or clean.startswith("prism/")) and m.size < 4 * 1024 * 1024
         is_img = low.endswith((".bmp", ".png", ".jpg", ".jpeg", ".ppm", ".webp"))
-        if is_img or any(clean.endswith(s) for s in ("nvdiag.txt", "nvdiag.log", "dmesg.log", "firefox.log", "latest.log", "stderr.log", "launcher.cfg", "gsp_logrm.bin", "gsp_loginit.bin", "wifi.log")):
+        if is_img or in_dirs or any(clean.endswith(s) for s in ("nvdiag.txt", "nvdiag.log", "dmesg.log", "firefox.log", "latest.log", "stderr.log", "launcher.cfg", "gsp_logrm.bin", "gsp_loginit.bin", "wifi.log")):
             data = tf.extractfile(m).read()
             out_p = os.path.join(OUT_DIR, clean.replace("/", "_"))
             open(out_p, "wb").write(data)

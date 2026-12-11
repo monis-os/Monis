@@ -348,6 +348,39 @@ bool lx_inet_call(struct regs *r, struct file *f, int64_t *ret)
             in_fill(&sa, a5, a6);
         return true;
     }
+    case 307: {     /* sendmmsg(fd, struct mmsghdr *vec, vlen, flags): glibc's resolver sends A + AAAA with it */
+        uint32_t vlen = (uint32_t)a3 > 1024 ? 1024 : (uint32_t)a3;
+        if (!vlen) { *ret = 0; return true; }
+        if (!lok(a2, (uint64_t)vlen * 64, true)) { *ret = -EFAULT; return true; }
+        uint32_t i = 0;
+        int64_t last = 0;
+        for (; i < vlen; i++) {
+            last = in_sendmsg(f, a2 + (uint64_t)i * 64, (int)a4);
+            if (last < 0)
+                break;
+            *(uint32_t *)(a2 + (uint64_t)i * 64 + 56) = (uint32_t)last;      /* mmsghdr.msg_len */
+        }
+        *ret = i ? (int64_t)i : last;
+        return true;
+    }
+    case 299: {     /* recvmmsg(fd, vec, vlen, flags, timeout): first message may block, the rest do not */
+        uint32_t vlen = (uint32_t)a3 > 1024 ? 1024 : (uint32_t)a3;
+        if (!vlen) { *ret = 0; return true; }
+        if (!lok(a2, (uint64_t)vlen * 64, true)) { *ret = -EFAULT; return true; }
+        uint32_t i = 0;
+        int64_t last = 0;
+        for (; i < vlen; i++) {
+            int fl = (int)a4 & ~0x10000;                                    /* drop MSG_WAITFORONE */
+            if (i)
+                fl |= 0x40;                                                 /* MSG_DONTWAIT */
+            last = in_recvmsg(f, a2 + (uint64_t)i * 64, fl);
+            if (last < 0)
+                break;
+            *(uint32_t *)(a2 + (uint64_t)i * 64 + 56) = (uint32_t)last;
+        }
+        *ret = i ? (int64_t)i : last;
+        return true;
+    }
     case 46:
         *ret = in_sendmsg(f, a2, (int)a3);
         return true;
