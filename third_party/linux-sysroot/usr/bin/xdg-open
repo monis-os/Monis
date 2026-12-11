@@ -1,0 +1,60 @@
+#!/linux/bin/bash
+# xdg-open for Monis: open a URL or a file the way the Files app does.
+#   web links and .html   -> Firefox
+#   folders               -> Files
+#   images                -> image viewer
+#   text, code, documents -> Notes
+#   .exe                  -> the Windows layer
+# Programs call this for "open this link" (Prism's Microsoft sign-in, Qt and GTK apps, Firefox's
+# own helpers), so it must work without any per-app setup.
+usage() { echo "usage: xdg-open <file or URL>" >&2; }
+case "${1:-}" in
+  ""|-h|--help) usage; [ -n "${1:-}" ] && exit 0; exit 1 ;;
+esac
+target=$1
+
+# The caller may be a launcher with its own Qt/Mesa/Java library settings; start the opener with a clean
+# environment, like a normal desktop session would.
+for v in LD_LIBRARY_PATH LD_PRELOAD QT_PLUGIN_PATH QT_QPA_PLATFORM QT_QPA_PLATFORM_PLUGIN_PATH QT_QUICK_BACKEND \
+         QT_OPENGL QML_IMPORT_PATH XDG_DATA_DIRS FONTCONFIG_PATH XKB_CONFIG_ROOT GALLIUM_DRIVER EGL_PLATFORM \
+         LIBGL_DRIVERS_PATH LIBGL_ALWAYS_SOFTWARE __EGL_VENDOR_LIBRARY_FILENAMES MESA_GL_VERSION_OVERRIDE \
+         MESA_GLSL_VERSION_OVERRIDE MESA_NO_ERROR MESA_SHADER_CACHE_DIR LP_NUM_THREADS LP_PERF mesa_glthread \
+         JAVA_HOME XCOMPOSEFILE ALSOFT_DRIVERS PRISMLAUNCHER_DISABLE_GLVULKAN GSETTINGS_BACKEND \
+         DBUS_SESSION_BUS_ADDRESS; do
+  unset "$v"
+done
+mkdir -p /home/logs 2>/dev/null
+echo "xdg-open: $target" >> /home/logs/open.log 2>/dev/null
+
+fail() {
+  [ -x /bin/notify ] && /bin/notify -l error "Open" "$1"
+  echo "xdg-open: $1" >&2
+  exit 3
+}
+
+case "$target" in
+  http://*|https://*|ftp://*|mailto:*|www.*)
+    case "$target" in www.*) target="https://$target" ;; esac
+    exec /linux/usr/bin/firefox "$target" ;;
+  file://*)
+    target=${target#file://}
+    target=${target%%[?#]*}
+    target=$(printf '%b' "${target//%/\\x}") ;;
+  [a-zA-Z]*://*)
+    fail "no program handles $target" ;;
+esac
+
+[ -e "$target" ] || fail "not found: $target"
+if [ -d "$target" ]; then
+  exec /bin/files "$target"
+fi
+case "${target,,}" in
+  *.html|*.htm|*.xhtml|*.pdf|*.svg|*.webp)
+    exec /linux/usr/bin/firefox "file://$target" ;;
+  *.png|*.jpg|*.jpeg|*.bmp|*.gif)
+    exec /bin/imgview "$target" ;;
+  *.exe)
+    exec /bin/wclctl "$target" ;;
+  *)
+    exec /bin/notes "$target" ;;
+esac

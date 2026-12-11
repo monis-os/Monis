@@ -1,0 +1,17 @@
+# Monis session environment for Linux programs.
+# A launcher sources this instead of repeating the same exports:   . /linux/usr/lib/monis/session-env
+# It points the program at the Wayland display, the desktop session bus (monis-dbus) and the system
+# xdg-open, the same things a Linux desktop session provides.
+export HOME=${HOME:-/home}
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg}
+export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+export XDG_SESSION_TYPE=wayland
+case ":$PATH:" in
+  *:/linux/usr/bin:*) ;;
+  *) export PATH=/linux/usr/bin:/linux/bin:$PATH ;;
+esac
+export BROWSER=/linux/usr/bin/xdg-open
+# only advertise the bus when the daemon is really there
+if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+  export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+fi

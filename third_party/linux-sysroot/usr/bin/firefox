@@ -9,7 +9,7 @@ export MOZ_CRASHREPORTER_DISABLE=1 MOZ_CRASHREPORTER_NO_REPORT=1 MOZ_UPDATER=0
 # Keep Firefox on rock-solid software rendering (hardware-verified on Tulpar) while GSP-RM 3D bringup completes
 export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ACCELERATED=0
 export MOZ_DBUS_REMOTE=0 MOZ_APP_LAUNCHER= NO_AT_BRIDGE=1 GTK_A11Y=none GTK_CSD=0 GSETTINGS_BACKEND=memory
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+. /linux/usr/lib/monis/session-env      # Wayland display, runtime dir, session bus (notifications), xdg-open
 P=/tmp/.mozilla-monis   # not /home: /home is snapshotted to the 64 MiB data partition
 mkdir -p "$P" "$XDG_RUNTIME_DIR" /tmp /home/logs
 exec >> /home/logs/firefox.log 2>&1

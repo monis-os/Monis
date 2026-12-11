@@ -985,6 +985,178 @@ static void pretty_appid(char *out, size_t cap, const char *id)
         strlcpy(out, T("Linux app"), cap);
 }
 
+
+/* ---- installed Linux programs (freedesktop .desktop files) ---------------------------------------
+ * The .desktop files in /usr/share/applications are how a Linux program says "I am an application": a name, a
+ * command and (optionally) the Wayland app id its window will carry. Those entries are listed in the start menu
+ * and give a running window its proper name on the Rail, with no per-program code here.
+ * Built-in apps (Firefox, Prism ...) keep their own entries. Read once, a few seconds after boot (the
+ * payload image may not be readable yet; an empty or missing folder is retried). */
+#define DESK_APPS_DIR "/linux/usr/share/applications"
+static char desk_id[APP_DESK_MAX][48], desk_name[APP_DESK_MAX][40], desk_cls[APP_DESK_MAX][48];
+static char desk_path[APP_DESK_MAX][96], desk_a1[APP_DESK_MAX][96], desk_a2[APP_DESK_MAX][96];
+static int desk_n;
+static bool desk_done;
+static uint64_t desk_try_at;
+
+static const char *path_base(const char *p)
+{
+    const char *b = p;
+    for (const char *q = p; *q; q++)
+        if (*q == '/')
+            b = q + 1;
+    return b;
+}
+
+/* "prismlauncher %U --flag" -> program path + at most two arguments; field codes (%u %F ...) are dropped */
+static void desk_split_exec(const char *exec, int k)
+{
+    char tok[3][96];
+    int nt = 0;
+    const char *c = exec;
+    while (*c && nt < 3) {
+        while (*c == ' ' || *c == '\t')
+            c++;
+        if (!*c)
+            break;
+        char t[96];
+        size_t n = 0;
+        bool q = false;
+        while (*c && (q || (*c != ' ' && *c != '\t'))) {
+            if (*c == '"') {
+                q = !q;
+                c++;
+                continue;
+            }
+            if (*c == '\\' && c[1]) {
+                c++;
+            }
+            if (n + 1 < sizeof t)
+                t[n++] = *c;
+            c++;
+        }
+        t[n] = 0;
+        if (n == 2 && t[0] == '%' && t[1] != '%')
+            continue;                                /* %f %F %u %U %i %c %k ... */
+        strlcpy(tok[nt++], t, sizeof tok[0]);
+    }
+    desk_path[k][0] = desk_a1[k][0] = desk_a2[k][0] = 0;
+    if (nt == 0)
+        return;
+    if (tok[0][0] == '/') {
+        strlcpy(desk_path[k], tok[0], sizeof desk_path[0]);
+    } else {
+        char cand[128];
+        int err = 0;
+        ksnprintf(cand, sizeof cand, "/linux/usr/bin/%s", tok[0]);
+        if (!vfs_lookup(cand, &err)) {
+            ksnprintf(cand, sizeof cand, "/linux/bin/%s", tok[0]);
+            if (!vfs_lookup(cand, &err))
+                ksnprintf(cand, sizeof cand, "/linux/usr/bin/%s", tok[0]);
+        }
+        strlcpy(desk_path[k], cand, sizeof desk_path[0]);
+    }
+    if (nt > 1)
+        strlcpy(desk_a1[k], tok[1], sizeof desk_a1[0]);
+    if (nt > 2)
+        strlcpy(desk_a2[k], tok[2], sizeof desk_a2[0]);
+}
+
+static bool desk_parse(const char *text, const char *file_id)
+{
+    char name[40] = "", exec[200] = "", cls[48] = "";
+    bool in_main = false, nodisplay = false, term = false, is_app = true;
+    const char *p = text;
+    while (*p) {
+        const char *e = p;
+        while (*e && *e != '\n')
+            e++;
+        size_t len = (size_t)(e - p);
+        char line[240];
+        if (len >= sizeof line)
+            len = sizeof line - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        if (len && line[len - 1] == '\r')
+            line[len - 1] = 0;
+        p = *e ? e + 1 : e;
+        if (line[0] == '[') {
+            in_main = !strcmp(line, "[Desktop Entry]");
+            continue;
+        }
+        if (!in_main)
+            continue;
+        if (!strncmp(line, "Name=", 5)) strlcpy(name, line + 5, sizeof name);
+        else if (!strncmp(line, "Exec=", 5)) strlcpy(exec, line + 5, sizeof exec);
+        else if (!strncmp(line, "StartupWMClass=", 15)) strlcpy(cls, line + 15, sizeof cls);
+        else if (!strcmp(line, "NoDisplay=true") || !strcmp(line, "Hidden=true")) nodisplay = true;
+        else if (!strcmp(line, "Terminal=true")) term = true;
+        else if (!strncmp(line, "Type=", 5) && strcmp(line + 5, "Application") != 0) is_app = false;
+    }
+    if (!is_app || nodisplay || term || !name[0] || !exec[0] || desk_n >= APP_DESK_MAX)
+        return false;
+    int k = desk_n;
+    desk_split_exec(exec, k);
+    if (!desk_path[k][0])
+        return false;
+    for (int i = 0; i < APP_COUNT; i++)                 /* the built-in entries already cover these */
+        if (apps[i].path && !strcmp(path_base(apps[i].path), path_base(desk_path[k])))
+            return false;
+    strlcpy(desk_id[k], file_id, sizeof desk_id[0]);
+    strlcpy(desk_name[k], name, sizeof desk_name[0]);
+    strlcpy(desk_cls[k], cls, sizeof desk_cls[0]);
+    apps[APP_DESK + k] = (struct app_def){ desk_name[k], desk_path[k], desk_a1[k][0] ? desk_a1[k] : NULL,
+                                           desk_a2[k][0] ? desk_a2[k] : NULL, ICON_APP, true, false, 0x94A3B8,
+                                           app_icon_find(file_id) };
+    desk_n++;
+    return true;
+}
+
+static void desk_scan(void)
+{
+    if (desk_done || timer_ticks() < desk_try_at)
+        return;
+    desk_try_at = timer_ticks() + 5000;
+    int err = 0;
+    struct file *d = vfs_open(DESK_APPS_DIR, O_RDONLY, &err);
+    if (!d)
+        return;
+    struct dirent de;
+    while (vfs_readdir(d, &de) > 0) {
+        size_t nl = strlen(de.d_name);
+        if (de.d_type == DT_DIR || nl < 9 || strcmp(de.d_name + nl - 8, ".desktop") != 0)
+            continue;
+        char full[160];
+        ksnprintf(full, sizeof full, DESK_APPS_DIR "/%s", de.d_name);
+        struct file *f = vfs_open(full, O_RDONLY, &err);
+        if (!f)
+            continue;
+        static char text[4096];
+        ssize_t n = vfs_read(f, text, sizeof text - 1);
+        file_close(f);
+        if (n <= 0)
+            continue;
+        text[n] = 0;
+        char id[48];
+        strlcpy(id, de.d_name, sizeof id);
+        id[nl - 8 < sizeof id ? nl - 8 : sizeof id - 1] = 0;
+        desk_parse(text, id);
+    }
+    file_close(d);
+    desk_done = true;
+}
+
+/* a running window's Wayland app id -> its .desktop entry, or -1 */
+static int desk_match(const char *id)
+{
+    desk_scan();
+    for (int k = 0; k < desk_n; k++)
+        if (streq_ci(desk_id[k], id) || (desk_cls[k][0] && streq_ci(desk_cls[k], id)) ||
+            streq_ci(path_base(desk_path[k]), id))
+            return APP_DESK + k;
+    return -1;
+}
+
 /* the rail entry for a Wayland app id: a built-in Linux app ("firefox" -> Firefox), else one entry per
  * distinct unknown id with a prettified name, else the generic "Linux app" */
 static int app_for_id(const char *id)
@@ -1002,6 +1174,9 @@ static int app_for_id(const char *id)
         if (streq_ci(base, id) || (i == APP_FIREFOX && (streq_ci(id, "org.mozilla.firefox") || streq_ci(id, "firefox-esr"))))
             return i;
     }
+    int dk = desk_match(id);
+    if (dk >= 0)
+        return dk;
     for (int k = 0; k < APP_DYN_MAX; k++)
         if (dyn_id[k][0] && !strcmp(dyn_id[k], id))
             return APP_DYN + k;
@@ -1071,9 +1246,14 @@ static struct pending_launch launch_q[LAUNCH_Q_SIZE];
 static int launch_qh, launch_qt;
 static int gui_launch_chan;
 
+static bool app_launchable(int app)
+{
+    return (app >= 0 && app < APP_COUNT) || (app >= APP_DESK && app < APP_DESK + desk_n);
+}
+
 static int launch_app_now(int app, const char *arg)
 {
-    if (!active || app < 0 || app >= APP_COUNT)
+    if (!active || !app_launchable(app))
         return -1;
     if (app == APP_FIREFOX) {          /* WP-216: the Firefox files live in the payload image */
         int perr = 0;
@@ -1099,8 +1279,17 @@ static int launch_app_now(int app, const char *arg)
         firefox_pid = 0;
     }
     if (apps[app].gui) {
-        char *argv[3] = { (char *)apps[app].path, (char *)arg, NULL };
-        int gp = proc_spawn(apps[app].path, argv, arg ? 2 : 1, tty_console(), 1);
+        char *argv[4] = { (char *)apps[app].path, NULL, NULL, NULL };
+        int ac = 1;
+        if (app >= APP_DESK) {                      /* a .desktop entry: the arguments of its Exec line */
+            if (apps[app].arg1)
+                argv[ac++] = (char *)apps[app].arg1;
+            if (apps[app].arg2)
+                argv[ac++] = (char *)apps[app].arg2;
+        } else if (arg) {
+            argv[ac++] = (char *)arg;
+        }
+        int gp = proc_spawn(apps[app].path, argv, ac, tty_console(), 1);
         if (gp > 0 && app == APP_FIREFOX) {
             firefox_pid = gp;
             firefox_mapped = false;
@@ -1169,7 +1358,7 @@ static int launch_app_now(int app, const char *arg)
 
 static int launch_app(int app, const char *arg)
 {
-    if (!active || app < 0 || app >= APP_COUNT)
+    if (!active || !app_launchable(app))
         return -1;
     if (kcompositor_task && current != kcompositor_task) {
         int next = (launch_qt + 1) % LAUNCH_Q_SIZE;
@@ -1731,6 +1920,16 @@ static const struct cinnamon_app_def cinnamon_apps[] = {
 };
 #define CINNAMON_APP_COUNT ((int)ARRAY_SIZE(cinnamon_apps))
 
+/* the start menu lists the built-in entries first, then the installed Linux programs (.desktop files) */
+static int cin_total(void) { return CINNAMON_APP_COUNT + desk_n; }
+static struct cinnamon_app_def cin_app(int i)
+{
+    if (i < CINNAMON_APP_COUNT)
+        return cinnamon_apps[i];
+    int k = i - CINNAMON_APP_COUNT;
+    return (struct cinnamon_app_def){ desk_name[k], "Linux app", ICON_APP, APP_DESK + k, NULL };
+}
+
 struct cinnamon_action {
     const char *name;
     int icon;
@@ -1752,7 +1951,7 @@ static struct {
     struct kmenu_item it[KMENU_MAX];          /* Context menu items */
     char query[32];                           /* Cinnamon search query */
     int query_len;
-    int filtered[CINNAMON_APP_COUNT];         /* Filtered app indices */
+    int filtered[CINNAMON_APP_COUNT + APP_DESK_MAX];   /* Filtered app indices (cin_app numbering) */
     int filtered_n;
     int action_hover;                         /* Hovered left action button index (0..3, or -1) */
     uint64_t t0;
@@ -1763,14 +1962,16 @@ static bool kmenu_is_open(void) { return kmenu.open; }
 static void kmenu_filter(void)
 {
     kmenu.filtered_n = 0;
+    desk_scan();
     if (kmenu.query_len == 0) {
-        for (int i = 0; i < CINNAMON_APP_COUNT; i++)
+        for (int i = 0; i < cin_total(); i++)
             kmenu.filtered[kmenu.filtered_n++] = i;
         return;
     }
-    for (int i = 0; i < CINNAMON_APP_COUNT; i++) {
-        const char *t = T(cinnamon_apps[i].title);
-        const char *d = T(cinnamon_apps[i].desc);
+    for (int i = 0; i < cin_total(); i++) {
+        struct cinnamon_app_def ca = cin_app(i);
+        const char *t = T(ca.title);
+        const char *d = T(ca.desc);
         if (contains_ci(t, kmenu.query) || contains_ci(d, kmenu.query)) {
             kmenu.filtered[kmenu.filtered_n++] = i;
         }
@@ -1848,8 +2049,12 @@ static void kmenu_open(int x, int y, const struct kmenu_item *items, int n)
 static void kmenu_open_cinnamon(void)
 {
     kmenu.mode = KMENU_MODE_CINNAMON;
+    desk_scan();
+    int extra = desk_n < 8 ? desk_n : 8;            /* one more row per installed Linux program, as far as the screen allows */
+    while (extra > 0 && CINNAMON_H + extra * CINNAMON_ROW_H > H - 16)
+        extra--;
     kmenu.w = CINNAMON_W;
-    kmenu.h = CINNAMON_H;
+    kmenu.h = CINNAMON_H + extra * CINNAMON_ROW_H;
     kmenu.x = rail_w() + 6;
     kmenu.y = clampi(rail_mark_rect().y, 8, H - kmenu.h - 8);
     kmenu.query[0] = 0;
@@ -1875,7 +2080,8 @@ static void kmenu_activate_cinnamon(int sel)
 {
     if (sel < 0 || sel >= kmenu.filtered_n)
         return;
-    const struct cinnamon_app_def *app = &cinnamon_apps[kmenu.filtered[sel]];
+    struct cinnamon_app_def appv = cin_app(kmenu.filtered[sel]);
+    const struct cinnamon_app_def *app = &appv;
     kmenu_close();
     ui_snd(SND_MENU_SELECT);
     if (app->cmd)
@@ -2071,7 +2277,8 @@ static void draw_kmenu(struct surface *s)
     for (int k = 0; k < kmenu.filtered_n; k++) {
         struct rect r = kmenu_row_rect(k);
         r.y += dy;
-        const struct cinnamon_app_def *app = &cinnamon_apps[kmenu.filtered[k]];
+        struct cinnamon_app_def appv = cin_app(kmenu.filtered[k]);
+        const struct cinnamon_app_def *app = &appv;
         bool is_sel = (k == kmenu.sel);
         if (is_sel) {
             gfx_rrect(s, r.x, r.y, r.w, r.h, 6, RAISED_BG, a);

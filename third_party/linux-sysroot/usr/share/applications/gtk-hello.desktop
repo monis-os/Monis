@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=GTK Hello
+Comment=Test window for the Linux layer
+Exec=gtk-hello
+StartupWMClass=gtk-hello

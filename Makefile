@@ -590,7 +590,7 @@ third_party/linux-bin/smpstress: third_party/linux-bin/smpstress.c
 > @echo "  CC      $@"
 > @$(CC) -static -O2 -pthread -o $@ $<
 
-$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress third_party/linux-bin/drmtest third_party/linux-bin/egltest $(wildcard third_party/linux-sysroot/bin/bash third_party/linux-sysroot/usr/bin/firefox third_party/linux-sysroot/usr/bin/prism third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61) $(wildcard third_party/iwlwifi-fw/LICENCE*) $(IWL_FW)
+$(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) third_party/linux-bin/busybox third_party/linux-bin/monis-dbus third_party/linux-bin/vmtest-linux third_party/linux-bin/glibc-hello third_party/linux-bin/threads third_party/linux-bin/forkexec third_party/linux-bin/sigtest third_party/linux-bin/dyn-hello third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 third_party/linux-bin/monis-wayland third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 third_party/linux-bin/gstest third_party/linux-bin/smpstress third_party/linux-bin/drmtest third_party/linux-bin/egltest $(wildcard third_party/linux-sysroot/bin/bash third_party/linux-sysroot/usr/bin/firefox third_party/linux-sysroot/usr/bin/prism third_party/linux-sysroot/usr/lib/x86_64-linux-gnu/libavcodec.so.61) $(wildcard third_party/iwlwifi-fw/LICENCE*) $(IWL_FW)
 > @echo "  INITRD  $@"
 > @rm -rf $(B)/rootfs
 > @mkdir -p $(B)/rootfs/bin $(B)/rootfs/usr/share/fonts $(B)/rootfs/linux/bin $(B)/rootfs/lib/firmware
@@ -617,7 +617,7 @@ $(B)/initrd.tar: $(B)/monis.elf $(PROG_BIN) $(ROOTFS_SRC) $(NETSURF_FONT_OUT) th
 > @cp third_party/linux-bin/dyn-hello $(B)/rootfs/linux/bin/dyn-hello
 > @cp third_party/linux-bin/dyn-threads third_party/linux-bin/dyn-cpp third_party/linux-bin/wp203 $(B)/rootfs/linux/bin/
 > @if [ -d third_party/linux-sysroot ]; then cp -r third_party/linux-sysroot/. $(B)/rootfs/linux/; fi
-> @mkdir -p $(B)/rootfs/linux/usr/libexec && cp third_party/linux-bin/monis-wayland $(B)/rootfs/linux/usr/libexec/monis-wayland && cp third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(B)/rootfs/linux/bin/
+> @mkdir -p $(B)/rootfs/linux/usr/libexec && cp third_party/linux-bin/monis-wayland $(B)/rootfs/linux/usr/libexec/monis-wayland && cp third_party/linux-bin/monis-dbus $(B)/rootfs/linux/usr/libexec/monis-dbus && cp third_party/linux-bin/wl-demo third_party/linux-bin/gtk-hello third_party/linux-bin/ptytest third_party/linux-bin/ptytest2 $(B)/rootfs/linux/bin/
 > @chmod 755 $(B)/rootfs/bin/* $(B)/rootfs/linux/bin/*
 > @bash scripts/tar_rootfs.sh $(B)/initrd-test.tar $(B)/rootfs
 > @python3 scripts/mkpayload.py prune --rootfs-linux $(B)/rootfs/linux --sysroot third_party/linux-sysroot --keep $(PAYLOAD_KEEP)

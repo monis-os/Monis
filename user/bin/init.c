@@ -118,7 +118,21 @@ int main(void)
             execv(wargs[0], wargs);
             _exit(127);
         }
+        pid_t bus = -1;
+        int bus_starts = 0;
         for (;;) {
+            /* the desktop session bus for Linux programs (notifications, "open this link" ...); a missing
+             * or crashing bus never stops the desktop, programs just run without it */
+            if (bus < 0 && bus_starts < 5 && access("/linux/usr/libexec/monis-dbus", 0) == 0) {
+                bus_starts++;
+                bus = fork();
+                if (bus == 0) {
+                    setpgid(0, 0);
+                    char *bargs[] = { "/linux/usr/libexec/monis-dbus", NULL };
+                    execv(bargs[0], bargs);
+                    _exit(127);
+                }
+            }
             if (wl < 0 && wl_starts < 5) {
                 wl_starts++;
                 wl = fork();
@@ -134,6 +148,8 @@ int main(void)
                 msleep(1000);
             else if (done == wl)
                 wl = -1;
+            else if (done == bus)
+                bus = -1;
         }
     }
 
