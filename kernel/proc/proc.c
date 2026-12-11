@@ -564,9 +564,16 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
         memcpy(interp_path, data + interp_ph->p_offset, interp_ph->p_filesz);
     }
 
-    uint64_t pml4 = vmm_new_space();
-    if (!pml4)
+    /* The scratch task is ~7 KB: on the 16 KB kernel stack it overflowed into the neighbouring heap object when a
+     * "#!" script was exec'd (two nested load_image frames plus the execve syscall's path buffers), so it lives on the heap. */
+    struct task *sc = kzalloc(sizeof *sc);
+    if (!sc)
         return -ENOMEM;
+    uint64_t pml4 = vmm_new_space();
+    if (!pml4) {
+        kfree(sc);
+        return -ENOMEM;
+    }
     uint64_t saved_cr3 = vmm_current();
     write_cr3(pml4);                     /* copy straight into the new space */
 
@@ -574,13 +581,12 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
      * yet) and handed to the caller in img->vmas. */
     struct mm scratch_mm = {0};
     scratch_mm.pml4 = pml4;
-    struct task scratch = {0};
-    scratch.mm = &scratch_mm;
+    sc->mm = &scratch_mm;
 
     const uint64_t stack_base = USER_STACK_TOP - USER_STACK_VMA_SIZE;
     const uint64_t limit = stack_base;
     uint64_t top = 0;
-    err = map_elf_segments(&scratch, pml4, ino, data, size, base, phdrs0, eh->e_phnum, limit, &top);
+    err = map_elf_segments(sc, pml4, ino, data, size, base, phdrs0, eh->e_phnum, limit, &top);
     if (err)
         goto fail;
     if (!top || base + eh->e_entry < 0x1000 || base + eh->e_entry >= top) {
@@ -620,7 +626,7 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
         }
         interp_base = ALIGN_DOWN(LINUX_MMAP_TOP - imax, PAGE_SIZE);
         uint64_t itop = 0;
-        err = map_elf_segments(&scratch, pml4, iino, idata, isize, interp_base, iphdrs, ieh->e_phnum,
+        err = map_elf_segments(sc, pml4, iino, idata, isize, interp_base, iphdrs, ieh->e_phnum,
                                 LINUX_MMAP_TOP, &itop);
         if (err)
             goto fail;
@@ -631,12 +637,12 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
         ientry = interp_base + ieh->e_entry;
     }
 
-    if (!vma_insert(&scratch, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
+    if (!vma_insert(sc, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
                      VMA_STACK, NULL, 0)) {
         err = -ENOMEM;
         goto fail;
     }
-    if (personality == PERS_LINUX && vdso_map(&scratch) < 0) {     /* WP-247: vDSO + vvar pages */
+    if (personality == PERS_LINUX && vdso_map(sc) < 0) {     /* WP-247: vDSO + vvar pages */
         err = -ENOMEM;
         goto fail;
     }
@@ -667,12 +673,14 @@ static int load_image(const char *path, char *const argv[], int argc, char *cons
     img->gs_base = 0;
     img->personality = personality;
     img->vmas = scratch_mm.vmas;
+    kfree(sc);
     return 0;
 
 fail:
     write_cr3(saved_cr3);
-    vma_free_all(&scratch);
+    vma_free_all(sc);
     vmm_free_space(pml4);
+    kfree(sc);
     return err;
 }
 

@@ -441,16 +441,20 @@ int wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
     if (opt->AddressOfEntryPoint >= img_size)
         return -ENOEXEC;
 
-    uint64_t pml4 = vmm_new_space();
-    if (!pml4)
+    struct task *sc = kzalloc(sizeof *sc);      /* ~7 KB: too big for the 16 KB kernel stack of an execve */
+    if (!sc)
         return -ENOMEM;
+    uint64_t pml4 = vmm_new_space();
+    if (!pml4) {
+        kfree(sc);
+        return -ENOMEM;
+    }
     uint64_t saved_cr3 = vmm_current();
     write_cr3(pml4);
 
     struct mm scratch_mm = {0};
     scratch_mm.pml4 = pml4;
-    struct task scratch = {0};
-    scratch.mm = &scratch_mm;
+    sc->mm = &scratch_mm;
 
     int err = -ENOMEM;
     uint64_t nx = vmm_nx();
@@ -464,7 +468,7 @@ int wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
             goto fail;
         }
     }
-    if (!vma_insert(&scratch, load_base, load_base + img_size,
+    if (!vma_insert(sc, load_base, load_base + img_size,
                     VMA_PROT_READ | VMA_PROT_WRITE | VMA_PROT_EXEC, VMA_ANON, NULL, 0))
         goto fail;
 
@@ -534,7 +538,7 @@ int wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
             pmm_free(thunk_pa);
             goto fail;
         }
-        if (!vma_insert(&scratch, WCL_THUNK_BASE, WCL_THUNK_BASE + PAGE_SIZE,
+        if (!vma_insert(sc, WCL_THUNK_BASE, WCL_THUNK_BASE + PAGE_SIZE,
                         VMA_PROT_READ | VMA_PROT_EXEC, VMA_ANON, NULL, 0))
             goto fail;
     }
@@ -585,7 +589,7 @@ int wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
             pmm_free(teb_pa);
             goto fail;
         }
-        if (!vma_insert(&scratch, WCL_TEB_BASE, WCL_TEB_BASE + PAGE_SIZE,
+        if (!vma_insert(sc, WCL_TEB_BASE, WCL_TEB_BASE + PAGE_SIZE,
                         VMA_PROT_READ | VMA_PROT_WRITE, VMA_ANON, NULL, 0))
             goto fail;
 
@@ -626,7 +630,7 @@ int wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
 
     /* 7. Map the user stack VMA and pre-fault the top USER_STACK_SIZE bytes */
     const uint64_t stack_base = USER_STACK_TOP - USER_STACK_VMA_SIZE;
-    if (!vma_insert(&scratch, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
+    if (!vma_insert(sc, stack_base, USER_STACK_TOP, VMA_PROT_READ | VMA_PROT_WRITE,
                     VMA_STACK, NULL, 0))
         goto fail;
     for (uint64_t va = USER_STACK_TOP - USER_STACK_SIZE; va < USER_STACK_TOP; va += PAGE_SIZE) {
@@ -660,12 +664,14 @@ int wcl_load_pe(const char *path, const uint8_t *data, uint64_t size,
     const char *bn = strrchr(path, '/');
     strlcpy(wcl_last_image, bn ? bn + 1 : path, sizeof wcl_last_image);
     wcl_refresh_proc();
+    kfree(sc);
     return 0;
 
 fail:
     write_cr3(saved_cr3);
-    vma_free_all(&scratch);
+    vma_free_all(sc);
     vmm_free_space(pml4);
+    kfree(sc);
     return err;
 }
 
