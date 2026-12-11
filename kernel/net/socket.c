@@ -21,7 +21,7 @@ struct socket {
     uint16_t lport;                 /* host order, 0 = not bound yet */
     uint32_t rip;
     uint16_t rport;
-    bool connected;
+    bool connected, listening;
     struct tcb *tcb;
     struct dgram *qh, *qt;
     int qn;
@@ -122,7 +122,7 @@ int sock_connect(struct socket *s, const struct sockaddr_in *sa)
         return 0;
     }
     if (!s->tcb) {
-        if (!net_ip())
+        if (!net_ip() && !net_is_local(sa->sin_addr))
             return -ENETUNREACH;
         if (!s->lport && !(s->lport = ephemeral_port()))
             return -EADDRINUSE;
@@ -148,6 +148,59 @@ int sock_connect(struct socket *s, const struct sockaddr_in *sa)
             return -ETIMEDOUT;
         if (r < 0)
             return r;
+    }
+}
+
+int sock_listen(struct socket *s, int backlog)
+{
+    if (s->type != SOCK_STREAM)
+        return -95;                            /* EOPNOTSUPP */
+    if (s->listening)
+        return 0;
+    if (s->tcb)
+        return -EINVAL;
+    if (!s->lport && !(s->lport = ephemeral_port()))
+        return -EADDRINUSE;
+    s->tcb = tcp_listen(s->lport, backlog, s);
+    if (!s->tcb)
+        return -ENOMEM;
+    s->listening = true;
+    return 0;
+}
+
+int sock_accept(struct socket *s, struct file **out, struct sockaddr_in *peer, bool nb)
+{
+    if (s->type != SOCK_STREAM || !s->listening)
+        return -EINVAL;
+    for (;;) {
+        struct tcb *c = tcp_accept(s->tcb);
+        if (c) {
+            struct file *nf;
+            int e = sock_create(AF_INET, SOCK_STREAM, 0, &nf);
+            if (e) {
+                tcp_set_chan(c, NULL);
+                tcp_close(c);
+                return e;
+            }
+            struct socket *ns = nf->sock;
+            uint32_t lip;
+            tcp_addrs(c, &lip, &ns->rip, &ns->rport);
+            ns->lport = s->lport;
+            ns->tcb = c;
+            ns->connected = true;
+            tcp_set_chan(c, ns);
+            if (peer) {
+                memset(peer, 0, sizeof *peer);
+                peer->sin_family = AF_INET;
+                peer->sin_port = htons(ns->rport);
+                peer->sin_addr = ns->rip;
+            }
+            *out = nf;
+            return 0;
+        }
+        int w = sock_wait(s, deadline_of(s), nb);
+        if (w < 0)
+            return w;
     }
 }
 
@@ -329,7 +382,13 @@ int sock_getname(struct socket *s, bool peer, struct sockaddr_in *sa)
         return 0;
     }
     sa->sin_port = htons(s->lport);
-    sa->sin_addr = (s->tcb || s->connected) ? net_ip() : 0;
+    if (s->tcb && !s->listening) {
+        uint32_t rip;
+        uint16_t rp;
+        tcp_addrs(s->tcb, &sa->sin_addr, &rip, &rp);
+    } else {
+        sa->sin_addr = (!s->listening && s->connected) ? net_ip() : 0;
+    }
     return 0;
 }
 

@@ -23,7 +23,7 @@
 #define RTO_INIT 1000
 #define RTO_MAX  16000
 
-enum { CLOSED, SYN_SENT, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT };
+enum { CLOSED, SYN_SENT, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT, LISTEN, SYN_RCVD };
 
 struct tcp_hdr {
     uint16_t sport, dport;
@@ -58,6 +58,9 @@ struct tcb {
     int retries, dupacks;
     uint32_t st_seg, st_ooo, st_old, st_zero;   /* WP-296 receive statistics */
     void *chan;                    /* the socket to wake; NULL once its owner closed it */
+    struct tcb *parent;            /* passive open: the listener this connection waits on until accept() */
+    int backlog;                   /* LISTEN: connections allowed to wait */
+    bool ws_ok;                    /* SYN_RCVD: the peer offered window scaling */
 };
 
 static struct tcb *tcbs;
@@ -127,7 +130,10 @@ static void segment(struct tcb *t, uint32_t seq, uint8_t flags, uint32_t off, ui
         memcpy(b + hl + first, t->sbuf, len - first);
     }
     h->csum = net_checksum(b, hl + len, net_pseudo(t->lip, t->rip, 6, hl + len));
-    ip_send(t->rip, 6, b, hl + len);
+    if (net_is_local(t->rip))
+        net_loop_tcp(t->lip, t->rip, b, hl + len);
+    else
+        ip_send(t->rip, 6, b, hl + len);
 }
 
 static void send_ack(struct tcb *t)
@@ -241,7 +247,7 @@ struct tcb *tcp_open(uint32_t dst, uint16_t dport, uint16_t lport, void *chan)
         kfree(t);
         return NULL;
     }
-    t->lip = net_ip();
+    t->lip = (dst & 0xFF) == 127 ? dst : net_ip();     /* a loopback connection comes from the same address */
     t->rip = dst;
     t->lport = lport;
     t->rport = dport;
@@ -259,6 +265,93 @@ struct tcb *tcp_open(uint32_t dst, uint16_t dport, uint16_t lport, void *chan)
     segment(t, t->iss, F_SYN, 0, 0);
     t->rtx_at = timer_ticks() + t->rto;
     return t;
+}
+
+struct tcb *tcp_listen(uint16_t lport, int backlog, void *chan)
+{
+    struct tcb *t = kzalloc(sizeof *t);
+    if (!t)
+        return NULL;
+    t->state = LISTEN;
+    t->lport = lport;
+    t->chan = chan;
+    t->backlog = backlog < 1 ? 1 : backlog > 16 ? 16 : backlog;
+    t->next = tcbs;
+    tcbs = t;
+    return t;
+}
+
+struct tcb *tcp_accept(struct tcb *l)
+{
+    for (struct tcb *t = tcbs; t; t = t->next)
+        if (t->parent == l && t->state != SYN_RCVD) {
+            t->parent = NULL;
+            return t;
+        }
+    return NULL;
+}
+
+void tcp_set_chan(struct tcb *t, void *chan) { t->chan = chan; }
+
+void tcp_addrs(const struct tcb *t, uint32_t *lip, uint32_t *rip, uint16_t *rport)
+{
+    *lip = t->lip;
+    *rip = t->rip;
+    *rport = t->rport;
+}
+
+/* Answers a SYN (again, if it was retransmitted); the window in a SYN segment is never scaled. */
+static void synack(struct tcb *c)
+{
+    c->rcv_shift = 0;
+    segment(c, c->iss, F_SYN | F_ACK, 0, 0);
+    c->rcv_shift = c->ws_ok ? RCV_SHIFT : 0;
+    c->rtx_at = timer_ticks() + c->rto;
+}
+
+/* A SYN reached a listening port: start a connection that waits in the listener's queue. */
+static void accept_syn(struct tcb *l, uint32_t src, uint32_t dst, const uint8_t *p, size_t hl)
+{
+    const struct tcp_hdr *h = (const struct tcp_hdr *)p;
+    int waiting = 0;
+    for (struct tcb *x = tcbs; x; x = x->next)
+        if (x->parent == l)
+            waiting++;
+    if (waiting >= l->backlog)
+        return;                                /* queue full: the peer sends the SYN again */
+    struct tcb *c = kzalloc(sizeof *c);
+    if (!c)
+        return;
+    c->sbuf = kmalloc(BUF);
+    c->rbuf = kmalloc(RBUF);
+    if (!c->sbuf || !c->rbuf) {
+        kfree(c->sbuf);
+        kfree(c->rbuf);
+        kfree(c);
+        return;
+    }
+    int ws;
+    parse_opts(p + TCP_HDR, hl - TCP_HDR, &c->mss, &ws, &c->sack_ok);
+    c->ws_ok = ws >= 0;
+    c->snd_shift = ws >= 0 ? (uint8_t)ws : 0;
+    c->lip = dst;
+    c->rip = src;
+    c->lport = l->lport;
+    c->rport = ntohs(h->sport);
+    c->chan = l->chan;
+    c->parent = l;
+    c->iss = net_random();
+    c->snd_una = c->iss;
+    c->snd_nxt = c->iss + 1;
+    c->rcv_nxt = ntohl(h->seq) + 1;
+    c->snd_wnd = ntohs(h->win);
+    c->cwnd = 10 * c->mss;
+    c->ssthresh = 65535;
+    c->rto = c->rto_est = RTO_INIT;
+    c->state = SYN_RCVD;
+    c->next = tcbs;
+    tcbs = c;
+    synack(c);
 }
 
 int tcp_status(struct tcb *t)
@@ -324,6 +417,20 @@ void tcp_close(struct tcb *t)
                 t->st_old, t->st_zero);
     t->chan = NULL;
     switch (t->state) {
+    case LISTEN:
+        for (struct tcb *c = tcbs; c; c = c->next)
+            if (c->parent == t) {              /* connections nobody accepted */
+                c->parent = NULL;
+                c->chan = NULL;
+                c->state = CLOSED;
+                c->rtx_at = 0;
+            }
+        t->state = CLOSED;
+        break;
+    case SYN_RCVD:
+        t->state = CLOSED;
+        t->rtx_at = 0;
+        break;
     case SYN_SENT:
         t->state = CLOSED;
         t->rtx_at = 0;
@@ -351,7 +458,13 @@ void tcp_close(struct tcb *t)
 uint32_t tcp_poll(struct tcb *t)
 {
     uint32_t m = 0;
-    if (t->state == SYN_SENT)
+    if (t->state == LISTEN) {
+        for (struct tcb *c = tcbs; c; c = c->next)
+            if (c->parent == t && c->state != SYN_RCVD)
+                return TP_IN;
+        return 0;
+    }
+    if (t->state == SYN_SENT || t->state == SYN_RCVD)
         return 0;
     if (t->err)
         m |= TP_ERR | TP_HUP | TP_IN | TP_OUT;
@@ -406,7 +519,7 @@ int tcp_shutdown_wr(struct tcb *t)
 static void timeout(struct tcb *t, uint64_t now)
 {
     t->rtx_at = 0;
-    if (++t->retries > (t->state == SYN_SENT ? 5 : 10)) {
+    if (++t->retries > (t->state == SYN_SENT || t->state == SYN_RCVD ? 5 : 10)) {
         t->err = -ETIMEDOUT;
         t->state = CLOSED;
         wake(t);
@@ -414,6 +527,10 @@ static void timeout(struct tcb *t, uint64_t now)
     }
     t->rto = MIN(t->rto * 2, (uint32_t)RTO_MAX);
     t->rtt_on = false;                         /* Karn: no sample from retransmitted data */
+    if (t->state == SYN_RCVD) {
+        synack(t);
+        return;
+    }
     if (t->state == SYN_SENT) {
         segment(t, t->iss, F_SYN, 0, 0);
         t->rtx_at = now + t->rto;
@@ -436,7 +553,7 @@ void tcp_timer(uint64_t now)
             send_ack(t);
         if (t->rtx_at && now >= t->rtx_at && t->state != CLOSED)
             timeout(t, now);
-        if (t->state == CLOSED && !t->chan) {
+        if (t->state == CLOSED && (!t->chan || t->parent)) {
             *pp = t->next;
             kfree(t->sbuf);
             kfree(t->rbuf);
@@ -529,12 +646,44 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
     while (t && !(t->lport == dport && t->rport == sport && t->rip == src && t->state != CLOSED))
         t = t->next;
     if (!t) {
+        if ((fl & F_SYN) && !(fl & (F_ACK | F_RST))) {
+            struct tcb *l = tcbs;
+            while (l && !(l->state == LISTEN && l->lport == dport))
+                l = l->next;
+            if (l) {
+                accept_syn(l, src, dst, p, hl);
+                return;
+            }
+        }
         if (!(fl & F_RST))
             send_rst(src, dst, h, dlen);
         return;
     }
 
-    if (t->state == SYN_SENT) {
+    if (t->state == SYN_RCVD) {
+        if (fl & F_RST) {
+            t->state = CLOSED;
+            t->rtx_at = 0;
+            return;
+        }
+        if (fl & F_SYN) {                      /* the SYN again: our SYN-ACK was lost */
+            synack(t);
+            return;
+        }
+        if (!(fl & F_ACK) || ack != t->iss + 1) {
+            if (!(fl & F_RST))
+                send_rst(src, dst, h, dlen);
+            return;
+        }
+        t->snd_una = ack;
+        t->snd_wnd = (uint32_t)ntohs(h->win) << t->snd_shift;
+        t->state = ESTABLISHED;
+        t->rtx_at = 0;
+        t->retries = 0;
+        t->rto = RTO_INIT;
+        wake(t);                               /* the listener's accept() */
+        /* the same segment may already carry data: handled below */
+    } else if (t->state == SYN_SENT) {
         if ((fl & F_ACK) && ack != t->iss + 1) {
             if (!(fl & F_RST))
                 send_rst(src, dst, h, dlen);

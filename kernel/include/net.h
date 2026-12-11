@@ -35,6 +35,8 @@ void net_rx(const uint8_t *frame, size_t len);
 void net_poll(void);                     /* every timer tick */
 void net_get_info(struct netinfo *ni);
 uint32_t net_ip(void);                   /* our address in network order, 0 = none yet */
+bool net_is_local(uint32_t dst);         /* 127.x.x.x or our own address: stays inside the machine */
+int net_loop_tcp(uint32_t src, uint32_t dst, const void *seg, size_t len);
 uint32_t net_random(void);
 uint16_t net_checksum(const void *data, size_t len, uint32_t sum);   /* result in network order */
 uint32_t net_pseudo(uint32_t src, uint32_t dst, uint8_t proto, size_t len);
@@ -69,6 +71,10 @@ ssize_t tcp_recv(struct tcb *t, void *buf, size_t n);   /* -EAGAIN: nothing yet,
 ssize_t tcp_send(struct tcb *t, const void *buf, size_t n);   /* -EAGAIN: buffer full */
 void tcp_close(struct tcb *t);                          /* the connection finishes on its own */
 bool tcp_port_used(uint16_t port);
+struct tcb *tcp_listen(uint16_t lport, int backlog, void *chan);
+struct tcb *tcp_accept(struct tcb *l);                  /* an established connection from the queue, or NULL */
+void tcp_set_chan(struct tcb *t, void *chan);
+void tcp_addrs(const struct tcb *t, uint32_t *lip, uint32_t *rip, uint16_t *rport);
 uint32_t tcp_poll(struct tcb *t);                       /* K_POLL* bits (WP-208) */
 int tcp_error(struct tcb *t);                           /* sticky -errno or 0 */
 uint32_t tcp_nread(struct tcb *t);
@@ -82,6 +88,8 @@ void sock_udp_input(uint32_t src, uint16_t sport, uint16_t dport, const uint8_t 
 void sock_icmp_input(uint32_t src, const uint8_t *data, size_t len);
 int sock_create(int domain, int type, int proto, struct file **out);
 int sock_connect(struct socket *s, const struct sockaddr_in *sa);
+int sock_listen(struct socket *s, int backlog);
+int sock_accept(struct socket *s, struct file **out, struct sockaddr_in *peer, bool nb);
 int sock_bind(struct socket *s, const struct sockaddr_in *sa);
 ssize_t sock_sendto(struct socket *s, const void *buf, size_t n, const struct sockaddr_in *sa);
 ssize_t sock_recvfrom(struct socket *s, void *buf, size_t n, struct sockaddr_in *sa);

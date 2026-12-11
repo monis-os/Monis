@@ -318,13 +318,23 @@ bool lx_inet_call(struct regs *r, struct file *f, int64_t *ret)
         *ret = e ? e : sock_bind(f->sock, &sa);
         return true;
     }
-    case 50:        /* listen: the Monis TCP stack has active opens only */
-        *ret = -EOPNOTSUPP_K;
+    case 50:        /* listen(fd, backlog) */
+        *ret = sock_type(f->sock) == SOCK_STREAM ? sock_listen(f->sock, (int)a2) : -EOPNOTSUPP_K;
         return true;
     case 43:
-    case 288:       /* accept / accept4 */
-        *ret = sock_type(f->sock) == SOCK_STREAM ? -EINVAL : -EOPNOTSUPP_K;
+    case 288: {     /* accept / accept4(fd, addr, alenp, flags) */
+        if (sock_type(f->sock) != SOCK_STREAM) { *ret = -EOPNOTSUPP_K; return true; }
+        uint64_t fl = n == 288 ? a4 : 0;
+        struct file *nf;
+        int e = sock_accept(f->sock, &nf, &sa, f->flags & O_NONBLOCK);
+        if (e) { *ret = e; return true; }
+        if (fl & 04000)
+            nf->flags |= O_NONBLOCK;
+        if (a2 && a3)
+            in_fill(&sa, a2, a3);
+        *ret = lx_install_fd(nf, fl & 02000000);
         return true;
+    }
     case 42: {      /* connect */
         int e = in_addr(a2, a3, &sa);
         *ret = e ? e : sock_connect_lx(f->sock, &sa);

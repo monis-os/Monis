@@ -87,6 +87,40 @@ uint32_t net_ip(void)
     return my_ip;
 }
 
+/* ---- loopback: 127.0.0.0/8 and our own address never leave the machine ----
+ * Segments are queued and handed to TCP from the timer tick, so a send never re-enters the
+ * receive path. */
+#define LO_Q 64
+static struct { uint32_t src, dst; uint16_t len; uint8_t data[ETH_MTU]; } loq[LO_Q];
+static int lo_h, lo_n;
+
+bool net_is_local(uint32_t dst)
+{
+    return (dst & 0xFF) == 127 || (my_ip && dst == my_ip);
+}
+
+int net_loop_tcp(uint32_t src, uint32_t dst, const void *seg, size_t len)
+{
+    if (len > ETH_MTU - IP_HDR || lo_n == LO_Q)
+        return -ENOSPC;                        /* TCP sends it again */
+    int i = (lo_h + lo_n) % LO_Q;
+    loq[i].src = src;
+    loq[i].dst = dst;
+    loq[i].len = (uint16_t)len;
+    memcpy(loq[i].data, seg, len);
+    lo_n++;
+    return 0;
+}
+
+static void loop_drain(void)
+{
+    for (int budget = 256; lo_n && budget; budget--) {
+        tcp_input(loq[lo_h].src, loq[lo_h].dst, loq[lo_h].data, loq[lo_h].len);
+        lo_h = (lo_h + 1) % LO_Q;
+        lo_n--;
+    }
+}
+
 uint16_t net_checksum(const void *data, size_t len, uint32_t sum)
 {
     const uint8_t *p = data;
@@ -605,14 +639,16 @@ void net_poll(void)
 {
     static uint64_t last;
     wifi_poll();
-    if (!nd)
-        return;
-    nd->poll(nd);
+    loop_drain();
+    if (nd)
+        nd->poll(nd);
     uint64_t now = timer_ticks();
     if (now - last < 10)
         return;
     last = now;
     tcp_timer(now);
+    if (!nd)
+        return;
     dhcp_timer(now);
     for (int i = 0; i < PEND_N; i++)
         if (pend[i].used && now - pend[i].t > 3000)
