@@ -770,11 +770,12 @@ void audio_sound(int id)
     if (id < 0 || id >= SND_COUNT)
         return;
     snd_count(&snd_req[id]);
-    /* WP-322: Silence disturbing / sloppy UI sound effects (button clicks, ticks, shutdown, window/menu actions)
-     * so routine desktop usage is calm, quiet, and professional. */
-    if (id == SND_SHUTDOWN || id == SND_WIN_CLOSE || id == SND_WIN_OPEN ||
-        id == SND_WIN_MIN || id == SND_WIN_RESTORE || id == SND_MENU_OPEN ||
-        id == SND_MENU_SELECT || id == SND_CLICK || id == SND_TICK)
+    /* Only the boot sequence (chime and whoosh) is audible. Every other system sound is silent: toasts and
+     * notifications, errors, lock/unlock, USB plug/unplug, Wi-Fi, volume tick, trash, screenshot, low battery,
+     * shutdown, window and menu sounds. Every caller (the compositor, the USB driver, apps through
+     * AUDIO_PLAY / sound_play()) comes through here, so one gate covers them all. Application audio streams
+     * (Minecraft, Firefox, the player) are separate streams and are not affected. */
+    if (id != SND_BOOT_CHIME && id != SND_BOOT_WHOOSH)
         return;
     if (!ops || !syssnd || muted || sndscheme == SNDSCHEME_OFF || sndvol == 0 || !bank[id].pcm)
         return;
