@@ -954,6 +954,23 @@ void linux_syscall(struct regs *r)
         }
         ret = 0;
         break;
+    case 142:   /* sched_setparam */
+    case 144:   /* sched_setscheduler */
+        /* Accepted and ignored: everything runs as ordinary time-sharing. Qt asks for an explicit priority when it
+         * starts a QThread with one (Prism's launch thread); glibc applies it in the new thread through this call
+         * and makes pthread_create fail with the error, so "Function not implemented" killed every game launch. */
+        ret = 0;
+        break;
+    case 143:   /* sched_getparam: priority 0 */
+        if (a2) {
+            if (!lok(a2, 4, true)) { ret = -EFAULT; break; }
+            *(int32_t *)a2 = 0;
+        }
+        ret = 0;
+        break;
+    case 145:   /* sched_getscheduler: SCHED_OTHER */
+        ret = 0;
+        break;
     case 146:   /* sched_get_priority_max */
         ret = ((int)a1 == 1 || (int)a1 == 2) ? 99 : 0;
         break;
