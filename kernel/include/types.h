@@ -7,7 +7,7 @@
 typedef int64_t ssize_t;
 typedef int64_t off_t;
 
-#define MONIS_VERSION "1.0.0"
+#define MONIS_VERSION "1.1.0"
 
 #define PAGE_SIZE     4096ULL
 #define KERNEL_VMA    0xFFFFFFFF80000000ULL
