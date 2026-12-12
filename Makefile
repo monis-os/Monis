@@ -644,6 +644,7 @@ $(PAYLOAD): scripts/mkpayload.py $(PAYLOAD_KEEP) $(PAYLOAD_SRC)
 > @python3 scripts/mkpayload.py build --out $@ --sysroot third_party/linux-sysroot --keep $(PAYLOAD_KEEP) \
 >   --tree /linux/opt/firefox=third_party/firefox-esr \
 >   $(if $(wildcard third_party/prismlauncher/tree),--tree /linux/opt/prism=third_party/prismlauncher/tree) \
+>   $(if $(wildcard third_party/prismlauncher/tree/share/PrismLauncher),--tree /linux/opt/prism/shared/share/PrismLauncher=third_party/prismlauncher/tree/share/PrismLauncher) \
 >   $(if $(wildcard third_party/mesa-gl),--tree /linux/usr/lib/x86_64-linux-gnu=third_party/mesa-gl) \
 >   $(if $(wildcard third_party/openjdk-21),--tree /linux/usr/lib/jvm=third_party/openjdk-21) \
 >   $(if $(and $(filter 0,$(PUBLIC_BETA)),$(wildcard third_party/minecraft-1.18)),--tree /linux/opt/minecraft=third_party/minecraft-1.18,$(if $(wildcard third_party/minecraft-1.18/natives),--tree /linux/opt/minecraft/natives=third_party/minecraft-1.18/natives)) \
