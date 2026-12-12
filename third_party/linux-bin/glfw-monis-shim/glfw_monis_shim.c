@@ -20,6 +20,12 @@ static GLFWerrorfun (*real_glfwSetErrorCallback)(GLFWerrorfun) = NULL;
 
 static void filtered_error_cb(int code, const char *desc)
 {
+    /* 65539 = GLFW_INVALID_ENUM: a window/init hint added after GLFW 3.3 (newer Minecraft sets a few) is
+     * simply ignored by 3.3 and must not be fatal */
+    if (code == 65539 && desc && strstr(desc, "hint") != NULL) {
+        fprintf(stderr, "[glfw-monis] ignored %d: %s\n", code, desc);
+        return;
+    }
     /* 65544 = GLFW_PLATFORM_ERROR, 65548 = GLFW_FEATURE_UNAVAILABLE */
     if ((code == 65544 || code == 65548) && desc && strncmp(desc, "Wayland:", 8) == 0) {
         fprintf(stderr, "[glfw-monis] non-fatal %d: %s\n", code, desc);
@@ -64,4 +70,24 @@ void glfwGetWindowPos(void *window, int *xpos, int *ypos)
     (void)window;
     if (xpos) *xpos = 0;
     if (ypos) *ypos = 0;
+}
+
+/* GLFW 3.4 entry points. The real library is GLFW 3.3.0 (Wayland only), but LWJGL 3.3.x (Minecraft 1.20.5 and
+ * newer) binds these three as required functions and refuses to initialise GLFW when one is missing:
+ * "NullPointerException: A required function is missing: glfwInitAllocator". There is exactly one platform. */
+#define GLFW_PLATFORM_WAYLAND_ 0x00060004
+
+void glfwInitAllocator(const void *allocator)
+{
+    (void)allocator;    /* the 3.3 library always uses libc malloc */
+}
+
+int glfwGetPlatform(void)
+{
+    return GLFW_PLATFORM_WAYLAND_;
+}
+
+int glfwPlatformSupported(int platform)
+{
+    return platform == GLFW_PLATFORM_WAYLAND_;
 }
