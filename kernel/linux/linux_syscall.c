@@ -864,6 +864,21 @@ void linux_syscall(struct regs *r)
             file_close(f); ret = 0; break;
         }
         if (f->sock) { ret = lx_inet_ioctl(f, a2, a3); file_close(f); break; }
+        if (f->pipe && (a2 == 0x541B || a2 == 0x5421)) {      /* FIONREAD / FIONBIO on a pipe */
+            /* The JDK's FileInputStream.available() asks FIONREAD on pipes and, when that fails, falls back to
+             * lseek(), which fails with ESPIPE: "java.io.IOException: Illegal seek". That aborted Prism's launch
+             * helper (NewLaunch EntryPoint reads the launch parameters from its stdin pipe) right after start. */
+            if (!lok(a3, 4, a2 == 0x541B)) { file_close(f); ret = -EFAULT; break; }
+            if (a2 == 0x541B)
+                *(int *)a3 = (int)pipe_avail(f->pipe);
+            else if (*(int *)a3)
+                f->flags |= O_NONBLOCK;
+            else
+                f->flags &= ~O_NONBLOCK;
+            file_close(f);
+            ret = 0;
+            break;
+        }
         if (unix_is(f) && (a2 == 0x541B || a2 == 0x5421)) {   /* FIONREAD / FIONBIO */
             if (!lok(a3, 4, a2 == 0x541B)) { file_close(f); ret = -EFAULT; break; }
             if (a2 == 0x541B)
