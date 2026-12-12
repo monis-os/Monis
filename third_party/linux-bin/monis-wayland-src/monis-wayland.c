@@ -2007,7 +2007,7 @@ static void handle_event(struct toplevel *t, const struct win_event *e)
         }
         break;
     case WEV_CLOSE:
-        if (t->res) { xdg_toplevel_send_close(t->res); t->close_at = now_ms() + 1500; }
+        if (t->res) { xdg_toplevel_send_close(t->res); t->close_at = now_ms() + 5000; }
         break;
     }
 }
@@ -2017,7 +2017,7 @@ static int tick(void *data)
     (void)data;
     uint32_t now = now_ms();
     struct toplevel *t, *tn;
-    /* A client that ignored xdg_toplevel.close for 1.5 s is disconnected. That destroys every toplevel it owns,
+    /* A client that ignored xdg_toplevel.close for 5 s is disconnected. That destroys every toplevel it owns,
      * including the one the loop saved as `tn`, so the disconnect has to wait until the loop is over. (Doing it
      * inside the loop used a freed list node: the compositor died with a general protection fault and took every
      * Wayland window, Prism and Firefox, with it.) */
@@ -2098,6 +2098,11 @@ int main(void)
     mkdir(rt, 0700);
     S.dpy = wl_display_create();
     if (!S.dpy) { fprintf(stderr, "monis-wayland: wl_display_create failed\n"); return 1; }
+    /* libwayland disconnects a client whose unread events pile up past the connection buffer limit, and the
+     * default limit is 4096 bytes: about a hundred pointer motions. A Qt/GTK client that is busy for a second
+     * (a blocking call, a slow network, a loaded CPU) while the mouse moves over its window was simply dropped:
+     * Prism "closed itself" on Tulpar. 4 MiB lets a stalled client catch up instead. */
+    wl_display_set_default_max_buffer_size(S.dpy, 4u << 20);
     S.loop = wl_display_get_event_loop(S.dpy);
     wl_list_init(&S.toplevels); wl_list_init(&S.frames); wl_list_init(&S.ptrs); wl_list_init(&S.kbds); wl_list_init(&S.dds); wl_list_init(&S.rel_ptrs);
     int sz = win_ctl(0, WINCTL_SCREEN, 0);
