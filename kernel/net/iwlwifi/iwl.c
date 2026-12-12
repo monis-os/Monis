@@ -244,6 +244,8 @@ _Static_assert(sizeof(struct iwl_scan_req_umac_v15) == 1940, "scan req umac v15 
 /* ---- state ---- */
 static struct {
     bool seen, running, failed, nic_dead, disabled;
+    uint64_t restart_after;                       /* no restart attempt before this tick (back-off after a failed one) */
+    int restart_fails, hard_resets;
     uint16_t dev, subdev;
     uint8_t pci_rev, fam;
     const char *name;
@@ -1843,12 +1845,62 @@ void iwl_diag_lines(void (*out)(const char *line))
 bool iwl_seen(void) { return g.seen; }
 bool iwl_running(void) { return g.running; }
 
-static int iwl_restart_fw(void)
+/* Function level reset (or D3hot then D0 when the function has no FLR). After a firmware error the AX201 can stay
+ * wedged: "MAC access never became ready" on every try, and the soft reset through CSR_RESET never brings it back
+ * (the 2026-12-12 Tulpar run lost its Wi-Fi for good that way). A function reset does. PCI config space is lost
+ * across the reset, so BAR0, the command register and the setup from stage_pci are redone. */
+static bool hard_reset(void)
 {
-    if (!g.seen || g.disabled || !fwbuf)
-        return -ENODEV;
-    ilog("AX201: soft-restarting firmware...");
-    quiesce();
+    struct pci_dev *p = &g.pd;
+    int pcie = pci_cap(p, 0x10), pm = pci_cap(p, 0x01);
+    bool flr = pcie && (pci_read32(p, (uint8_t)(pcie + 4)) & (1u << 28));
+    if (!flr && !pm) {
+        ilog("AX201: no function reset and no power management capability, cannot hard reset");
+        return false;
+    }
+    uint32_t bar0 = pci_read32(p, 0x10), bar1 = pci_read32(p, 0x14);
+    uint16_t cmd = pci_read16(p, 0x04);
+    uint8_t cls = pci_read8(p, 0x0c);
+    g.hard_resets++;
+    ilog("AX201: hard reset #%d (%s)", g.hard_resets, flr ? "function level reset" : "D3hot then D0");
+    pci_write16(p, 0x04, (uint16_t)(cmd & ~0x0006));          /* memory space and bus master off */
+    mdelay(10);
+    if (flr) {
+        for (int i = 0; i < 100 && (pci_read16(p, (uint8_t)(pcie + 0x0a)) & 0x20); i++)
+            mdelay(1);                                        /* transactions pending */
+        pci_write16(p, (uint8_t)(pcie + 8), (uint16_t)(pci_read16(p, (uint8_t)(pcie + 8)) | 0x8000));
+        mdelay(100);                                          /* the PCIe spec gives the function 100 ms */
+    } else {
+        uint16_t pmcsr = pci_read16(p, (uint8_t)(pm + 4));
+        pci_write16(p, (uint8_t)(pm + 4), (uint16_t)((pmcsr & ~3) | 3));
+        mdelay(10);
+        pci_write16(p, (uint8_t)(pm + 4), (uint16_t)(pmcsr & ~3));
+        mdelay(20);
+    }
+    for (int i = 0; i < 200 && pci_read16(p, 0x00) == 0xffff; i++)
+        mdelay(5);
+    if (pci_read16(p, 0x00) != 0x8086) {
+        ilog("AX201: the function does not answer after the reset");
+        return false;
+    }
+    pci_write32(p, 0x10, bar0);
+    pci_write32(p, 0x14, bar1);
+    pci_write8(p, 0x0c, cls);
+    pci_enable_dma(p);
+    pci_write16(p, 0x04, (uint16_t)(pci_read16(p, 0x04) | 0x0400));     /* INTx off, this driver polls */
+    pci_write8(p, 0x41, 0);
+    if (pcie) {
+        uint16_t lc = pci_read16(p, (uint8_t)(pcie + 0x10));
+        if (lc & 3)
+            pci_write16(p, (uint8_t)(pcie + 0x10), (uint16_t)(lc & ~3));
+    }
+    uint32_t rev = rd(CSR_HW_REV);
+    ilog("AX201: hard reset done, HW_REV %08x GP_CNTRL %08x", rev, rd(CSR_GP_CNTRL));
+    return rev != 0xffffffffu;
+}
+
+static void restart_state_reset(void)
+{
     g.running = false;
     g.failed = false;
     g.err[0] = 0;
@@ -1868,13 +1920,44 @@ static int iwl_restart_fw(void)
     g.txq_ready = false;
     g.is_assoc = false;
     g.cur_ch = 0;
-    if (stage_start_hw() < 0 || stage_start_fw() < 0 || stage_alive() < 0 || stage_init_cmds() < 0) {
+}
+
+static int restart_sequence(void)
+{
+    restart_state_reset();
+    return stage_start_hw() < 0 || stage_start_fw() < 0 || stage_alive() < 0 || stage_init_cmds() < 0 ? -EIO : 0;
+}
+
+static int iwl_restart_fw(void)
+{
+    if (!g.seen || g.disabled || !fwbuf)
+        return -ENODEV;
+    uint64_t now = timer_ticks();
+    if (now < g.restart_after)
+        return -EIO;                    /* a recent restart failed: do not spend the timer tick on another one yet */
+    ilog("AX201: soft-restarting firmware...");
+    quiesce();
+    int rc = restart_sequence();
+    if (rc < 0) {
+        /* the soft restart did not bring it back: reset the whole PCI function and try once more */
         quiesce();
+        if (hard_reset())
+            rc = restart_sequence();
+        if (rc < 0)
+            quiesce();
+    }
+    if (rc < 0) {
+        g.restart_fails++;
+        uint64_t wait = 2000ull << (g.restart_fails > 4 ? 4 : g.restart_fails);       /* 4 s, 8 s, 16 s, 32 s */
+        g.restart_after = timer_ticks() + wait;
+        ilog("AX201: restart failed (%d in a row), next try in %lu ms", g.restart_fails, (unsigned long)wait);
         return -EIO;
     }
+    g.restart_fails = 0;
+    g.restart_after = 0;
     g.running = true;
     stage_extras();
-    ilog("AX201: firmware soft-restart complete");
+    ilog("AX201: firmware restart complete");
     return 0;
 }
 
