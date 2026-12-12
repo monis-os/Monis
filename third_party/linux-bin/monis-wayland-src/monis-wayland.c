@@ -1662,12 +1662,19 @@ static void clip_poll(uint32_t now)
     free(b);
 }
 
+/* Telling the focused client about a new selection creates wl_data_offer objects in that client's object map.
+ * dsrc_destroy runs while libwayland is tearing a client down, and when that client is the focused one
+ * wl_client_destroy() is iterating the very map the new offers would be added to: the map array can be
+ * reallocated under the iteration and the compositor dies with a general protection fault inside
+ * wl_resource_post_event. So the announcement is only flagged here and done from tick(). */
+static bool sel_resend;
+
 static void dsrc_destroy(struct wl_resource *r)
 {
     struct dsrc *d = wl_resource_get_user_data(r);
     if (selection == d) {
         selection = clip_make_native();      /* the copied text outlives the app that copied it */
-        selection_to_focus();
+        sel_resend = true;
     }
     for (int i = 0; i < d->nmimes; i++) free(d->mimes[i]);
     free(d);
@@ -1684,9 +1691,9 @@ static const struct wl_data_source_interface ds_impl = { .offer = ds_offer, .des
 static void do_accept(struct wl_client *c, struct wl_resource *r, uint32_t s, const char *m) { (void)c; (void)r; (void)s; (void)m; }
 static void do_receive(struct wl_client *c, struct wl_resource *r, const char *mime, int32_t fd)
 {
-    (void)c;
-    struct dsrc *d = wl_resource_get_user_data(r);
-    if (d && d == selection) {
+    (void)c; (void)r;
+    struct dsrc *d = selection;              /* offers carry no pointer: the source they were made from may be gone */
+    if (d) {
         if (d->res) {
             wl_data_source_send_send(d->res, mime, fd);
         } else if (clip_buf) {                /* native source: write the text to the receiver's pipe */
@@ -1718,7 +1725,7 @@ static void selection_to_focus(void)
         if (!selection) { wl_data_device_send_selection(dev, NULL); continue; }
         struct wl_resource *off = wl_resource_create(cl, &wl_data_offer_interface, wl_resource_get_version(dev), 0);
         if (!off) continue;
-        wl_resource_set_implementation(off, &offer_impl, selection, NULL);
+        wl_resource_set_implementation(off, &offer_impl, NULL, NULL);
         wl_data_device_send_data_offer(dev, off);
         for (int i = 0; i < selection->nmimes; i++) wl_data_offer_send_offer(off, selection->mimes[i]);
         wl_data_device_send_selection(dev, off);
@@ -2010,6 +2017,12 @@ static int tick(void *data)
     (void)data;
     uint32_t now = now_ms();
     struct toplevel *t, *tn;
+    /* A client that ignored xdg_toplevel.close for 1.5 s is disconnected. That destroys every toplevel it owns,
+     * including the one the loop saved as `tn`, so the disconnect has to wait until the loop is over. (Doing it
+     * inside the loop used a freed list node: the compositor died with a general protection fault and took every
+     * Wayland window, Prism and Firefox, with it.) */
+    struct wl_client *doomed[8];
+    int ndoomed = 0;
     wl_list_for_each_safe(t, tn, &S.toplevels, link) {
         if (!t->win) continue;
         struct win_event e;
@@ -2027,9 +2040,12 @@ static int tick(void *data)
         if (t->close_at && (int32_t)(now - t->close_at) > 0) {
             struct wl_client *cl = t->res ? wl_resource_get_client(t->res) : NULL;
             t->close_at = 0;
-            if (cl) wl_client_destroy(cl);
+            bool have = false;
+            for (int i = 0; i < ndoomed; i++) have |= doomed[i] == cl;
+            if (cl && !have && ndoomed < 8) doomed[ndoomed++] = cl;
         }
     }
+    for (int i = 0; i < ndoomed; i++) wl_client_destroy(doomed[i]);
     if ((int32_t)(now - S.last_frame_ms) >= 16) {
         if ((int32_t)(now - S.last_frame_ms) >= 32)
             S.last_frame_ms = now;
@@ -2040,6 +2056,10 @@ static int tick(void *data)
             wl_callback_send_done(f->res, now);
             wl_resource_destroy(f->res);
         }
+    }
+    if (sel_resend) {                      /* set by dsrc_destroy, see the comment there */
+        sel_resend = false;
+        selection_to_focus();
     }
     clip_poll(now);
     wl_event_source_timer_update(S.timer, 4);
