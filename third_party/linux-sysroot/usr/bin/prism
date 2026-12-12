@@ -56,10 +56,20 @@ JvmArgs=-XX:+ErrorFileToStderr -XX:+UseG1GC -XX:MaxGCPauseMillis=15 -XX:+Paralle
 CFG
 fi
 
+# games open maximized (the screen is 1920x1080; Prism defaults to 854x480). Only added while the key is missing, so a choice made in Prism sticks.
+if [ -f "$D/prismlauncher.cfg" ]; then
+  NVCFG=$(<"$D/prismlauncher.cfg")
+  [[ $NVCFG == *LaunchMaximized=* ]] || echo "LaunchMaximized=true" >> "$D/prismlauncher.cfg"
+fi
+
 # GPU: only trust the RTX path once the driver verified a real GPU fence (same rule as before)
-if grep -q 'hw_fence=0x1337c0de' /proc/nv 2>/dev/null && grep -q 'gr=0x0 ' /proc/nv 2>/dev/null; then
+# Monis grep has no -q, so this is read with bash alone: the RTX 2060 is used only when the boot-time GPU fence test passed
+NVTXT=""; [ -r /proc/nv ] && NVTXT=$(</proc/nv)
+if [[ $NVTXT == *hw_fence=0x1337c0de* && $NVTXT == *"gr=0x0 "* ]]; then
+  echo "gpu: RTX fence verified, Mesa nouveau"
   export GALLIUM_DRIVER=nouveau mesa_glthread=false
 else
+  echo "gpu: not verified, software rendering"
   export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 fi
 export EGL_PLATFORM=wayland LIBGL_DRIVERS_PATH=/linux/usr/lib/x86_64-linux-gnu/dri
@@ -78,7 +88,7 @@ export LD_LIBRARY_PATH=/tmp/mc-glfw:/linux/usr/lib/jvm/java-21-openjdk-amd64/lib
 # keep the small persistent files in step while Prism runs (a shutdown does not wait for Prism to exit)
 sync_out() {
   for f in prismlauncher.cfg accounts.json; do
-    [ -f "$D/$f" ] && ! cmp -s "$D/$f" "$H/$f" 2>/dev/null && cp "$D/$f" "$H/$f"
+    [ -f "$D/$f" ] && [ "$(<"$D/$f")" != "$(<"$H/$f" 2>/dev/null)" ] && cp "$D/$f" "$H/$f"
   done
 }
 # sharun (the bundle's own wrapper) segfaults under Monis, so start the real binary through the bundled loader
