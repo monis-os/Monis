@@ -125,7 +125,8 @@
 #define RX_NBUF     (RX_RING - 1)
 #define RB_SIZE     4096
 #define CMDQ_N      32
-#define CMD_SLOT    4096               /* bytes per command buffer slot (fits UMAC scan reqs) */
+#define TX_BUFS     64                 /* TX bounce buffers = frames in flight; divides the 256-entry TFD ring */
+#define CMD_SLOT   4096               /* bytes per command buffer slot (fits UMAC scan reqs) */
 #define POOL_MAX    1200
 
 #define LOG_LINES   64
@@ -308,12 +309,15 @@ static struct {
     uint8_t cur_ch;
     uint16_t txq_id, tx_qsize;
     unsigned tx_wr;
+    unsigned tx_rd;                               /* oldest TFD the firmware may still be reading (reclaimed by TX_CMD responses) */
+    unsigned tx_full, tx_done;                    /* frames dropped because every bounce buffer was in flight / completions seen */
+    uint64_t tx_ts[TX_BUFS];                      /* when each bounce buffer was handed to the firmware (ms) */
     uint32_t last_gp2;
     uint64_t last_tsf;
     int fw_pool_mark;
     struct tfh_tfd *tx_tfd; uint64_t tx_tfd_phys;
     uint8_t *tx_bc; uint64_t tx_bc_phys;
-    uint8_t *tx_buf[CMDQ_N]; uint64_t tx_buf_phys[CMDQ_N];
+    uint8_t *tx_buf[TX_BUFS]; uint64_t tx_buf_phys[TX_BUFS];
     /* log ring */
     char log[LOG_LINES][LOG_W];
     unsigned log_seq;
@@ -952,6 +956,17 @@ static void handle_pkt(const uint8_t *p, uint32_t len)
         if (++tx_rsp_cnt <= 8)
             ilog("TX_CMD rsp #%d: seq=%04x dlen=%u w0=%08x w1=%08x", tx_rsp_cnt, seq, dlen,
                  dlen >= 4 ? le32(d) : 0, dlen >= 8 ? le32(d + 4) : 0);
+        /* the sequence field is (queue << 8 | TFD index) of the frame that was sent: the firmware is done with it
+         * and with everything queued before it, so those bounce buffers are free again */
+        if (g.txq_ready && g.tx_qsize == 256 && ((seq >> 8) & 0x1f) == g.txq_id) {
+            unsigned idx = seq & 0xffu;
+            unsigned done = (idx - g.tx_rd) & 0xffu;
+            unsigned inflight = (g.tx_wr - g.tx_rd) & 0xffu;
+            if (done < inflight) {
+                g.tx_rd = (idx + 1) & 0xffu;
+                g.tx_done++;
+            }
+        }
         return;
     }
     /* anything else: log the first few, then only count them */
@@ -1925,7 +1940,12 @@ static void restart_state_reset(void)
 static int restart_sequence(void)
 {
     restart_state_reset();
-    return stage_start_hw() < 0 || stage_start_fw() < 0 || stage_alive() < 0 || stage_init_cmds() < 0 ? -EIO : 0;
+    /* stage_prepare (NIC_READY + INIT_DONE + MAC clock) comes first, as at boot: quiesce() cleared INIT_DONE, and
+     * without the MAC clock the very first peripheral register read in stage_start_hw can never be granted
+     * ("MAC access request timed out", GP_CNTRL 08040008). Every restart failed that way on Tulpar, which looked
+     * like a wedged card; the hard reset did not help for the same reason. */
+    return stage_prepare() < 0 || stage_start_hw() < 0 || stage_start_fw() < 0 || stage_alive() < 0 ||
+                   stage_init_cmds() < 0 ? -EIO : 0;
 }
 
 static int iwl_restart_fw(void)
@@ -1979,6 +1999,8 @@ void iwl_poll(void)
     if (inta & (INT_SW_ERR | INT_HW_ERR)) {
         if (inta != 0xffffffffu) {
             ilog("error interrupt %08x while running", inta);
+            ilog("TX state at the error: wr %u rd %u (%u in flight), %u completions seen, %u frames dropped", g.tx_wr,
+                 g.tx_rd, (g.tx_wr - g.tx_rd) & 0xffu, g.tx_done, g.tx_full);
             dump_error_tables("running");
         }
         g.running = false;
@@ -2181,7 +2203,7 @@ static int iwl_ensure_txq(void)
         g.tx_tfd = P2V(tfd_p);
         g.tx_bc_phys = bc_p;
         g.tx_bc = P2V(bc_p);
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < TX_BUFS; i++) {
             uint64_t p = dma_alloc_page();
             if (!p)
                 return -ENOMEM;
@@ -2210,6 +2232,7 @@ static int iwl_ensure_txq(void)
     uint16_t qwr = g.pend_len >= 6 ? le16(g.pend_data + 4) : 0;
     g.txq_id = qid;
     g.tx_wr = qwr & 0xffu;
+    g.tx_rd = g.tx_wr;
     g.txq_ready = true;
     ilog("AX201: allocated Gen2 TX queue %u (qsize=%u len=%u flags=%04x wr=%u)", g.txq_id, g.tx_qsize, g.pend_len, qflags, g.tx_wr);
     return 0;
@@ -2403,8 +2426,28 @@ int iwl_tx_frame(const void *mpdu, size_t len)
     if (len > 3800)
         return -EMSGSIZE;
     unsigned qmask = (g.tx_qsize ? g.tx_qsize : 16u) - 1u;
+    /* Every frame owns one bounce buffer until the firmware reports it sent (TX_CMD response). Reusing a buffer
+     * that is still queued makes the card read a half-overwritten TX command, and the firmware asserts (the
+     * 2026-12-12 Tulpar runs: ADVANCED_SYSASSERT 0x4216 within seconds of the first burst of TCP traffic, the
+     * link and the radio dead from then on). So when all of them are in flight the frame is dropped, and TCP
+     * resends it. Buffers whose response never came (flushed by the firmware) are given up after 300 ms. */
+    unsigned limit = qmask < TX_BUFS - 1 ? qmask : TX_BUFS - 1;
+    uint64_t nowt = timer_ticks();
+    unsigned inflight = (g.tx_wr - g.tx_rd) & 0xffu;
+    while (inflight >= limit && nowt - g.tx_ts[g.tx_rd % TX_BUFS] > 300) {
+        g.tx_rd = (g.tx_rd + 1) & 0xffu;
+        inflight--;
+    }
+    if (inflight >= limit) {
+        g.tx_full++;
+        if (g.tx_full == 1 || (g.tx_full & 255) == 0)
+            ilog("TX ring full (%u in flight, limit %u): %u frames dropped so far, %u completions seen", inflight, limit,
+                 g.tx_full, g.tx_done);
+        return -ENOSPC;
+    }
     unsigned idx = g.tx_wr & qmask;
-    unsigned bidx = g.tx_wr & 15u;
+    unsigned bidx = g.tx_wr % TX_BUFS;
+    g.tx_ts[bidx] = nowt;
     uint8_t *buf = g.tx_buf[bidx];
     buf[0] = 0x1c; /* TX_CMD */
     buf[1] = 0x00; /* legacy group 0 */
