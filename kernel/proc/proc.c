@@ -1006,6 +1006,16 @@ void task_exit(int code)
     }
 
     if (t->pid != t->tgid) {
+        /* Children this thread forked belong to the process, not to the thread: hand them to the group
+         * leader (while it lives), so a later wait4/waitid from any thread still finds them and their
+         * exit still raises SIGCHLD. Qt starts child processes from worker threads. */
+        struct task *lead = task_find(t->tgid);
+        if (lead && lead != t && lead->state != TASK_ZOMBIE && lead->state != TASK_DEAD) {
+            for (struct task *c = task_list; c; c = c->next)
+                if (c->ppid == t->pid && c != t)
+                    c->ppid = t->tgid;
+            wakeup(lead);
+        }
         /* A non-leader thread exiting via exit(2): Linux never reports this
          * to the parent's wait4 (WP-195, Stage 3) - proc_waitpid only ever
          * considers pid==tgid. It self-reaps via schedule()'s reap_pending
@@ -1034,6 +1044,10 @@ void task_exit(int code)
             signal_send_process(parent->tgid, LINUX_SIGCHLD, &si);
         }
         wakeup(parent);
+        /* a thread other than the forking one may be the one blocked in wait4/waitid */
+        for (struct task *p = task_list; p; p = p->next)
+            if (p != parent && p->tgid == parent->tgid)
+                wakeup(p);
     }
     schedule();
     panic("zombie task %d was scheduled", t->pid);
@@ -1068,12 +1082,26 @@ NORETURN void proc_exit_group(int code)
     task_exit(code);
 }
 
+/* Linux: wait4/waitid report the children of every thread in the caller's process (unless __WNOTHREAD).
+ * The parent link here is the forking thread's tid, so match on the parent's thread group. Without this a
+ * SIGCHLD handler that ran on another thread than the one that spawned the child found "no children" and
+ * Qt's QProcess never learned that the child exited (Prism's Java check hung until its timeout). */
+static bool child_of_group(const struct task *c, const struct task *cur)
+{
+    if (c->ppid == cur->pid)
+        return true;
+    for (const struct task *p = task_list; p; p = p->next)
+        if (p->pid == c->ppid)
+            return p->tgid == cur->tgid;
+    return false;
+}
+
 int proc_waitpid(int pid, int *ustatus, int options)
 {
     for (;;) {
         bool have_child = false;
         for (struct task *t = task_list; t; t = t->next) {
-            if (t->ppid != current->pid || t == current || t->pid == 0)
+            if (t == current || t->pid == 0 || t->pid != t->tgid || !child_of_group(t, current))
                 continue;
             if (t->pid != t->tgid)
                 continue;          /* threads are never reported to the parent's wait (WP-195) */
