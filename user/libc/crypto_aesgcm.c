@@ -582,9 +582,19 @@ void aes128_setkey(aes128_key *k, const uint8_t key[16])
     aes128_key_expand(k->rk, key);
 }
 
+/* The T-tables do not depend on the key, so they are built once and shared. Rebuilding them for every 16-byte
+ * block (what this wrapper used to do) cost ~20k cycles a block: ~1 ms per 1500-byte Wi-Fi frame, which at
+ * Wi-Fi rates kept the kernel timer tick busy and starved everything else. Two threads that both see "not ready"
+ * write the same values, and a reader only trusts the table after the flag is set once a build has finished. */
+static aes_tt_t shared_tt;
+static volatile int shared_tt_ready;
+
 void aes128_encrypt(const aes128_key *k, const uint8_t in[16], uint8_t out[16])
 {
-    aes_tt_t tt;
-    aes_build_tables(&tt);
-    aes128_encrypt_block_fast(k->rk, &tt, in, out);
+    if (!shared_tt_ready) {
+        aes_build_tables(&shared_tt);
+        __sync_synchronize();
+        shared_tt_ready = 1;
+    }
+    aes128_encrypt_block_fast(k->rk, &shared_tt, in, out);
 }
