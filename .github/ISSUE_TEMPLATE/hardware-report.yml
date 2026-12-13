@@ -1,0 +1,72 @@
+name: Does it boot? Hardware report
+description: Tell us how Monis ran on your computer, even if it did not boot
+title: "[Hardware] <laptop or board model>"
+labels: ["hardware-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying Monis. Every report helps, including the ones where nothing worked. Fill in what you know and skip what you don't.
+  - type: input
+    id: machine
+    attributes:
+      label: Computer
+      description: Make and model, for example "Lenovo ThinkPad T14 Gen 2"
+    validations:
+      required: true
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU
+      placeholder: Intel Core i7-10750H
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      description: If NVIDIA, the exact card, for example "GeForce RTX 3060 Laptop". Monis' GPU support is only tested on an RTX 2060 Mobile so far.
+  - type: input
+    id: wifi
+    attributes:
+      label: Wi-Fi card
+      placeholder: Intel AX201
+  - type: input
+    id: version
+    attributes:
+      label: Monis version
+      description: Settings shows it, or run `uname -a`
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: boot
+    attributes:
+      label: How far did it get?
+      options:
+        - Did not start at all (firmware refused or no boot entry)
+        - GRUB showed up, then nothing
+        - Black or frozen screen during boot
+        - Reached the desktop
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked
+      options:
+        - label: Keyboard
+        - label: Touchpad or mouse
+        - label: Display at the right resolution
+        - label: Wi-Fi
+        - label: Sound
+        - label: Battery readout
+        - label: Firefox
+        - label: NVIDIA GPU (Settings shows the card and its temperature)
+  - type: textarea
+    id: notes
+    attributes:
+      label: What else did you notice
+      description: Anything that broke, was slow, or surprised you. Photos of the screen are welcome.
+  - type: markdown
+    attributes:
+      value: |
+        If you can, attach `/home/logs/dmesg.log` from the USB stick after a clean shutdown. Remove anything you don't want to share first.

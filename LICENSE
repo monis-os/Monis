@@ -3,7 +3,7 @@ Monis — Licensing & Third-Party Compliance Notice
 
 1. Monis Original Code
    All original Monis source code (kernel, Rail desktop shell, Control Deck,
-   native userspace applications, clean-room drivers, and launcher UI) is
+   native userspace applications, drivers, and launcher UI) is
    provided "AS IS", WITHOUT WARRANTY OF ANY KIND, express or implied,
    including but not limited to the warranties of merchantability, fitness for
    a particular purpose, and non-infringement.
@@ -16,6 +16,7 @@ Monis — Licensing & Third-Party Compliance Notice
      - /usr/share/doc/licenses/LICENSES.txt
      - /usr/share/doc/licenses/SOURCE_OFFER.txt
      - SOURCE_OFFER.txt (root of this repository)
+     - THIRD_PARTY_LICENSES.md (root of this repository, full component list)
 
 3. Hardware Firmware
    Intel Wi-Fi / Bluetooth firmware and NVIDIA Turing/Ampere/Ada GSP-RM

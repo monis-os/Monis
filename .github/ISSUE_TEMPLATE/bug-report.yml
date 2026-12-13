@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in Monis does not work as it should
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Monis version
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Computer
+      description: Real hardware (model) or the virtual machine you used (QEMU, VirtualBox, ...)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. ...
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Useful files, all on the data partition after a clean shutdown: `/home/logs/dmesg.log`, `/home/logs/nvdiag.log` (GPU problems), `/home/logs/wifi.log` (Wi-Fi problems). Paste the relevant part here and remove anything private.
+      render: text
