@@ -18,17 +18,17 @@ body:
     id: cpu
     attributes:
       label: CPU
-      placeholder: Intel Core i7-10750H
+      placeholder: for example Intel Core i5-8250U or AMD Ryzen 5 5500U
   - type: input
     id: gpu
     attributes:
       label: GPU
-      description: If NVIDIA, the exact card, for example "GeForce RTX 3060 Laptop". Monis' GPU support is only tested on an RTX 2060 Mobile so far.
+      description: If NVIDIA, the exact card, for example "GeForce GTX 1650"
   - type: input
     id: wifi
     attributes:
       label: Wi-Fi card
-      placeholder: Intel AX201
+      placeholder: for example Intel Wi-Fi 6 or Realtek
   - type: input
     id: version
     attributes:
