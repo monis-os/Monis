@@ -31,9 +31,9 @@ Monis is a 64-bit (`x86_64`) Unix-like operating system written in C and assembl
 
 ## Prebuilt Bootable Image (`monis-usb.img`)
 
-The bootable UEFI disk image (`monis-usb.img`, 353 MiB zipped / 982 MiB uncompressed) is on the [GitHub Releases](https://github.com/monis-os/Monis/releases/latest) page:
+The bootable UEFI disk image (`monis-1.1.0.img.gz`, 396 MiB zipped / about 1117 MiB uncompressed) is on the [GitHub Releases](https://github.com/monis-os/Monis/releases/latest) page:
 
-- **Download** from [Releases](https://github.com/monis-os/Monis/releases/latest), extract `monis-usb.img`, and verify against `SHA256SUMS.txt`.
+- **Download** from [Releases](https://github.com/monis-os/Monis/releases/latest), unpack the `.gz` (the disk image inside is what the rest of this page calls `monis-usb.img`), and verify the download against `SHA256SUMS.txt`.
 - **Or build from source** with `make PUBLIC_BETA=1 -j$(nproc) build/monis-usb.img`.
 
 ---
